@@ -32,6 +32,7 @@ class StreamStatsWriterMixin:
         stream_stats_payload = {
             "resolution": stream_data.get("resolution"),
             "source_fps": stream_data.get("fps"),
+            "startup_time_ms": stream_data.get("startup_time_ms"),
             "video_codec": stream_data.get("video_codec"),
             "audio_codec": stream_data.get("audio_codec"),
             "hdr_format": stream_data.get("hdr_format"),
@@ -115,7 +116,7 @@ class StreamStatsWriterMixin:
             "bitrate_recheck_required",
             "bitrate_recheck_attempted",
         }
-        PRESERVE_NULL = set()
+        PRESERVE_NULL = {"startup_time_ms"}
         if not preserve_existing_bitrate:
             PRESERVE_NULL.add("ffmpeg_output_bitrate")
         stream_stats_payload = {
@@ -161,6 +162,7 @@ class StreamStatsWriterMixin:
         stream_stats_payload = {
             "resolution": stream_data.get("resolution"),
             "source_fps": stream_data.get("fps"),
+            "startup_time_ms": stream_data.get("startup_time_ms"),
             "video_codec": stream_data.get("video_codec"),
             "audio_codec": stream_data.get("audio_codec"),
             "hdr_format": stream_data.get("hdr_format"),

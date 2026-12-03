@@ -542,6 +542,7 @@ class CheckerSequentialChannelMixin:
                     retry_delay=analysis_params.get('retry_delay', 10),
                     user_agent=analysis_params.get('user_agent', 'VLC/3.0.14'),
                     stream_startup_buffer=analysis_params.get('stream_startup_buffer', 10),
+                    **({'measure_startup_time': True} if (scoring_weights or {}).get('use_startup_time') is True else {}),
                     blank_check_enabled=blank_check_enabled,
                     blank_check_min_duration=analysis_params.get('blank_check_min_duration', 2.0),
                     blank_check_pixel_threshold=analysis_params.get('blank_check_pixel_threshold', 0.10),
@@ -581,6 +582,7 @@ class CheckerSequentialChannelMixin:
                         retry_delay=0,
                         user_agent=analysis_params.get('user_agent', 'VLC/3.0.14'),
                         stream_startup_buffer=analysis_params.get('stream_startup_buffer', 10),
+                        **({'measure_startup_time': True} if (scoring_weights or {}).get('use_startup_time') is True else {}),
                         blank_check_enabled=False,
                         freeze_check_enabled=False,
                         hardware_acceleration=analysis_params.get('hardware_acceleration'),
@@ -790,6 +792,7 @@ class CheckerSequentialChannelMixin:
                         'stream_url': stream.get('url', ''),
                         'resolution': stream_stats.get('resolution', '0x0'),
                         'fps': stream_stats.get('source_fps', 0),
+                        'startup_time_ms': stream_stats.get('startup_time_ms'),
                         'video_codec': stream_stats.get('video_codec', 'N/A'),
                         'audio_codec': stream_stats.get('audio_codec', 'N/A'),
                         'hdr_format': stream_stats.get('hdr_format'),
@@ -888,6 +891,7 @@ class CheckerSequentialChannelMixin:
                         retry_delay=analysis_params.get('retry_delay', 10),
                         user_agent=analysis_params.get('user_agent', 'VLC/3.0.14'),
                         stream_startup_buffer=analysis_params.get('stream_startup_buffer', 10),
+                        **({'measure_startup_time': True} if (scoring_weights or {}).get('use_startup_time') is True else {}),
                         blank_check_enabled=blank_check_enabled,
                         blank_check_min_duration=analysis_params.get('blank_check_min_duration', 2.0),
                         blank_check_pixel_threshold=analysis_params.get('blank_check_pixel_threshold', 0.10),
@@ -905,10 +909,14 @@ class CheckerSequentialChannelMixin:
                             analyzed_streams.append(analyzed)
                         continue
                     self._update_stream_stats(analyzed)
-                    # This legacy retry path uses global quality weights. Keep
-                    # that baseline intact and apply only eligible history.
-                    score = self._calculate_stream_score(analyzed, priority_m3u_ids, priority_mode)
-                    score = round(self._apply_playback_stability_score(score, analyzed, scoring_weights), 2)
+                    # Older profiles used global weights on this legacy recovery path.
+                    if any(key in (scoring_weights or {}) for key in (
+                        'target_fps', 'bitrate_saturation_kbps', 'score_av1', 'use_startup_time',
+                    )):
+                        score = self._calculate_stream_score(analyzed, priority_m3u_ids, priority_mode, scoring_weights)
+                    else:
+                        score = self._calculate_stream_score(analyzed, priority_m3u_ids, priority_mode)
+                        score = round(self._apply_playback_stability_score(score, analyzed, scoring_weights), 2)
                     analyzed['score'] = score
                     analyzed_streams.append(analyzed)
 
@@ -1178,6 +1186,7 @@ class CheckerSequentialChannelMixin:
                     stream_stat = {
                         'stream_id': stream_id,
                         'stream_name': analyzed.get('stream_name'),
+                        'score_breakdown': analyzed.get('score_breakdown'),
                         'resolution': formatted_stats['resolution'],
                         'fps': formatted_stats['fps'],
                         'video_codec': formatted_stats['video_codec'],

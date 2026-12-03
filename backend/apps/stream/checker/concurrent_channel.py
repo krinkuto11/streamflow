@@ -666,6 +666,7 @@ class CheckerConcurrentChannelMixin:
                         retry_delay=analysis_params.get('retry_delay', 10),
                         user_agent=analysis_params.get('user_agent', 'VLC/3.0.14'),
                         stream_startup_buffer=analysis_params.get('stream_startup_buffer', 10),
+                        **({'measure_startup_time': True} if (scoring_weights or {}).get('use_startup_time') is True else {}),
                         blank_check_enabled=blank_check_enabled,
                         blank_check_min_duration=analysis_params.get('blank_check_min_duration', 2.0),
                         blank_check_pixel_threshold=analysis_params.get('blank_check_pixel_threshold', 0.10),
@@ -908,6 +909,7 @@ class CheckerConcurrentChannelMixin:
                         ),
                         'resolution': stream_stats.get('resolution', 'N/A'),
                         'fps': stream_stats.get('source_fps', 0),
+                        'startup_time_ms': stream_stats.get('startup_time_ms'),
                         'video_codec': stream_stats.get('video_codec', 'N/A'),
                         'audio_codec': stream_stats.get('audio_codec', 'N/A'),
                         'hdr_format': stream_stats.get('hdr_format'),
@@ -1235,6 +1237,7 @@ class CheckerConcurrentChannelMixin:
                     stream_stat = {
                         'stream_id': stream_id,
                         'stream_name': analyzed.get('stream_name'),
+                        'score_breakdown': analyzed.get('score_breakdown'),
                         'resolution': formatted_stats['resolution'],
                         'fps': formatted_stats['fps'],
                         'video_codec': formatted_stats['video_codec'],

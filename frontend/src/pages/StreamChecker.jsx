@@ -1,3 +1,4 @@
+import { StreamScore } from '@/components/StreamScore.jsx'
 import { useState, useEffect, useRef } from 'react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
 import { Button } from '@/components/ui/button.jsx'
@@ -1061,7 +1062,7 @@ export default function StreamChecker() {
                                 ) : '-'}
                               </td>
                               <td className="px-3 py-1.5 align-middle text-right text-xs font-mono">
-                                {(['completed', 'incomplete_bitrate', 'loop_detected'].includes(stream.status)) && stream.score !== undefined ? stream.score.toFixed(2) : '-'}
+                                {(['completed', 'incomplete_bitrate', 'loop_detected'].includes(stream.status)) ? <StreamScore score={stream.score} breakdown={stream.score_breakdown} /> : '-'}
                               </td>
                             </tr>
                           )

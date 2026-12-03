@@ -2822,6 +2822,50 @@ def _missing_bitrate_context(result: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _measure_video_startup_ms(url, user_agent, timeout, preempt_check=None):
+    """Time a fresh connection from FFmpeg launch to its first decoded video frame."""
+    if preempt_check and _preemption_requested(preempt_check):
+        return None
+    command = [
+        'ffmpeg', '-nostdin', '-hide_banner', '-loglevel', 'error',
+        '-user_agent', user_agent, *_get_ffmpeg_extra_args(), '-i', url,
+        '-map', '0:v:0', '-frames:v', '1', '-vf', 'scale=1:1,format=gray',
+        '-threads', '1', '-f', 'rawvideo', '-flush_packets', '1', 'pipe:1',
+    ]
+    started = time.monotonic()
+    deadline = started + timeout
+    try:
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError:
+        return None
+    finished = threading.Event()
+    measurement = None
+
+    def read_frame():
+        nonlocal measurement
+        try:
+            if process.stdout.read(1):
+                received = time.monotonic()
+                if received <= deadline:
+                    measurement = max(1, round((received - started) * 1000))
+        finally:
+            finished.set()
+
+    reader = threading.Thread(target=read_frame, daemon=True)
+    reader.start()
+    try:
+        while not finished.wait(0.1):
+            if time.monotonic() >= deadline or (preempt_check and _preemption_requested(preempt_check)):
+                return None
+        return measurement
+    finally:
+        if process.poll() is None:
+            process.kill()
+        process.wait()
+        reader.join()
+        process.stdout.close()
+
+
 def analyze_stream(
     stream_url: str,
     stream_id: int,
@@ -2845,6 +2889,7 @@ def analyze_stream(
     defer_missing_bitrate_retry: bool = False,
     retry_missing_bitrate: bool = True,
     minimum_probe_completion_percent: float = 80,
+    measure_startup_time: bool = False,
 ) -> Dict[str, Any]:
     """
     Perform complete stream analysis including codec, resolution, FPS, bitrate, and audio.
@@ -3252,4 +3297,9 @@ def analyze_stream(
         _stamp_analysis_failure_reason(result)
         logger.error(f"Unexpected error in analyze_stream for {stream_audit_ref}: {scrub_urls(outer_e)}")
 
+    if measure_startup_time and result.get('status') == 'OK':
+        # The scheduler still owns the provider slot. The main probe has closed.
+        result['startup_time_ms'] = _measure_video_startup_ms(
+            stream_url, user_agent, max(1, timeout + stream_startup_buffer), preempt_check,
+        )
     return result

@@ -256,6 +256,7 @@ def create_concurrent_progress(
                             stream_status['quality_reason_detail'] = 'none'
                             stream_status['quality_reason_context'] = {}
                         stream_status['score'] = temp_score
+                        stream_status['score_breakdown'] = result.get('score_breakdown')
                         stream_status['resolution'] = result.get('resolution', '0x0')
                         stream_status['video_codec'] = result.get('video_codec', 'N/A')
                         stream_status['fps'] = result.get('fps', 0)
