@@ -1,3 +1,4 @@
+import { NetworkText, useNetworkText } from '@/components/NetworkPrivacy.jsx'
 import { useState, useEffect, useMemo } from 'react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
 import { Button } from '@/components/ui/button.jsx'
@@ -96,13 +97,14 @@ function getActionColor(action) {
 const entrySearchText = (entry) => JSON.stringify(entry || {}).toLowerCase()
 
 function QualityReasonValue({ stream }) {
+  const privateText = useNetworkText()
   const reason = getQualityReasonDisplay(stream)
   if (!reason) {
     return <span className="text-muted-foreground">-</span>
   }
   return (
-    <span className="text-amber-700 dark:text-amber-300" title={reason.title}>
-      {reason.text}
+    <span className="text-amber-700 dark:text-amber-300" title={privateText(reason.title)}>
+      <NetworkText>{reason.text}</NetworkText>
     </span>
   )
 }
@@ -155,7 +157,7 @@ function ChannelItem({ item, groupType, groupIndex, itemIndex, summaryLabel }) {
               onError={() => setLogoError(true)}
             />
           )}
-          <span className="text-sm font-medium">{summaryLabel || channelLabel}</span>
+          <span className="text-sm font-medium"><NetworkText interactive={false}>{summaryLabel || channelLabel}</NetworkText></span>
           {!summaryLabel && channelStats && (
             <span className="text-xs text-muted-foreground ml-2">: {channelStats}</span>
           )}
@@ -167,7 +169,7 @@ function ChannelItem({ item, groupType, groupIndex, itemIndex, summaryLabel }) {
             <ul className="list-none text-sm space-y-1">
               {item.streams.map((stream, idx) => (
                 <li key={stream.id || stream.stream_id || `stream-${itemIndex}-${idx}`} className="text-muted-foreground">
-                  - {stream.name || stream.stream_name || `Stream ${stream.id || stream.stream_id}`}
+                  - <NetworkText>{stream.name || stream.stream_name || `Stream ${stream.id || stream.stream_id}`}</NetworkText>
                 </li>
               ))}
             </ul>
@@ -201,8 +203,8 @@ function ChannelItem({ item, groupType, groupIndex, itemIndex, summaryLabel }) {
                     })
                     .map((streamDetail, idx) => (
                       <TableRow key={streamDetail.stream_id || `detail-${idx}`}>
-                        <TableCell className="font-medium">{streamDetail.stream_name || 'Unknown'}</TableCell>
-                        <TableCell>{streamDetail.m3u_account || 'N/A'}</TableCell>
+                        <TableCell className="font-medium"><NetworkText>{streamDetail.stream_name || 'Unknown'}</NetworkText></TableCell>
+                        <TableCell><NetworkText>{streamDetail.m3u_account || 'N/A'}</NetworkText></TableCell>
                         <TableCell>
                           <div className="flex items-center gap-2">
                             <span>{streamDetail.resolution || 'N/A'}</span>
@@ -363,6 +365,7 @@ function StepHeader({ step, isExpanded, onToggle }) {
 }
 
 function StepContent({ step }) {
+  const privateText = useNetworkText()
   const { step: name, details } = step
 
   return (
@@ -374,7 +377,7 @@ function StepContent({ step }) {
             {details.accounts.map((acc, idx) => (
               <li key={idx} className="flex items-center gap-2">
                 <div className="w-1 h-1 rounded-full bg-current opacity-40" />
-                <span className="truncate">{acc.name}</span>
+                <span className="truncate"><NetworkText>{acc.name}</NetworkText></span>
               </li>
             ))}
           </ul>
@@ -389,7 +392,7 @@ function StepContent({ step }) {
               {details.streams.map((s, idx) => (
                 <li key={idx} className="flex items-center gap-2">
                   <div className="w-1 h-1 rounded-full bg-destructive/40" />
-                  <span className="truncate">{s.name || `Stream ${s.id}`}</span>
+                  <span className="truncate"><NetworkText>{s.name || `Stream ${s.id}`}</NetworkText></span>
                 </li>
               ))}
             </ul>
@@ -405,7 +408,7 @@ function StepContent({ step }) {
               {details.streams.map((s, idx) => (
                 <li key={idx} className="flex items-center gap-2 animate-in fade-in duration-300">
                   <div className="w-1 h-1 rounded-full bg-green-500/40" />
-                  <span className="truncate">{s.stream_name || s.name || `Stream ${s.stream_id || s.id}`}</span>
+                  <span className="truncate"><NetworkText>{s.stream_name || s.name || `Stream ${s.stream_id || s.id}`}</NetworkText></span>
                 </li>
               ))}
             </ul>
@@ -425,7 +428,7 @@ function StepContent({ step }) {
               {details.action === 'hidden' ? 'Hidden' : 'Restored'}
             </Badge>
             <Badge variant="secondary" className="max-w-full truncate text-xs">
-              {formatVisibilityReason(details.reason)}
+              <NetworkText>{formatVisibilityReason(details.reason)}</NetworkText>
             </Badge>
           </div>
           <div className="grid grid-cols-3 gap-2 text-muted-foreground">
@@ -446,7 +449,7 @@ function StepContent({ step }) {
                   {details.dead_streams.map((s, idx) => (
                     <li key={idx} className="flex items-center gap-2">
                       <div className="w-1 h-1 rounded-full bg-destructive" />
-                      <span className="truncate text-destructive">{s.name || `Stream ${s.id}`}</span>
+                      <span className="truncate text-destructive"><NetworkText>{s.name || `Stream ${s.id}`}</NetworkText></span>
                     </li>
                   ))}
                 </ul>
@@ -462,7 +465,7 @@ function StepContent({ step }) {
                   {details.revived_streams.map((s, idx) => (
                     <li key={idx} className="flex items-center gap-2">
                       <div className="w-1 h-1 rounded-full bg-green-500" />
-                      <span className="truncate text-green-500">{s.name || `Stream ${s.id}`}</span>
+                      <span className="truncate text-green-500"><NetworkText>{s.name || `Stream ${s.id}`}</NetworkText></span>
                     </li>
                   ))}
                 </ul>
@@ -478,7 +481,7 @@ function StepContent({ step }) {
                   {details.skipped_streams.map((s, idx) => (
                     <li key={idx} className="flex items-center gap-2">
                       <div className="w-1 h-1 rounded-full bg-muted-foreground/50" />
-                      <span className="truncate text-muted-foreground">{s.name || `Stream ${s.id}`}</span>
+                      <span className="truncate text-muted-foreground"><NetworkText>{s.name || `Stream ${s.id}`}</NetworkText></span>
                     </li>
                   ))}
                 </ul>
@@ -515,11 +518,11 @@ function StepContent({ step }) {
                   <TableBody>
                     {details.checked_streams.map((s, idx) => (
                       <TableRow key={idx} className="hover:bg-muted/30 border-b border-muted/30 last:border-0 h-8">
-                        <TableCell className="py-1 font-medium truncate max-w-[150px]" title={s.stream_name}>
-                          {s.stream_name || `Stream ${s.stream_id}`}
+                        <TableCell className="py-1 font-medium truncate max-w-[150px]" title={privateText(s.stream_name)}>
+                          <NetworkText>{s.stream_name || `Stream ${s.stream_id}`}</NetworkText>
                         </TableCell>
-                        <TableCell className="py-1 text-muted-foreground truncate max-w-[80px]" title={s.m3u_account}>
-                          {s.m3u_account || '-'}
+                        <TableCell className="py-1 text-muted-foreground truncate max-w-[80px]" title={privateText(s.m3u_account)}>
+                          <NetworkText>{s.m3u_account || '-'}</NetworkText>
                         </TableCell>
                         <TableCell className="py-1">
                           <div className="flex items-center gap-1.5">
@@ -618,7 +621,7 @@ function AutomationChannel({ channel, cIdx }) {
           <div className="absolute -bottom-1 -right-1 w-3 h-3 bg-green-500 border-2 border-background rounded-full" />
         </div>
         <div className="flex flex-col gap-0.5">
-          <span className="font-bold text-base tracking-tight">{channel.channel_name}</span>
+          <span className="font-bold text-base tracking-tight"><NetworkText interactive={false}>{channel.channel_name}</NetworkText></span>
           <div className="flex items-center gap-2">
             <Badge variant="outline" className="text-[9px] uppercase font-bold tracking-wider px-1.5 py-0 h-4 bg-primary/5 border-primary/20 text-primary/80">
               {channel.profile_name} Profile
@@ -688,7 +691,7 @@ function ChannelVisibilityChanges({ events }) {
                     </div>
                   )}
                   <div className="min-w-0">
-                    <div className="truncate text-sm font-semibold">{event.channel_name}</div>
+                    <div className="truncate text-sm font-semibold"><NetworkText>{event.channel_name}</NetworkText></div>
                     <div className="text-xs text-muted-foreground">
                       ID {event.channel_id || event.channel_ref || 'unknown'}
                     </div>
@@ -699,7 +702,7 @@ function ChannelVisibilityChanges({ events }) {
                     {isHidden ? 'Hidden' : 'Restored'}
                   </Badge>
                   <Badge variant="secondary" className="max-w-full truncate text-xs">
-                    {formatVisibilityReason(event.reason)}
+                    <NetworkText>{formatVisibilityReason(event.reason)}</NetworkText>
                   </Badge>
                   <span className="text-xs text-muted-foreground">
                     {event.good_streams_count} good / {event.dead_streams_count} dead / {event.total_streams} total
@@ -785,7 +788,7 @@ export function ChangelogEntry({ entry, onExport, exportingScope }) {
 
         {singleChannelItems && (
           <div className="min-w-0 space-y-1 pt-2">
-            <CardTitle className="wrap-break-word text-lg leading-snug">{singleChannelName}</CardTitle>
+            <CardTitle className="wrap-break-word text-lg leading-snug"><NetworkText>{singleChannelName}</NetworkText></CardTitle>
             {details.program_name && <CardDescription className="wrap-break-word">{details.program_name}</CardDescription>}
           </div>
         )}
@@ -799,7 +802,7 @@ export function ChangelogEntry({ entry, onExport, exportingScope }) {
                 className="min-w-0 max-w-full justify-start gap-1 whitespace-normal text-left leading-snug"
               >
                 <span className="shrink-0 text-[10px] uppercase tracking-tight text-muted-foreground">{item.label}</span>
-                <span className="min-w-0 wrap-break-word font-semibold">{item.value}</span>
+                <span className="min-w-0 wrap-break-word font-semibold"><NetworkText>{item.value}</NetworkText></span>
               </Badge>
             ))}
           </div>
@@ -816,7 +819,7 @@ export function ChangelogEntry({ entry, onExport, exportingScope }) {
                 className="min-w-0 max-w-full justify-start gap-1 whitespace-normal border-amber-500/70 bg-amber-500/10 text-left leading-snug text-amber-700 dark:text-amber-300"
               >
                 <span className="shrink-0 text-[10px] uppercase text-amber-800/80 dark:text-amber-200/80">{item.label}</span>
-                <span className="min-w-0 wrap-break-word font-semibold">{item.value}</span>
+                <span className="min-w-0 wrap-break-word font-semibold"><NetworkText>{item.value}</NetworkText></span>
               </Badge>
             ))}
           </div>
@@ -969,7 +972,7 @@ export function ChangelogEntry({ entry, onExport, exportingScope }) {
                               onError={(e) => e.target.style.display = 'none'}
                             />
                           )}
-                          <span className="text-sm font-medium">{assignment.channel_name}</span>
+                          <span className="text-sm font-medium"><NetworkText>{assignment.channel_name}</NetworkText></span>
                           <span className="text-xs text-muted-foreground ml-2">
                             ({assignment.stream_count} {assignment.stream_count === 1 ? 'stream' : 'streams'})
                           </span>
@@ -981,7 +984,7 @@ export function ChangelogEntry({ entry, onExport, exportingScope }) {
                             <ul className="list-none text-sm space-y-1">
                               {assignment.streams.map((stream, streamIdx) => (
                                 <li key={streamIdx} className="text-muted-foreground">
-                                  - {stream.name || stream.stream_name || `Stream ${stream.id || stream.stream_id}`}
+                                  - <NetworkText>{stream.name || stream.stream_name || `Stream ${stream.id || stream.stream_id}`}</NetworkText>
                                 </li>
                               ))}
                               {assignment.stream_count > assignment.streams.length && (

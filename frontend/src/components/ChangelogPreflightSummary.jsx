@@ -1,3 +1,4 @@
+import { NetworkText } from '@/components/NetworkPrivacy.jsx'
 import { Badge } from '@/components/ui/badge.jsx'
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion.jsx'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table.jsx'
@@ -15,7 +16,7 @@ export function ChangelogPreflightStreams({ rows }) {
     </TableRow></TableHeader>
     <TableBody>{rows.map((stream, index) => <TableRow key={stream.stream_id ?? index}>
       <TableCell className="min-w-40 max-w-80 whitespace-normal wrap-break-word">
-        <p className="font-medium">{stream.stream_name || `Stream ${stream.stream_id ?? 'unknown'}`}</p>
+        <p className="font-medium"><NetworkText>{stream.stream_name || `Stream ${stream.stream_id ?? 'unknown'}`}</NetworkText></p>
         <p className="text-xs text-muted-foreground">{stream.provider_name || stream.m3u_account || 'Provider unavailable'} · ID {stream.stream_id ?? 'unknown'}</p>
       </TableCell>
       <TableCell className="min-w-36 whitespace-normal">
@@ -25,7 +26,7 @@ export function ChangelogPreflightStreams({ rows }) {
       </TableCell>
       <TableCell className="min-w-32 max-w-64 whitespace-normal wrap-break-word text-xs">
         <p>{stream.measurement === 'reused' ? 'Passed previously' : stream.status || 'Not recorded'}</p>
-        {stream.reason && <p className="text-muted-foreground">{stream.reason.replaceAll('_', ' ')}</p>}
+        {stream.reason && <p className="text-muted-foreground"><NetworkText>{stream.reason.replaceAll('_', ' ')}</NetworkText></p>}
       </TableCell>
       <TableCell>{stream.resolution || 'N/A'}</TableCell><TableCell>{stream.bitrate || 'N/A'}</TableCell>
     </TableRow>)}</TableBody>

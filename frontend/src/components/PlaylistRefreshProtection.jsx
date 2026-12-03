@@ -1,3 +1,4 @@
+import { NetworkText } from '@/components/NetworkPrivacy.jsx'
 import { useEffect, useState } from 'react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
 import { Button } from '@/components/ui/button.jsx'
@@ -55,8 +56,8 @@ export default function PlaylistRefreshProtection() {
     <CardContent className="space-y-4">
       <Button variant="outline" onClick={load} disabled={loading || resolving !== null}>Reload refresh status</Button>
       {loading && <p role="status">Loading refresh protection…</p>}
-      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-      {message && <p role="status" className="text-sm">{message}</p>}
+      {error && <p role="alert" className="text-sm text-destructive"><NetworkText>{error}</NetworkText></p>}
+      {message && <p role="status" className="text-sm"><NetworkText>{message}</NetworkText></p>}
       {!loading && !error && attempts.length === 0 && <p className="text-sm text-muted-foreground">No unresolved playlist refresh starts.</p>}
       {attempts.map(attempt => {
         const disabled = loading || resolving !== null || !!error || !attempt.status_available || attempt.busy || attempt.request_in_flight

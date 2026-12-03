@@ -1,3 +1,4 @@
+import { NetworkText, EndpointInput } from '@/components/NetworkPrivacy.jsx'
 import { useEffect, useMemo, useState, useRef } from 'react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
 import { Button } from '@/components/ui/button.jsx'
@@ -976,7 +977,7 @@ export default function TeamarrPreflight() {
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold">{formatTimestamp(status?.last_scan_at)}</div>
-            <p className="mt-2 text-xs text-muted-foreground">{status?.last_error || 'No errors'}</p>
+            <p className="mt-2 text-xs text-muted-foreground"><NetworkText>{status?.last_error || 'No errors'}</NetworkText></p>
           </CardContent>
         </Card>
       </div>
@@ -1101,8 +1102,8 @@ export default function TeamarrPreflight() {
 
             <div className="grid gap-4 md:grid-cols-2">
               <div className="space-y-2 md:col-span-2">
-                <Label>Teamarr Base URL</Label>
-                <Input
+                <Label htmlFor="teamarr-endpoint">Teamarr Base URL</Label>
+                <EndpointInput id="teamarr-endpoint"
                   value={editedConfig.teamarr_base_url || ''}
                   onChange={(event) => updateConfigValue('teamarr_base_url', event.target.value)}
                   placeholder="http://teamarr:9195"
@@ -1229,7 +1230,7 @@ export default function TeamarrPreflight() {
                   {timingPreview.warnings.map(warning => (
                     <div key={warning.code} className="flex items-start gap-2 text-xs text-amber-600 dark:text-amber-300">
                       <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                      <span>{warning.text}</span>
+                      <span><NetworkText>{warning.text}</NetworkText></span>
                     </div>
                   ))}
                 </div>
