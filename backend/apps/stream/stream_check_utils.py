@@ -3297,6 +3297,8 @@ def analyze_stream(
         _stamp_analysis_failure_reason(result)
         logger.error(f"Unexpected error in analyze_stream for {stream_audit_ref}: {scrub_urls(outer_e)}")
 
+    # A new basis measurement supersedes any previous startup sample.
+    result['startup_time_ms'] = None
     if measure_startup_time and result.get('status') == 'OK':
         # The scheduler still owns the provider slot. The main probe has closed.
         result['startup_time_ms'] = _measure_video_startup_ms(
