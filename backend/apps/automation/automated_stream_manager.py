@@ -133,9 +133,15 @@ def get_channels(*args, **kwargs):
     return get_udi_manager().get_channels(*args, **kwargs)
 
 
-def assign_streams_to_channel(channel_id: int, stream_ids: List[int], allow_dead_streams: bool = False):
+def assign_streams_to_channel(
+    channel_id: int, stream_ids: List[int], allow_dead_streams: bool = False,
+    *, preserve_custom_streams: bool = False,
+):
     """Legacy wrapper kept so old patch targets affect stream assignment."""
-    return add_streams_to_channel(channel_id, stream_ids, allow_dead_streams=allow_dead_streams)
+    return add_streams_to_channel(
+        channel_id, stream_ids, allow_dead_streams=allow_dead_streams,
+        **({"preserve_custom_streams": True} if preserve_custom_streams else {}),
+    )
 
 
 def get_stream_checker_service():
@@ -4356,6 +4362,7 @@ class AutomatedStreamManager:
             # Filter channels by automation profile settings
             automation_config = get_automation_config_manager()
             matching_enabled_channel_ids = []
+            preserve_custom_channels = set()
             channel_to_revive_enabled = {}
             channel_tvg_map = {}
             channel_to_match_priorities = {}
@@ -4443,6 +4450,9 @@ class AutomatedStreamManager:
                                 )
                             )
                     
+                if profile and profile.get("stream_matching", {}).get("preserve_custom_streams"):
+                    preserve_custom_channels.add(str(channel_id))
+
                 # Check if revive is enabled
                 if profile and profile.get('stream_checking', {}).get('allow_revive', False):
                     channel_to_revive_enabled[str(channel_id)] = True
@@ -4848,9 +4858,12 @@ class AutomatedStreamManager:
                         _ch_revive_enabled = channel_to_revive_enabled.get(channel_id, False)
                         _ch_allow_dead = (not dead_stream_removal_enabled) or _ch_revive_enabled
                         try:
-                            added_count = assign_streams_to_channel(channel_id_int, stream_ids, allow_dead_streams=_ch_allow_dead)
+                            added_count = assign_streams_to_channel(
+                                channel_id_int, stream_ids, allow_dead_streams=_ch_allow_dead,
+                                **({"preserve_custom_streams": True} if channel_id in preserve_custom_channels else {}),
+                            )
                         except TypeError as assign_error:
-                            if "allow_dead_streams" not in str(assign_error):
+                            if channel_id in preserve_custom_channels or "allow_dead_streams" not in str(assign_error):
                                 raise
                             added_count = assign_streams_to_channel(channel_id_int, stream_ids)
                         assignment_count[channel_id] = added_count

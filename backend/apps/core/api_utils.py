@@ -814,17 +814,18 @@ def create_channel_from_stream(
 
 def add_streams_to_channel(
     channel_id: int, stream_ids: List[int], valid_stream_ids: Optional[set] = None,
-    allow_dead_streams: bool = False
+    allow_dead_streams: bool = False, *, preserve_custom_streams: bool = False,
 ) -> int:
     with get_channel_assignment_lock(channel_id):
         return _add_streams_to_channel_locked(
-            channel_id, stream_ids, valid_stream_ids, allow_dead_streams
+            channel_id, stream_ids, valid_stream_ids, allow_dead_streams,
+            preserve_custom_streams=preserve_custom_streams,
         )
 
 
 def _add_streams_to_channel_locked(
     channel_id: int, stream_ids: List[int], valid_stream_ids: Optional[set] = None,
-    allow_dead_streams: bool = False
+    allow_dead_streams: bool = False, *, preserve_custom_streams: bool = False,
 ) -> int:
     """
     Add new streams to an existing channel.
@@ -894,10 +895,26 @@ def _add_streams_to_channel_locked(
             )
     
     if valid_new_stream_ids:
-        updated_streams = _dedupe_stream_ids(current_stream_ids + valid_new_stream_ids)
+        custom_ids = []
+        if preserve_custom_streams:
+            udi = get_udi_manager()
+            for stream_id in current_stream_ids:
+                if stream_id not in valid_stream_ids:
+                    continue
+                stream = udi.get_stream_by_id(stream_id)
+                if stream is None:
+                    raise RuntimeError(f"Cannot verify custom status for stream {stream_id}")
+                if stream.get('is_custom'):
+                    custom_ids.append(stream_id)
+
+        protected_ids = set(custom_ids)
+        updated_streams = [sid for sid in current_stream_ids if sid not in protected_ids]
+        updated_streams.extend(valid_new_stream_ids)
+        updated_streams.extend(custom_ids)
         if not update_channel_streams(
             channel_id, updated_streams, valid_stream_ids, allow_dead_streams,
             expected_current_stream_ids=current_stream_ids,
+            **({"protected_stream_ids": protected_ids} if protected_ids else {}),
         ):
             raise RuntimeError(f"Dispatcharr rejected stream assignment for channel {channel_id}")
         logger.info(
