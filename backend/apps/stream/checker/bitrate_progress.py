@@ -212,6 +212,7 @@ def create_bitrate_progress(
                     scoring_weights,
                 )
                 initial['score'] = recovered_score
+                stream_status['score_breakdown'] = initial.get('score_breakdown')
                 stream_status['status'] = 'completed'
                 stream_status['score'] = round(
                     recovered_score,

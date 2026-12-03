@@ -1045,6 +1045,7 @@ class CheckerSingleChannelMixin:
                     'video_codec': formatted_stats['video_codec'],
                     'fps': formatted_stats['fps'],
                     'score': score,
+                    'score_breakdown': (analyzed or score_data).get('score_breakdown'),
                     'm3u_account': m3u_account_name,
                     'hdr_format': extracted_stats.get('hdr_format')
                 }

@@ -1,3 +1,4 @@
+import { StreamScore } from '@/components/StreamScore.jsx'
 import { NetworkText } from '@/components/NetworkPrivacy.jsx'
 import { useEffect, useState } from 'react'
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion.jsx'
@@ -70,7 +71,7 @@ export function PreflightStreamDetails({ event }) {
                     <div><dt className="text-muted-foreground">Bitrate</dt><dd>{stream.bitrate || 'N/A'}</dd></div>
                     <div><dt className="text-muted-foreground">Video / Audio</dt><dd className="break-words">{stream.video_codec || 'N/A'} / {stream.audio_codec || 'N/A'}</dd></div>
                   </dl>
-                  <div className="text-xs"><p className="text-muted-foreground">Quality score</p><p className="font-mono text-base font-semibold">{preflightScore(stream.score)}</p>{stream.provider_rank && <p className="mt-1 text-muted-foreground">Playlist priority {stream.provider_rank}</p>}</div>
+                  <div className="text-xs"><p className="text-muted-foreground">Quality score</p><div className="font-mono text-base font-semibold">{stream.score_breakdown ? <StreamScore score={stream.score} breakdown={stream.score_breakdown} /> : preflightScore(stream.score)}</div>{stream.provider_rank && <p className="mt-1 text-muted-foreground">Playlist priority {stream.provider_rank}</p>}</div>
                 </li>
               })}
             </ul>

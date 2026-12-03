@@ -1,3 +1,4 @@
+import { ProfileScoreOptions } from '@/components/ProfileScoreOptions.jsx'
 import { useState, useEffect } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
@@ -728,6 +729,8 @@ export default function AutomationProfileEditor() {
                                                 Adjust how different quality metrics are weighted when scoring streams
                                             </p>
                                         </div>
+                                        <ProfileScoreOptions weights={profile.scoring_weights}
+                                            onChange={value => updateProfile('scoring_weights', value)} />
                                         <div className="grid gap-4 md:grid-cols-2">
                                             <div className="space-y-2">
                                                 <Label htmlFor="weight_bitrate" className="text-xs">Bitrate Weight</Label>
@@ -783,7 +786,7 @@ export default function AutomationProfileEditor() {
                                                     id="weight_hdr"
                                                     type="number"
                                                     step="0.05"
-                                                    value={profile.scoring_weights.hdr || 0.10}
+                                                    value={profile.scoring_weights.hdr ?? 0.10}
                                                     onChange={(e) => updateProfile('scoring_weights.hdr', parseFloat(e.target.value) || 0)}
                                                     min={0}
                                                     max={1}

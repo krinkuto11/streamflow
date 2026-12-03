@@ -129,6 +129,20 @@ Controls how quality dimensions are weighted when scoring streams. Values should
 }
 ```
 
+Open **Settings ? Profiles**, edit a profile and choose **Stream Checking ? Stream Quality Scoring**.
+**Apply sports preset** sets the FPS, resolution, bitrate and codec weights to 40%, 35%, 15% and 10%.
+It sets the full-points targets to 50 fps and 8000 kbps, gives AV1 full codec points and sets the HDR weight to zero.
+You can edit these values before saving. Choose **M3U Priority Settings ? Priority Mode ? Score Only** to rank directly by the resulting score.
+
+**Measure and score video startup time** opens one additional connection within the existing provider slot.
+It measures milliseconds from launching FFmpeg to receiving its first decoded video frame.
+The default target is 3000 ms. Below the target the score is unchanged. Above it the score is multiplied by
+`1 - 0.25 ? (1 - target / measured time)`. A missing measurement has no effect on the score.
+
+Expand a measured score in **Stream Checker**, **Changelog** or **Teamarr Preflight** for its components and sort order.
+Bits per pixel per frame uses the measured stream bitrate divided by width, height and frame rate.
+It is a diagnostic for comparing measurements. It does not determine sharpness or identify an upscale.
+
 ---
 
 ## Automation Periods

@@ -1,12 +1,17 @@
 """Classification responsibilities for the shared StreamCheckerService instance."""
 
 import logging
+import math
 from typing import Any, Dict, List, Optional, Set, Tuple
 from apps.core.log_sanitizer import audit_ref as _audit_ref
 from apps.automation.automation_config_manager import get_automation_config_manager
 from apps.core.stream_stats_utils import calculate_channel_averages, is_stream_dead as utils_is_stream_dead
 
 logger = logging.getLogger("apps.stream.stream_checker_service")
+
+
+def _positive_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0
 
 
 class CheckerClassificationMixin:
@@ -383,6 +388,7 @@ class CheckerClassificationMixin:
         """
         # Dead streams always get a score of 0
         stream_data.pop('playback_stability_score', None)
+        stream_data.pop('score_breakdown', None)
         _dead, _ = self._is_stream_dead(stream_data)
         if _dead:
             return 0.0
@@ -401,15 +407,20 @@ class CheckerClassificationMixin:
             }
             prefer_h265 = scoring_weights.get('prefer_h265', True)
 
-        score = 0.0
+        profile = scoring_weights or {}
+        fps_target = profile.get('target_fps')
+        fps_target = fps_target if _positive_number(fps_target) else 60
+        bitrate_target = profile.get('bitrate_saturation_kbps')
+        bitrate_target = bitrate_target if _positive_number(bitrate_target) else 8000
+        bitrate_score = fps_score = 0.0
+        width = height = 0
 
         # Bitrate score (0-1, normalized to typical range 1000-8000 kbps)
         bitrate = stream_data.get('bitrate_kbps', 0)
         if self._bitrate_payload_value(bitrate) is None:
             bitrate = stream_data.get('scoring_bitrate_kbps', 0)
-        if isinstance(bitrate, (int, float)) and bitrate > 0:
-            bitrate_score = min(bitrate / 8000, 1.0)
-            score += bitrate_score * weights.get('bitrate', 0.40)
+        if _positive_number(bitrate):
+            bitrate_score = min(bitrate / bitrate_target, 1.0)
 
         # Resolution score (0-1)
         resolution = stream_data.get('resolution', 'N/A')
@@ -430,13 +441,11 @@ class CheckerClassificationMixin:
                     resolution_score = 0.3
             except (ValueError, AttributeError):
                 pass
-        score += resolution_score * weights.get('resolution', 0.35)
 
         # FPS score (0-1)
         fps = stream_data.get('fps', 0)
-        if isinstance(fps, (int, float)) and fps > 0:
-            fps_score = min(fps / 60, 1.0)
-            score += fps_score * weights.get('fps', 0.15)
+        if _positive_number(fps):
+            fps_score = min(fps / fps_target, 1.0)
 
         # Codec score (0-1)
         codec = str(stream_data.get('video_codec') or '').lower()
@@ -446,17 +455,42 @@ class CheckerClassificationMixin:
                 codec_score = 1.0 if prefer_h265 else 0.8
             elif 'h264' in codec or 'avc' in codec:
                 codec_score = 0.8 if prefer_h265 else 1.0
+            elif codec in ('av1', 'av01') and profile.get('score_av1') is True:
+                codec_score = 1.0
             elif codec != 'n/a':
                 codec_score = 0.5
-        score += codec_score * weights.get('codec', 0.10)
 
         # HDR score (0-1)
         # Give full score for HDR10 or HLG, zero for SDR
         hdr_format = stream_data.get('hdr_format')
         hdr_score = 1.0 if hdr_format in ['HDR10', 'HLG'] else 0.0
-        score += hdr_score * weights.get('hdr', 0.10)
+        contributions = {
+            'bitrate': bitrate_score * weights.get('bitrate', 0.40),
+            'resolution': resolution_score * weights.get('resolution', 0.35),
+            'fps': fps_score * weights.get('fps', 0.15),
+            'codec': codec_score * weights.get('codec', 0.10),
+            'hdr': hdr_score * weights.get('hdr', 0.10),
+        }
+        total = sum(contributions.values())
+        score = self._apply_playback_stability_score(total, stream_data, scoring_weights)
+        latency = stream_data.get('startup_time_ms')
+        target = profile.get('startup_target_ms')
+        if profile.get('use_startup_time') is True and _positive_number(latency):
+            target = target if _positive_number(target) else 3000
+            score *= 1 - 0.25 * max(0.0, 1 - target / latency)
 
-        return round(self._apply_playback_stability_score(score, stream_data, scoring_weights), 2)
+        measured_bitrate = stream_data.get('bitrate_kbps')
+        density = None
+        if _positive_number(measured_bitrate) and width > 0 and height > 0 and _positive_number(fps):
+            density = round(measured_bitrate * 1000 / (width * height * fps), 4)
+        stream_data['score_breakdown'] = {
+            'contributions': {key: round(value, 4) for key, value in contributions.items()},
+            'sort_mode': priority_mode,
+            'bits_per_pixel_frame': density,
+            'historical_bitrate': bitrate_score > 0 and not _positive_number(measured_bitrate),
+            'startup_time_ms': latency if _positive_number(latency) else None,
+        }
+        return round(score, 2)
 
     @staticmethod
     def _apply_playback_stability_score(score: float, stream_data: Dict, scoring_weights: Optional[Dict]) -> float:

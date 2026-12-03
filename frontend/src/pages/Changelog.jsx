@@ -1,3 +1,4 @@
+import { StreamScore } from '@/components/StreamScore.jsx'
 import { NetworkText, useNetworkText } from '@/components/NetworkPrivacy.jsx'
 import { useState, useEffect, useMemo } from 'react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
@@ -232,7 +233,7 @@ function ChannelItem({ item, groupType, groupIndex, itemIndex, summaryLabel }) {
                           </TableCell>
                         )}
                         {hasScore && (
-                          <TableCell>{streamDetail.score !== undefined && streamDetail.score !== null ? streamDetail.score.toFixed(2) : 'N/A'}</TableCell>
+                          <TableCell><StreamScore score={streamDetail.score} breakdown={streamDetail.score_breakdown} /></TableCell>
                         )}
                         {hasLoopProbe && (
                           <TableCell>
@@ -555,7 +556,7 @@ function StepContent({ step }) {
                           </TableCell>
                         )}
                         <TableCell className="py-1 text-right font-mono text-xs">
-                          {s.score !== undefined && s.score !== null ? s.score.toFixed(2) : '-'}
+                          <StreamScore score={s.score} breakdown={s.score_breakdown} />
                         </TableCell>
                         {details.checked_streams.some(s => s.loop_probe_ran) && (
                           <TableCell className="py-1 text-right">

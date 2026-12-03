@@ -115,7 +115,9 @@ class StreamStatsWriterMixin:
             "bitrate_recheck_required",
             "bitrate_recheck_attempted",
         }
-        PRESERVE_NULL = set()
+        if "startup_time_ms" in stream_data:
+            stream_stats_payload["startup_time_ms"] = stream_data["startup_time_ms"]
+        PRESERVE_NULL = {"startup_time_ms"}
         if not preserve_existing_bitrate:
             PRESERVE_NULL.add("ffmpeg_output_bitrate")
         stream_stats_payload = {
@@ -244,6 +246,8 @@ class StreamStatsWriterMixin:
             "bitrate_recheck_required",
             "bitrate_recheck_attempted",
         }
+        if "startup_time_ms" in stream_data:
+            stream_stats_payload["startup_time_ms"] = stream_data["startup_time_ms"]
         QUALITY_FIELDS = {
             "quality_reason",
             "quality_reason_detail",
