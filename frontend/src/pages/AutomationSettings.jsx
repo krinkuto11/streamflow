@@ -1,3 +1,4 @@
+import { NetworkText, EndpointInput } from '@/components/NetworkPrivacy.jsx'
 import { useState, useEffect } from 'react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
 import { Alert } from '@/components/ui/alert.jsx'
@@ -563,7 +564,7 @@ export default function AutomationSettings() {
             <CardContent className="space-y-4">
               <div className="space-y-2">
                 <Label htmlFor="base_url">Base URL</Label>
-                <Input
+                <EndpointInput
                   id="base_url"
                   type="url"
                   value={dispatcharrConfig?.base_url || ''}
@@ -676,12 +677,12 @@ export default function AutomationSettings() {
                     {connectionTestResult.success ? (
                       <>
                         <CheckCircle2 className="h-4 w-4 text-green-600" />
-                        <span className="text-sm text-green-600">{connectionTestResult.message}</span>
+                        <span className="text-sm text-green-600"><NetworkText>{connectionTestResult.message}</NetworkText></span>
                       </>
                     ) : (
                       <>
                         <AlertCircle className="h-4 w-4 text-destructive" />
-                        <span className="text-sm text-destructive">{connectionTestResult.message}</span>
+                        <span className="text-sm text-destructive"><NetworkText>{connectionTestResult.message}</NetworkText></span>
                       </>
                     )}
                   </div>
@@ -740,7 +741,7 @@ export default function AutomationSettings() {
 
               <div className="space-y-2">
                 <Label htmlFor="openstream_test_url">Server URL (for testing)</Label>
-                <Input
+                <EndpointInput
                   id="openstream_test_url"
                   type="url"
                   value={openstreamConfig?.test_url || ''}
@@ -762,12 +763,12 @@ export default function AutomationSettings() {
                     {openstreamTestResult.success ? (
                       <>
                         <CheckCircle2 className="h-4 w-4 text-green-600" />
-                        <span className="text-sm text-green-600">{openstreamTestResult.message}</span>
+                        <span className="text-sm text-green-600"><NetworkText>{openstreamTestResult.message}</NetworkText></span>
                       </>
                     ) : (
                       <>
                         <AlertCircle className="h-4 w-4 text-destructive" />
-                        <span className="text-sm text-destructive">{openstreamTestResult.message}</span>
+                        <span className="text-sm text-destructive"><NetworkText>{openstreamTestResult.message}</NetworkText></span>
                       </>
                     )}
                   </div>
