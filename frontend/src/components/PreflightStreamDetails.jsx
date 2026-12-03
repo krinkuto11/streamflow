@@ -1,4 +1,5 @@
 import { StreamScore } from '@/components/StreamScore.jsx'
+import { NetworkText } from '@/components/NetworkPrivacy.jsx'
 import { useEffect, useState } from 'react'
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion.jsx'
 import { Badge } from '@/components/ui/badge.jsx'
@@ -42,7 +43,7 @@ export function PreflightStreamDetails({ event }) {
         <AccordionContent>
           {loading && <p role="status" className="text-sm text-muted-foreground">Loading stream details…</p>}
           {error && <div role="alert" className="flex flex-wrap items-center gap-2 text-sm">
-            <p>{error}</p><Button type="button" size="sm" variant="outline" onClick={() => setRetry(value => value + 1)}>Retry</Button>
+            <p><NetworkText>{error}</NetworkText></p><Button type="button" size="sm" variant="outline" onClick={() => setRetry(value => value + 1)}>Retry</Button>
           </div>}
           {data && <div className="space-y-3">
             <div className="space-y-1 text-xs text-muted-foreground">
@@ -57,10 +58,10 @@ export function PreflightStreamDetails({ event }) {
                 const status = preflightStreamStatus(stream)
                 return <li key={stream.stream_id ?? index} className="grid gap-3 rounded-md border border-border p-3 lg:grid-cols-[minmax(0,2fr)_minmax(0,2fr)_8rem]">
                   <div className="min-w-0 space-y-1">
-                    <p className="break-words font-medium">{stream.stream_name || `Stream ${stream.stream_id ?? 'unknown'}`}</p>
+                    <p className="break-words font-medium"><NetworkText>{stream.stream_name || `Stream ${stream.stream_id ?? 'unknown'}`}</NetworkText></p>
                     <p className="break-words text-xs text-muted-foreground">{stream.provider_name || (stream.provider_id ? `Provider ${stream.provider_id}` : 'Provider unavailable')} · ID {stream.stream_id ?? 'unknown'}</p>
                     <div className="flex flex-wrap gap-1"><Badge variant={status.variant}>{status.label}</Badge><Badge variant="outline">{preflightAction(stream)}</Badge></div>
-                    {stream.reason && <p className="break-words text-xs text-muted-foreground">{stream.reason.replaceAll('_', ' ')}</p>}
+                    {stream.reason && <p className="break-words text-xs text-muted-foreground"><NetworkText>{stream.reason.replaceAll('_', ' ')}</NetworkText></p>}
                     {stream.measurement_source !== 'current_check' && <p className="text-xs text-muted-foreground">{stream.measurement_source === 'previous_measurement' ? 'Previous measurement · not rechecked' : 'No current measurement'}</p>}
                     {preflightMeasurementTime(stream.measurement_checked_at) && <p className="text-xs text-muted-foreground">Previous successful check: {preflightMeasurementTime(stream.measurement_checked_at)}</p>}
                   </div>

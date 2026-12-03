@@ -1,3 +1,4 @@
+import { NetworkText, EndpointInput, PrivacyToggle } from '@/components/NetworkPrivacy.jsx'
 import { useEffect, useState } from 'react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
 import { Button } from '@/components/ui/button.jsx'
@@ -188,7 +189,7 @@ export default function SetupWizard({ onComplete }) {
           <div className="space-y-4">
             <div className="grid gap-2">
               <Label htmlFor="base_url">Dispatcharr URL</Label>
-              <Input
+              <EndpointInput
                 id="base_url"
                 placeholder="http://localhost:8000"
                 value={dispatcharrConfig.base_url}
@@ -229,7 +230,7 @@ export default function SetupWizard({ onComplete }) {
           <div className="space-y-6 pt-4">
             <div className="text-center space-y-2">
               <h3 className="text-lg font-medium">Synchronizing Data</h3>
-              <p className="text-sm text-muted-foreground">{syncProgress.message || 'Initializing connection...'}</p>
+              <p className="text-sm text-muted-foreground"><NetworkText>{syncProgress.message || 'Initializing connection...'}</NetworkText></p>
             </div>
             <div className="space-y-2">
               <Progress value={syncProgress.percentage} className="h-3" />
@@ -269,7 +270,7 @@ export default function SetupWizard({ onComplete }) {
     <div className="min-h-screen bg-background flex items-center justify-center p-4">
       <Card className="w-full max-w-2xl border-2 shadow-xl ring-1 ring-black/5">
         <CardHeader className="text-center">
-          <CardTitle className="text-2xl font-bold">StreamFlow Setup</CardTitle>
+          <div className="flex items-center justify-between"><CardTitle className="text-2xl font-bold">StreamFlow Setup</CardTitle><PrivacyToggle /></div>
           <CardDescription>Connect your instance to Dispatcharr to begin monitoring.</CardDescription>
         </CardHeader>
         <CardContent>
@@ -290,7 +291,7 @@ export default function SetupWizard({ onComplete }) {
             <Alert variant="destructive" className="mt-6 border-2">
               <AlertCircle className="h-4 w-4" />
               <AlertTitle>Setup Error</AlertTitle>
-              <AlertDescription>{error}</AlertDescription>
+              <AlertDescription><NetworkText>{error}</NetworkText></AlertDescription>
             </Alert>
           )}
 

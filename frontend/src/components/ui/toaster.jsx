@@ -1,3 +1,4 @@
+import { NetworkText } from '@/components/NetworkPrivacy.jsx'
 import {
   Toast,
   ToastClose,
@@ -17,9 +18,9 @@ export function Toaster() {
         return (
           <Toast key={id} {...props}>
             <div className="grid gap-1">
-              {title && <ToastTitle>{title}</ToastTitle>}
+              {title && <ToastTitle><NetworkText>{title}</NetworkText></ToastTitle>}
               {description && (
-                <ToastDescription>{description}</ToastDescription>
+                <ToastDescription><NetworkText>{description}</NetworkText></ToastDescription>
               )}
             </div>
             {action}

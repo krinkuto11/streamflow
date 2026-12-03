@@ -1,3 +1,4 @@
+import { NetworkText } from '@/components/NetworkPrivacy.jsx'
 import { useState, useEffect, useRef } from 'react'
 import { Link } from 'react-router-dom'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
@@ -1346,13 +1347,13 @@ export default function Dashboard() {
                   <div key={playlist.id} className="flex min-w-0 items-center justify-between gap-3 rounded-lg border p-3">
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <h4 className="font-medium">{playlist.name}</h4>
+                        <h4 className="font-medium"><NetworkText>{playlist.name}</NetworkText></h4>
                         <Badge variant={isEnabled ? "default" : "secondary"}>
                           {isEnabled ? "Enabled" : "Disabled"}
                         </Badge>
                       </div>
                       {playlist.url && (
-                        <p className="text-xs text-muted-foreground mt-1 truncate max-w-md">{playlist.url}</p>
+                        <p className="text-xs text-muted-foreground mt-1 truncate max-w-md"><NetworkText>{playlist.url}</NetworkText></p>
                       )}
                     </div>
                     <Switch

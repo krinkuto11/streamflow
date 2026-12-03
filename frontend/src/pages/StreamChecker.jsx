@@ -1,4 +1,5 @@
 import { StreamScore } from '@/components/StreamScore.jsx'
+import { NetworkText, useNetworkText } from '@/components/NetworkPrivacy.jsx'
 import { useState, useEffect, useRef } from 'react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
 import { Button } from '@/components/ui/button.jsx'
@@ -59,6 +60,7 @@ const DEAD_STREAMS_PER_PAGE = 20
 const PAGINATION_MAX_VISIBLE_PAGES = 5
 
 export default function StreamChecker() {
+  const privateText = useNetworkText()
   const [status, setStatus] = useState(null)
   const [ordinaryProgress, setProgress] = useState(null)
   const [selectedCheckChannel, setSelectedCheckChannel] = useState(null)
@@ -635,7 +637,7 @@ export default function StreamChecker() {
               {queueEtaDisplay.label ? (
                 <span
                   className={`text-sm text-muted-foreground font-medium bg-secondary/50 px-2 py-1 rounded-md ${queueEtaDisplay.pulse ? 'animate-pulse text-primary/70' : ''}`}
-                  title={queueEtaDisplay.title}
+                  title={privateText(queueEtaDisplay.title)}
                 >
                   {queueEtaDisplay.label}
                 </span>
@@ -766,7 +768,7 @@ export default function StreamChecker() {
                         <div key={provider.account_id ?? provider.name} className="grid grid-cols-[minmax(0,1fr)_4rem_4rem_5rem] items-center gap-4 px-3 py-2 text-sm">
                           <div className="min-w-0">
                             <div className="flex items-center gap-2">
-                              <span className="truncate font-medium" title={provider.name}>{provider.name}</span>
+                              <span className="truncate font-medium" title={privateText(provider.name)}><NetworkText>{provider.name}</NetworkText></span>
                               {provider.state === 'waiting_provider_limit' && (
                                 <Badge variant="outline" className="border-amber-500/40 bg-amber-100 text-[10px] text-amber-800 dark:bg-amber-900/30 dark:text-amber-300">
                                   Waiting
@@ -781,7 +783,7 @@ export default function StreamChecker() {
                                 <Badge
                                   variant="outline"
                                   className="shrink-0 text-[10px] text-muted-foreground"
-                                  title={waitReason.title}
+                                  title={privateText(waitReason.title)}
                                 >
                                   {waitReason.text}
                                 </Badge>
@@ -802,7 +804,7 @@ export default function StreamChecker() {
                                           ? 'border-blue-500/30 bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300'
                                           : 'border-border text-muted-foreground'
                                     }`}
-                                    title={slot.title}
+                                    title={privateText(slot.title)}
                                   >
                                     {slot.text}
                                   </span>
@@ -817,7 +819,7 @@ export default function StreamChecker() {
                             {capacityExplanation && (
                               <div
                                 className="mt-1 max-w-full text-[10px] leading-snug text-muted-foreground"
-                                title={capacityExplanation.title}
+                                title={privateText(capacityExplanation.title)}
                               >
                                 <span className="font-medium text-foreground/80">{capacityExplanation.text}</span>
                                 {capacityExplanation.detail && (
@@ -867,10 +869,10 @@ export default function StreamChecker() {
                               <tbody className="divide-y">
                                 {profileMatrixRows.map((slot) => (
                                   <tr key={slot.key}>
-                                    <td className="max-w-48 truncate px-2 py-2" title={slot.accountName}>
-                                      {slot.accountName}
+                                    <td className="max-w-48 truncate px-2 py-2" title={privateText(slot.accountName)}>
+                                      <NetworkText>{slot.accountName}</NetworkText>
                                     </td>
-                                    <td className="max-w-[18rem] px-2 py-2 font-medium" title={slot.title}>
+                                    <td className="max-w-[18rem] px-2 py-2 font-medium" title={privateText(slot.title)}>
                                       <div className="flex min-w-0 items-center gap-1.5">
                                         <span className="truncate">{slot.name}</span>
                                         {slot.sharedRoute && (
@@ -910,7 +912,7 @@ export default function StreamChecker() {
                                               ? 'border-blue-500/30 bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300'
                                               : 'text-muted-foreground'
                                         }`}
-                                        title={slot.routeUnavailableHint || slot.title}
+                                        title={privateText(slot.routeUnavailableHint || slot.title)}
                                       >
                                         {slot.status}
                                       </Badge>
@@ -982,23 +984,23 @@ export default function StreamChecker() {
                           return (
                             <tr key={stream.id} className="hover:bg-muted/50 transition-colors bg-card">
                               <td className="px-3 py-1.5 align-middle">
-                                <div className="font-medium max-w-[200px] truncate" title={stream.name}>
-                                  {stream.name}
+                                <div className="font-medium max-w-[200px] truncate" title={privateText(stream.name)}>
+                                  <NetworkText>{stream.name}</NetworkText>
                                 </div>
                                 {qualityReason && (
-                                  <div className="max-w-[200px] truncate text-[10px] text-muted-foreground" title={qualityReason.title}>
-                                    {qualityReason.text}
+                                  <div className="max-w-[200px] truncate text-[10px] text-muted-foreground" title={privateText(qualityReason.title)}>
+                                    <NetworkText>{qualityReason.text}</NetworkText>
                                   </div>
                                 )}
                               </td>
                               <td className="px-3 py-1.5 align-middle">
-                                <div className="text-xs text-muted-foreground max-w-[150px] truncate" title={stream.m3u_account}>
-                                  {stream.m3u_account}
+                                <div className="text-xs text-muted-foreground max-w-[150px] truncate" title={privateText(stream.m3u_account)}>
+                                  <NetworkText>{stream.m3u_account}</NetworkText>
                                 </div>
                                 {stream.reserved_profile_name && (
                                   <div
                                     className="text-[10px] text-muted-foreground/80 max-w-[150px] truncate"
-                                    title={reservedProfileTitle}
+                                    title={privateText(reservedProfileTitle)}
                                   >
                                     {stream.reserved_profile_name}
                                   </div>
@@ -1013,13 +1015,13 @@ export default function StreamChecker() {
                                 {stream.status === 'provider_limit_wait_timeout' && <Badge variant="outline" className="text-[10px] text-muted-foreground">Skipped</Badge>}
                                 {stream.status === 'completed' && <Badge variant="outline" className="text-[10px] bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400">Completed</Badge>}
                                 {stream.status === 'incomplete_bitrate' && (
-                                  <div className="mx-auto flex max-w-[180px] flex-col items-center gap-1" title={qualityReason?.title}>
+                                  <div className="mx-auto flex max-w-[180px] flex-col items-center gap-1" title={privateText(qualityReason?.title)}>
                                     <Badge variant="outline" className="text-[10px] border-amber-500/40 bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300">
                                       {getIncompleteBitrateBadgeLabel(stream)}
                                     </Badge>
                                     {qualityReason && (
                                       <span className="max-w-full truncate text-[10px] leading-tight text-amber-700 dark:text-amber-300">
-                                        {qualityReason.text}
+                                        <NetworkText>{qualityReason.text}</NetworkText>
                                       </span>
                                     )}
                                   </div>
@@ -1031,13 +1033,13 @@ export default function StreamChecker() {
                                 {stream.status === 'probing' && <Badge variant="outline" className="text-[10px] bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400 animate-pulse">Probing</Badge>}
                                 {stream.status === 'loop_detected' && <Badge variant="outline" className="text-[10px] bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400">⚠ {stream.loop_duration_secs ? formatDuration(stream.loop_duration_secs) : ''} Loop Found</Badge>}
                                 {stream.status === 'low_quality' && (
-                                  <div className="mx-auto flex max-w-[180px] flex-col items-center gap-1" title={qualityReason?.title}>
+                                  <div className="mx-auto flex max-w-[180px] flex-col items-center gap-1" title={privateText(qualityReason?.title)}>
                                     <Badge variant="outline" className="text-[10px] bg-orange-100 text-orange-800 dark:bg-orange-900/30 dark:text-orange-400">
                                       Low Quality
                                     </Badge>
                                     {qualityReason && (
                                       <span className="max-w-full truncate text-[10px] leading-tight text-orange-700 dark:text-orange-300">
-                                        {qualityReason.text}
+                                        <NetworkText>{qualityReason.text}</NetworkText>
                                       </span>
                                     )}
                                   </div>
@@ -1727,11 +1729,11 @@ export default function StreamChecker() {
                                   <div className="flex-1 space-y-1">
                                     <div className="flex items-center gap-2">
                                       <Badge variant="destructive">Dead</Badge>
-                                      <span className="font-medium">{stream.stream_name}</span>
+                                      <span className="font-medium"><NetworkText>{stream.stream_name}</NetworkText></span>
                                     </div>
                                     <div className="text-sm text-muted-foreground space-y-1">
                                       <div className="flex items-center gap-2">
-                                        <span className="font-mono text-xs">{stream.url}</span>
+                                        <span className="font-mono text-xs"><NetworkText>{stream.url}</NetworkText></span>
                                       </div>
                                       {stream.marked_dead_at && (
                                         <div className="flex items-center gap-2">
