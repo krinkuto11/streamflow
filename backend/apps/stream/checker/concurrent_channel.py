@@ -37,6 +37,7 @@ class CheckerConcurrentChannelMixin:
         queue_entry_token: Optional[int] = None,
         expected_progress_generation: Optional[int] = None,
         preflight_context: Optional[Dict] = None,
+        require_selected_profile: bool = False,
     ):
         """Check and reorder streams for a specific channel using parallel thread pool.
 
@@ -62,6 +63,8 @@ class CheckerConcurrentChannelMixin:
                                   stale terminal writes after clear/requeue.
             expected_progress_generation: Progress ownership captured by an
                                   outer entry before connectivity preflight.
+            require_selected_profile: A scheduled period owns the profile choice.
+                                      Skip the channel if that profile is unavailable.
         """
         import time as time_module
         from apps.stream.concurrent_stream_limiter import get_smart_scheduler, get_account_limiter, initialize_account_limits
@@ -142,17 +145,16 @@ class CheckerConcurrentChannelMixin:
             channel = udi.get_channel_by_id(channel_id)
             group_id = channel.get('channel_group_id') if channel else None
 
-            # If a profile was explicitly selected (via ProfilePickerDialog), use it
-            # directly so all checking parameters (weights, limits, revive, loop detection)
-            # reflect the user's intent rather than whichever period is currently active.
             if forced_profile_id:
                 profile = automation_config.get_profile(forced_profile_id)
-                if not profile:
+                if not profile and not require_selected_profile:
                     logger.warning(
                         f"forced_profile_id={forced_profile_id!r} not found in _check_channel "
                         f"— falling back to active period resolution"
                     )
-            if not forced_profile_id or not profile:
+            if require_selected_profile and not profile:
+                raise LookupError(f"Scheduled profile {forced_profile_id!r} is unavailable")
+            if not profile:
                 config = automation_config.get_effective_configuration(channel_id, group_id)
                 profile = config.get('profile') if config else None
             if profile:
@@ -205,6 +207,16 @@ class CheckerConcurrentChannelMixin:
                     }
         except Exception as e:
             logger.warning(f"Failed to load profile settings for channel {channel_id}: {e}")
+            if require_selected_profile:
+                reason = 'scheduled_profile_unavailable'
+                self._fail_channel_check(channel_id, reason, queue_entry_token=queue_entry_token)
+                return {
+                    'success': False,
+                    'error': reason,
+                    'skipped': True,
+                    'skip_reason': reason,
+                    'channel_id': channel_id,
+                }
             _threshold_config = {}
         scoring_weights = self._prepare_playback_scoring(scoring_weights, channel_id)
         profile_progress_context = self._automation_profile_progress_context(
