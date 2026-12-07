@@ -201,6 +201,8 @@ Each channel can have multiple periods, each with a different profile:
 
 Configured from the UI under **Scheduling → Channels**.
 
+Each scheduled run matches, validates, and checks channels assigned to the periods selected for that run. If several selected periods include the same channel, StreamFlow uses the highest-priority one that enables each phase. For example, the quality check uses the stream limit and ordering from the period selected for checking. Equal priorities are resolved by the lower period ID.
+
 ---
 
 ## EPG Scheduling
