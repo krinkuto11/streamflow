@@ -169,6 +169,7 @@ class CheckerClassificationMixin:
         reason_detail = getattr(result, 'reason_detail', reason)
         details = getattr(result, 'details', {}) or {}
 
+        stream_data['failed_quality_check'] = result[0]
         stream_data['quality_reason'] = reason
         stream_data['quality_reason_detail'] = reason_detail
         stream_data['quality_reason_context'] = details
@@ -181,10 +182,24 @@ class CheckerClassificationMixin:
             stream_data['quality_reason'] = incomplete_reason
             stream_data['quality_reason_detail'] = incomplete_reason
             stream_data['quality_reason_context'] = incomplete_context
-        if result and reason != 'none':
+        if stream_data['failed_quality_check']:
             stream_data['dead_reason'] = reason
             stream_data['dead_reason_detail'] = reason_detail
             stream_data['dead_reason_context'] = details
+        else:
+            for key in ('dead_reason', 'dead_reason_detail', 'dead_reason_context'):
+                stream_data.pop(key, None)
+
+
+    def _classify_cached_for_ranking(self, stream_data, channel_id, threshold_config):
+        """Apply current profile thresholds without changing the last probe or dead tracker."""
+        result = self._is_stream_dead(stream_data, channel_id, threshold_config=threshold_config)
+        if result[0] or stream_data.get('quality_reason') in ('low_quality', 'blank', 'freeze'):
+            self._apply_quality_classification(stream_data, result)
+        else:
+            # Keep diagnostics from the original measurement (such as an incomplete
+            # bitrate probe) when the cached metrics pass the current thresholds.
+            stream_data['failed_quality_check'] = False
 
 
     def _calculate_channel_averages(self, analyzed_streams: List[Dict], dead_stream_ids: set) -> Dict[str, str]:
@@ -389,8 +404,12 @@ class CheckerClassificationMixin:
         # Dead streams always get a score of 0
         stream_data.pop('playback_stability_score', None)
         stream_data.pop('score_breakdown', None)
-        _dead, _ = self._is_stream_dead(stream_data)
-        if _dead:
+        # Channel checks already classified this measurement against the selected
+        # profile. Only standalone score requests need the default thresholds.
+        failed = stream_data.get('failed_quality_check')
+        if failed is None:
+            failed, _ = self._is_stream_dead(stream_data)
+        if failed:
             return 0.0
 
         # Use per-profile weights if provided, otherwise fall back to global config

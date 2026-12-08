@@ -271,6 +271,146 @@ def _configure_bitrate_runtime_service(service, tracker_updates):
     return tracker
 
 
+@pytest.fixture
+def sport_preflight(monkeypatch, tmp_path):
+    """Run the checker with fixed probe measurements and capture its assignment write."""
+    from apps.stream.stream_checker_service import StreamCheckerService
+    from apps.stream.teamarr_preflight_service import TeamarrPreflightService
+
+    def run(*, minimum=1000, remove=False, limit=0, provider_limit=0, sort_mode='quality',
+            cached=False, tied_healthy=False, previous_reason=None):
+        samples = {81: ('1920x1080', 30, 192), 64: ('1280x720', 25, 2900)}
+        if tied_healthy:
+            samples[32] = samples[64]
+        streams, results = [], []
+        for sid, (resolution, fps, bitrate) in samples.items():
+            url = f'http://provider.invalid/feed/{sid}'
+            name = f'Feed {sid}'
+            stats = dict(resolution=resolution, source_fps=fps, ffmpeg_output_bitrate=bitrate,
+                         video_codec='h264', audio_codec='aac')
+            if previous_reason and sid == 81:
+                stats.update(quality_reason=previous_reason, quality_reason_detail='bitrate_below_threshold')
+            provider_id = 2 if sid == 81 else 1
+            streams.append(dict(id=sid, name=name, url=url, m3u_account=provider_id, stream_stats=stats))
+            results.append(dict(stream_id=sid, stream_name=name, stream_url=url,
+                                resolution=resolution, fps=fps, bitrate_kbps=bitrate,
+                                video_codec='h264', audio_codec='aac'))
+        profile = {'id': 'sport', 'name': 'Sport', 'm3u_update': {'enabled': False},
+                   'stream_matching': {'enabled': False}, 'stream_checking': {
+            'enabled': True, 'remove_dead_streams': remove, 'min_bitrate': minimum,
+            'stream_limit': limit, 'provider_stream_limit': provider_limit,
+            'm3u_priority_mode': sort_mode, 'grace_period': cached,
+            'blank_check_enabled': False,
+        }, 'scoring_weights': {
+            'bitrate': .15, 'resolution': .35, 'fps': .40, 'codec': .10, 'hdr': 0,
+            'target_fps': 50, 'bitrate_saturation_kbps': 8000, 'score_av1': True,
+        }}
+        channel_id = 561
+        udi = _make_bitrate_runtime_udi(channel_id, streams)
+        first = udi.get_m3u_accounts.return_value[0]
+        accounts = {1: first, 2: dict(first, id=2, name='Provider B')}
+        udi.get_m3u_accounts.return_value = list(accounts.values())
+        udi.get_m3u_account_by_id.side_effect = accounts.get
+        automation = Mock(get_profile=Mock(return_value=profile),
+                          get_all_profiles=Mock(return_value=[profile]),
+                          create_profile=Mock(return_value='default'))
+        writer = Mock(return_value=True)
+        monkeypatch.setattr('apps.stream.stream_checker_service.get_udi_manager', lambda: udi)
+        monkeypatch.setattr('apps.stream.stream_checker_service.get_automation_config_manager', lambda: automation)
+        monkeypatch.setattr('apps.stream.stream_checker_service.fetch_channel_streams', lambda _: streams)
+        monkeypatch.setattr('apps.stream.stream_checker_service._get_base_url', lambda: 'http://dispatcharr.invalid')
+        monkeypatch.setattr('apps.stream.stream_checker_service.batch_update_stream_stats',
+                            Mock(return_value=(len(results), 0)))
+        monkeypatch.setattr('apps.stream.stream_checker_service.update_channel_streams', writer)
+        monkeypatch.setattr('apps.stream.stream_checker_service.get_session_manager', lambda: Mock(
+            is_channel_in_active_session=Mock(return_value=False),
+            get_channels_in_active_sessions=Mock(return_value=[])))
+        service = StreamCheckerService()
+        channels = {str(channel_id): {'checked_stream_ids': list(samples),
+                                      'last_check': datetime.now().isoformat()}} if cached else {}
+        _configure_bitrate_runtime_service(service, {'channels': channels})
+        service.dead_streams_tracker.get_dead_streams_for_channel.return_value = {}
+        service.dead_streams_tracker.cleanup_removed_streams.return_value = 0
+        service._require_quality_check_connectivity = Mock(return_value=None)
+        service._check_channel_limits = Mock(return_value=None)
+        service._get_active_viewer_protected_stream_ids = Mock(return_value=set())
+        scheduler = Mock()
+        scheduler.check_streams_with_limits.return_value = results
+        monkeypatch.setattr('apps.stream.concurrent_stream_limiter.get_smart_scheduler', lambda **kw: scheduler)
+
+        if cached:
+            result = service._check_channel(channel_id, forced_profile_id='sport',
+                                            run_mode='teamarr_preflight', force_check_override=False)
+            assert not result.get('error'), result
+            inspection = result['preflight_inspection']
+            scheduler.check_streams_with_limits.assert_not_called()
+            service.dead_streams_tracker.mark_as_dead.assert_not_called()
+        else:
+            config_file = tmp_path / 'teamarr_preflight.json'
+            config_file.write_text(json.dumps({'forced_profile_id': 'sport'}), encoding='utf-8')
+            preflight = TeamarrPreflightService(config_file=config_file, udi_provider=lambda: udi,
+                                                stream_checker_provider=lambda: service,
+                                                automation_config_provider=lambda: automation)
+            preflight._run_check('match', {'identity': 'game:561', 'dispatcharr_channel_id': channel_id,
+                                           'trigger_bucket': 'manual'}, preflight.get_config(include_secret=True))
+            event = preflight._events[0]
+            assert event['type'] == 'preflight_completed', event['details']
+            inspection = preflight.get_inspection(event['details']['inspection_id'])
+            scheduler.check_streams_with_limits.assert_called_once()
+        writer.assert_called_once()
+        assert inspection['ordering_status'] == 'applied'
+        return writer.call_args.args[1], {row['stream_id']: row for row in inspection['streams']}
+
+    return run
+
+
+@pytest.mark.parametrize(('sort_mode', 'limit', 'remove', 'expected'), [
+    ('quality', 0, False, [64, 81]),
+    ('equal', 0, False, [64, 81]),
+    ('quality', 1, False, [64]),
+    ('quality', 0, True, [64]),
+])
+def test_sport_preflight_favors_playable_feed_before_applying_limits(
+    sport_preflight, sort_mode, limit, remove, expected,
+):
+    assigned, rows = sport_preflight(sort_mode=sort_mode, limit=limit, remove=remove)
+    assert rows[81]['status'] == 'dead' and 'bitrate_below_threshold' in rows[81]['reason']
+    assert rows[64]['status'] == 'alive'
+    assert assigned == expected
+    assert rows[64]['rank'] == 1
+    assert rows[81]['action'] == ('retained' if 81 in expected else 'not_retained')
+    if 81 in expected:
+        assert rows[81]['score'] == 0
+
+
+def test_sport_preflight_fills_soft_provider_cap_with_healthy_streams(sport_preflight):
+    assigned, rows = sport_preflight(limit=2, provider_limit=1, tied_healthy=True)
+    assert assigned == [64, 32]
+    assert rows[81]['action'] == 'not_retained'
+    assert rows[64]['score'] == rows[32]['score']
+
+
+def test_sport_without_minimum_preserves_quality_and_healthy_tie_order(sport_preflight):
+    assigned, rows = sport_preflight(minimum=0, tied_healthy=True)
+    assert assigned == [81, 64, 32]
+    assert all(row['status'] == 'alive' for row in rows.values())
+    assert rows[81]['score'] > rows[64]['score'] == rows[32]['score']
+
+
+@pytest.mark.parametrize(('minimum', 'previous_reason', 'expected'), [
+    (1000, None, [64, 81]),
+    (0, 'low_quality', [81, 64]),
+])
+def test_cached_sport_order_uses_current_minimum_without_marking_streams_dead(
+    sport_preflight, minimum, previous_reason, expected,
+):
+    assigned, rows = sport_preflight(minimum=minimum, cached=True, previous_reason=previous_reason)
+    assert assigned == expected
+    assert rows[81]['measurement_source'] == 'previous_measurement'
+    assert rows[64]['measurement_source'] == 'previous_measurement'
+    assert rows[expected[0]]['score'] > rows[expected[1]]['score']
+
+
 @pytest.mark.parametrize('monitoring,revival_disabled', [(False, False), (True, False), (False, True)])
 def test_preflight_inspection_survives_stream_removal_and_limits(monkeypatch, monitoring, revival_disabled):
     from apps.stream.stream_checker_service import StreamCheckerService

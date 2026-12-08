@@ -771,6 +771,7 @@ class CheckerConcurrentChannelMixin:
                                 f"{stream_context(stream_id=analyzed.get('stream_id'), stream_url=analyzed.get('stream_url'), channel_id=channel_id)}"
                             )
                             continue
+                        self._classify_cached_for_ranking(analyzed, channel_id, _threshold_config)
                         score = self._calculate_stream_score(analyzed, priority_m3u_ids, priority_mode, scoring_weights)
                         analyzed['score'] = score
                         analyzed['channel_id'] = channel_id
@@ -798,9 +799,6 @@ class CheckerConcurrentChannelMixin:
                         stats_item = self._prepare_stream_stats_for_batch(analyzed)
                         if stats_item:
                             batch_stats_list.append(stats_item)
-                    else:
-                        # Fall back to individual updates if batching is disabled
-                        self._update_stream_stats(analyzed)
 
                     if is_dead and not was_dead:
                         failed_connectivity = self._require_quality_check_connectivity(
@@ -844,6 +842,7 @@ class CheckerConcurrentChannelMixin:
                         else:
                             # Not allowed to revive, treat as still dead
                             dead_stream_ids.add(stream_id)
+                            analyzed['failed_quality_check'] = True
                             inspection_reasons[stream_id] = 'revival_disabled'
                             logger.info(
                                 f"Stream is alive but revival is disabled by profile: "
@@ -890,6 +889,8 @@ class CheckerConcurrentChannelMixin:
                     analyzed['channel_id'] = channel_id
                     analyzed['channel_name'] = channel_name
                     analyzed_streams.append(analyzed)
+                    if not batch_enabled:
+                        self._update_stream_stats(analyzed)
 
 
             # --- MERGE CACHED STREAMS FOR CORRECT SORTING AND LIMITING ---
@@ -964,7 +965,9 @@ class CheckerConcurrentChannelMixin:
                     if reuse_check is not None and stream_id in reuse_check.reused:
                         cached_analyzed['measurement_checked_at'] = reuse_check.checked_at(stream_id)
 
-                    # Calculate score using CURRENT profile weights
+                    # Check cached measurements against today's profile without
+                    # updating the tracker or treating them as freshly probed.
+                    self._classify_cached_for_ranking(cached_analyzed, channel_id, _threshold_config)
                     score = self._calculate_stream_score(cached_analyzed, priority_m3u_ids, priority_mode, scoring_weights)
                     cached_analyzed['score'] = score
                     cached_analyzed_streams.append(cached_analyzed)
@@ -1060,7 +1063,8 @@ class CheckerConcurrentChannelMixin:
             for analyzed in analyzed_streams:
                 analyzed['sort_key'] = self._generate_stream_sort_key(analyzed, priority_m3u_ids, priority_mode)
 
-            analyzed_streams.sort(key=lambda x: x['sort_key'])
+            fallback_ids = {row.get('stream_id') for row in analyzed_streams if row.get('failed_quality_check')}
+            analyzed_streams.sort(key=lambda row: (bool(row.get('failed_quality_check')), row['sort_key']))
 
             reuse_candidates = list(analyzed_streams) if reuse_check is not None else []
             # Retain all evaluated candidates for preflight diagnostics before filtering.
@@ -1075,6 +1079,7 @@ class CheckerConcurrentChannelMixin:
                 analyzed_streams, streams, current_stream_ids,
                 protected_active_stream_ids, stream_limit, provider_stream_limit,
                 dead_stream_ids if dead_stream_removal_enabled else set(),
+                fallback_stream_ids=fallback_ids,
             )
 
             report_analyzed_streams = list(analyzed_streams)
