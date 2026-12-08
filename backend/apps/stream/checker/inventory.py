@@ -271,6 +271,7 @@ class CheckerInventoryMixin:
         stream_limit: int,
         provider_stream_limit: int,
         dead_stream_ids: set,
+        fallback_stream_ids: Optional[set] = None,
     ) -> List[Dict]:
         """Apply assignment limits after scoring, reserving active viewers."""
         if stream_limit <= 0:
@@ -284,6 +285,14 @@ class CheckerInventoryMixin:
         candidate_ids = self._merge_protected_stream_order(
             current_stream_ids, candidate_ids, protected_stream_ids,
         )
+        if fallback_stream_ids:
+            # Provider diversity is a soft preference. Fill from usable sources
+            # before using a retained failure to introduce another provider.
+            usable = [sid for sid in candidate_ids if sid not in fallback_stream_ids or sid in protected_stream_ids]
+            if len(usable) >= stream_limit:
+                candidate_ids = usable
+            else:
+                protected_stream_ids = protected_stream_ids.union(usable)
         selected = set(self._limit_write_back_stream_ids(
             candidate_ids, stream_limit, protected_stream_ids,
             provider_stream_limit=provider_stream_limit,

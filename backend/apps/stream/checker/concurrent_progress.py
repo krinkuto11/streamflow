@@ -204,18 +204,15 @@ def create_concurrent_progress(
                         result,
                         streams_by_id.get(stream_id),
                     )
-                    temp_score = self._calculate_stream_score(
-                        result,
-                        priority_m3u_ids,
-                        priority_mode,
-                        scoring_weights,
-                    )
                     dead_result = self._is_stream_dead(
                         result,
                         channel_id,
                         threshold_config=_threshold_config,
                     )
                     self._apply_quality_classification(result, dead_result)
+                    temp_score = self._calculate_stream_score(
+                        result, priority_m3u_ids, priority_mode, scoring_weights,
+                    )
                     is_dead, dead_reason = dead_result
                     dead_reason_detail = getattr(
                         dead_result,

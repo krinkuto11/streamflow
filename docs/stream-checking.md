@@ -154,10 +154,9 @@ profile key is `stream_limit`.
 
 ## Dead stream tracking
 
-Streams that fail checking are marked dead in the `DeadStreamsTracker`. Dead streams are:
+Streams that fail the active profile's checks receive a score of zero. For example, a 1080p stream below the profile's minimum bitrate ranks behind a 720p stream that passes.
 
-- Excluded from quality scoring
-- Optionally removed from the channel automatically
+With **Remove Dead Streams From Channel** off, failed streams can fill spare slots after the passing streams. The provider cap still prefers a mix of providers among passing streams. Turning removal on drops failed streams from the channel. Active-viewer protection continues to reserve streams that are in use.
 
 If `allow_revive: true` is set in the profile, dead streams are re-checked on each run and restored to the channel if they pass.
 
