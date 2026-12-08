@@ -109,6 +109,7 @@ class CheckerBatchMixin:
         target_stream_ids: Optional[Dict[int, List[str]]] = None,
         progress_callback: Optional[Callable[[int, int, Dict], None]] = None,
         run_mode: Optional[str] = None,
+        channel_profile_ids: Optional[Dict[int, str]] = None,
     ) -> Dict[int, Dict]:
         """Check multiple channels synchronously and return results.
 
@@ -126,6 +127,9 @@ class CheckerBatchMixin:
                                stats cached. Used by automation for newly matched streams.
             progress_callback: Optional callback invoked after each channel completes
                                with (completed_count, total_channels, channel_result).
+            channel_profile_ids: Profiles selected by the triggering automation
+                                 period, keyed by channel ID. When provided, each
+                                 channel requires its selected profile.
 
         Returns:
             Dict mapping channel_id to result dict (containing dead/revived streams)
@@ -308,22 +312,20 @@ class CheckerBatchMixin:
                             'reason': 'in_monitoring_session',
                             'channel_id': channel_id,
                         }
-                    elif concurrent_enabled:
-                        channel_result = self._check_channel_concurrent(
-                            channel_id,
-                            skip_batch_changelog=True,
-                            target_stream_ids=stream_id_whitelist,
-                            run_mode=run_mode,
-                            force_check_override=force_check,
-                        )
                     else:
+                        check_options = {}
+                        if channel_profile_ids is not None:
+                            check_options['forced_profile_id'] = channel_profile_ids.get(channel_id)
+                            check_options['require_selected_profile'] = True
+                        if not concurrent_enabled:
+                            check_options['global_limit_override'] = 1
                         channel_result = self._check_channel_concurrent(
                             channel_id,
                             skip_batch_changelog=True,
                             target_stream_ids=stream_id_whitelist,
                             run_mode=run_mode,
-                            global_limit_override=1,
                             force_check_override=force_check,
+                            **check_options,
                         )
 
                     results[channel_id] = channel_result
