@@ -3,6 +3,7 @@
 Only headers built for this connection opt in. In particular a Watcher key,
 Teamarr, OpenStream or a provider HTTP response must never pause Dispatcharr.
 """
+from functools import lru_cache
 import hashlib
 import hmac
 import os
@@ -18,7 +19,7 @@ from apps.core.retry_after import retry_after_seconds
 
 logger = logging.getLogger(__name__)
 SETTING = "dispatcharr_access_pause"
-_PROCESS_KEY = os.urandom(32)
+_PROCESS_SALT = os.urandom(16)
 
 
 class DispatcharrPaused(requests.RequestException):
@@ -36,14 +37,17 @@ class DispatcharrHeaders(dict):
 
 
 def cache_identity(value):
-    """Short-lived equality check. The HMAC key is never persisted."""
-    return hmac.digest(_PROCESS_KEY, value.encode(), "sha256").hex()
+    """Derive a process-local tag only at login and administrator validation."""
+    return hashlib.scrypt(value.encode(), salt=_PROCESS_SALT, n=16384, r=8, p=1).hex()
 
 
 def _target_id(base):
     return hashlib.sha256(base.encode()).hexdigest()
 
 
+# Only the paused key needs a verifier. Do not repeat the expensive derivation
+# for each suppressed background poll. Drop this entry on recovery.
+@lru_cache(maxsize=1)
 def _key_verifier(key, salt):
     return hashlib.scrypt(key.encode(), salt=bytes.fromhex(salt), n=16384, r=8, p=1).hex()
 
@@ -55,7 +59,7 @@ class DispatcharrGate:
         self._pending = False
         self._probe = threading.Lock()
         self._pause = None
-        self._rejected_key = None
+        _key_verifier.cache_clear()
         self._cooldowns = {}
         self.generation = 0
 
@@ -69,7 +73,7 @@ class DispatcharrGate:
         if self._pause is None:
             from apps.database.manager import get_db_manager
             self._pause = get_db_manager().get_system_setting(SETTING, {}) or {}
-            self._rejected_key = None
+            _key_verifier.cache_clear()
         return self._pause
 
     def _store(self, pause):
@@ -79,14 +83,7 @@ class DispatcharrGate:
             logger.error("Could not persist Dispatcharr access status")
 
     def _matches_pause(self, pause, key):
-        # Only derive the persisted verifier once on restart. Background
-        # workers subsequently compare a process-local tag without a KDF.
-        current = cache_identity(key)
-        if self._rejected_key is None:
-            if not hmac.compare_digest(_key_verifier(key, pause["salt"]), pause["identity"]):
-                return False
-            self._rejected_key = current
-        return hmac.compare_digest(self._rejected_key, current)
+        return hmac.compare_digest(_key_verifier(key, pause["salt"]), pause["identity"])
 
     def paused(self, base):
         with self.lock:
@@ -135,7 +132,6 @@ class DispatcharrGate:
                 return
             salt = os.urandom(16).hex()
             self._store({"target": target, "identity": _key_verifier(key, salt), "salt": salt, "reason": reason})
-            self._rejected_key = cache_identity(key)
             self.generation += 1
             logger.warning("Dispatcharr access paused (%s). Check Settings → Connection.", reason)
 
@@ -195,6 +191,7 @@ class DispatcharrGate:
             self._pending = False
             if self._load().get("target") == _target_id(base):
                 self._store({})
+                _key_verifier.cache_clear()
                 logger.info("Dispatcharr administrator access restored")
         return response
 
