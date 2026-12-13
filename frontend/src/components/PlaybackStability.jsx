@@ -23,16 +23,16 @@ export function PlaybackStabilityHistory({ status }) {
     </p>
     {status.error && <p role="alert" className="text-sm text-destructive"><NetworkText>{status.error}</NetworkText></p>}
     {!status.streams?.length ? <p className="text-sm text-muted-foreground">No playback history yet. Streams without sufficient history keep their existing quality score.</p> :
-      <div className="overflow-x-auto"><table className="w-full text-sm">
+      <div className="overflow-x-auto"><table className="w-full min-w-[34rem] text-sm [&_th]:pr-4 [&_td]:pr-4">
         <caption className="sr-only">Passive playback stability history</caption>
         <thead><tr className="border-b text-left">
           <th className="py-2">Stream source</th>
-          <th className="px-3">Provider</th>
+          <th>Provider</th>
           <th>Observed</th><th>Stalled</th><th>Failovers</th><th>Stability</th>
         </tr></thead>
         <tbody>{status.streams.map(row => <tr key={row.stream_id} className="border-b">
           <td className="py-2"><NetworkText>{row.stream_name || `Stream ${row.stream_id}`}</NetworkText></td>
-          <td className="px-3"><NetworkText>{providerLabel(row)}</NetworkText></td>
+          <td><NetworkText>{providerLabel(row)}</NetworkText></td>
           <td>{Math.floor(row.observed_seconds / 60)} min</td><td>{Math.round(row.stalled_seconds)} s</td><td>{row.failovers}</td>
           <td>{row.eligible && typeof row.score === 'number' ? `${Math.round(row.score * 100)}%` : 'Not enough data'}</td>
         </tr>)}</tbody>
