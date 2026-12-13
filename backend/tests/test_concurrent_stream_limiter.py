@@ -3269,26 +3269,13 @@ class TestSmartStreamScheduler(unittest.TestCase):
                 max_active_checks = 0
                 checked_urls = []
                 active_lock = threading.Lock()
-                first_check_started = threading.Event()
-                release_first_check = threading.Event()
-                second_acquire_observed = threading.Event()
-                continue_second_acquire = threading.Event()
-                acquire_results = []
-
+                account_busy = threading.Event()
                 original_acquire = limiter.acquire
-                acquire_call_count = 0
 
                 def observed_acquire(account_id, timeout=None):
-                    nonlocal acquire_call_count
-                    with active_lock:
-                        acquire_call_count += 1
-                        call_number = acquire_call_count
                     result = original_acquire(account_id, timeout=timeout)
-                    if call_number == 2:
-                        acquire_results.append(bool(result))
-                        second_acquire_observed.set()
-                        if not continue_second_acquire.wait(2):
-                            raise AssertionError('Timed out waiting to continue second acquire')
+                    if not result and result.reason == 'timeout':
+                        account_busy.set()
                     return result
 
                 limiter.acquire = observed_acquire
@@ -3300,50 +3287,42 @@ class TestSmartStreamScheduler(unittest.TestCase):
                         max_active_checks = max(max_active_checks, active_checks)
                         checked_urls.append(kwargs['stream_url'])
                         is_first = len(checked_urls) == 1
-                    if is_first:
-                        first_check_started.set()
-                        if not release_first_check.wait(2):
-                            raise AssertionError('Timed out waiting to release first check')
-                    with active_lock:
-                        active_checks -= 1
-                    return {'stream_id': kwargs['stream_id'], 'status': 'OK'}
+                    try:
+                        # Either worker may win. Keep its slot until the limiter
+                        # actually rejects the competing account reservation.
+                        if is_first and not account_busy.wait(10):
+                            raise AssertionError('No competing account reservation was rejected')
+                        return {'stream_id': kwargs['stream_id'], 'status': 'OK'}
+                    finally:
+                        with active_lock:
+                            active_checks -= 1
 
-                results_holder = []
+                # The scheduler joins both workers before the next subtest.
+                results = scheduler.check_streams_with_limits(
+                    streams=[
+                        {
+                            'id': 1,
+                            'name': 'Stream 1',
+                            'url': 'http://example.test/1',
+                            'm3u_account': 1,
+                        },
+                        {
+                            'id': 2,
+                            'name': 'Stream 2',
+                            'url': 'http://example.test/2',
+                            'm3u_account': 1,
+                        },
+                    ],
+                    check_function=mock_check,
+                    provider_wait_timeout=0.1,
+                )
 
-                runner = threading.Thread(target=lambda: results_holder.extend(
-                    scheduler.check_streams_with_limits(
-                        streams=[
-                            {
-                                'id': 1,
-                                'name': 'Stream 1',
-                                'url': 'http://example.test/1',
-                                'm3u_account': 1,
-                            },
-                            {
-                                'id': 2,
-                                'name': 'Stream 2',
-                                'url': 'http://example.test/2',
-                                'm3u_account': 1,
-                            },
-                        ],
-                        check_function=mock_check,
-                        provider_wait_timeout=0.1,
-                    )
-                ))
-                runner.start()
-                try:
-                    self.assertTrue(first_check_started.wait(2))
-                    self.assertTrue(second_acquire_observed.wait(2))
-                    self.assertEqual(acquire_results, [False])
-                finally:
-                    continue_second_acquire.set()
-                    release_first_check.set()
-                runner.join(3)
-
-                self.assertFalse(runner.is_alive())
-                results = results_holder
+                self.assertTrue(account_busy.is_set())
                 self.assertEqual(limiter.get_account_limit(1), 1)
-                self.assertEqual(len(results), 2)
+                self.assertCountEqual(
+                    [(row['stream_id'], row['status']) for row in results],
+                    [(1, 'OK'), (2, 'OK')],
+                )
                 self.assertEqual(max_active_checks, 1)
                 self.assertEqual(
                     sorted(checked_urls),
