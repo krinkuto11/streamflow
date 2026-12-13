@@ -1,7 +1,7 @@
 """Playback evidence must be optional, bounded, persisted and conservative."""
 
 import threading
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 from flask import Flask
@@ -195,6 +195,94 @@ def test_status_identifies_same_named_sources_by_current_provider_without_exposi
     assert 'provider.invalid' not in response.get_data(as_text=True)
     accounts[3]['name'] = 'Renamed'
     assert s.get_status()['streams'][0]['provider_name'] == 'Renamed'
+
+
+def test_idle_polls_skip_writes_and_retry_failed_hourly_cleanup(monkeypatch):
+    repo = Mock()
+    s, udi, clock = service(repository=repo)
+    udi._get_proxy_status.return_value = {}
+    for now in (1000, 1010, 1100, 4599):
+        clock.return_value = now
+        assert s.run_once()
+    repo.save.assert_called_once_with([], 1000 - 14 * 86400)
+    udi.get_channels.assert_not_called()
+    clock.return_value = 4600
+    repo.save.side_effect = RuntimeError('transient')
+    assert not s.run_once()
+    repo.save.side_effect = None
+    clock.return_value = 4610
+    assert s.run_once()
+    assert repo.save.call_count == 3
+    monkeypatch.setattr(s, 'start', lambda: True)
+    s.update_config({'retention_days': 1})
+    assert s.run_once()
+    repo.save.assert_called_with([], 4610 - 86400)
+
+
+def test_empty_cleanup_only_checks_expiry_and_never_commits():
+    repo = PlaybackStabilityRepository()
+    with patch('apps.database.repositories.playback_stability_repository.get_session') as get:
+        repo.save([])
+        get.assert_not_called()
+        session = get.return_value.__enter__.return_value
+        expired = session.query.return_value.filter.return_value
+        expired.first.return_value = None
+        repo.save([], 100)
+        expired.delete.assert_not_called()
+        session.commit.assert_not_called()
+
+
+def test_cached_history_respects_earliest_checkpoint_expiry_and_writes(monkeypatch):
+    repo = PlaybackStabilityRepository()
+    ticks = Mock(return_value=10)
+    monkeypatch.setattr('apps.database.repositories.playback_stability_repository.time',
+                        Mock(monotonic=ticks))
+    source = dict(channel_id=10, stream_id=1, source_fingerprint='url-hash', observed_seconds=300,
+                  samples=30, stalled_seconds=0, stalls=0, failovers=0)
+    repo.save([dict(source, id='a', last_seen=100), dict(source, id='b', last_seen=200)])
+    with patch.object(repo, '_query', wraps=repo._query) as query:
+        def history(cutoff):
+            return repo.summaries(cutoff, aggregate_streams=True)[0]
+        assert history(99)['eligible']
+        assert history(100)['eligible']
+        assert query.call_count == 1
+        assert not history(101)['eligible']
+        assert query.call_count == 2
+        assert history(99)['eligible']
+        assert query.call_count == 3
+        ticks.return_value = 15
+        assert history(99)['eligible']
+        assert query.call_count == 4
+        repo.save([dict(source, id='c', last_seen=220)])
+        assert history(99)['samples'] == 90
+        assert query.call_count == 5
+        assert repo.summaries(99, stream_ids=[1], aggregate_streams=True)[0]['samples'] == 90
+        assert query.call_count == 6
+
+
+def test_history_limits_after_fingerprint_validation_and_rechecks_live_names():
+    s, udi, _ = service()
+    sources = {i: {'url': f'https://invalid.local/{i}', 'name': str(i), 'm3u_account_id': 3}
+               for i in range(1, 206)}
+    udi.get_stream_by_id.side_effect = sources.get
+    udi.get_m3u_account_by_id.return_value = {'name': 'Provider'}
+    s.repository.save([dict(id=str(i), channel_id=10, stream_id=i, last_seen=i,
+                            source_fingerprint=source_fingerprint(stream), observed_seconds=600,
+                            samples=60, stalled_seconds=0, stalls=0, failovers=0)
+                       for i, stream in sources.items()])
+    sources[205]['url'] = 'https://invalid.local/changed'
+    del sources[204]
+    status = s.get_status()
+    assert status['total_streams'] == 203
+    assert [row['stream_id'] for row in status['streams']] == list(range(203, 3, -1))
+    sources[203]['name'] = 'New name'
+    udi.get_m3u_account_by_id.return_value = {'name': 'Renamed provider'}
+    sources[202]['url'] = 'https://invalid.local/other'
+    status = s.get_status()
+    assert status['total_streams'] == 202
+    assert status['streams'][0]['stream_name'] == 'New name'
+    assert status['streams'][0]['provider_name'] == 'Renamed provider'
+    assert status['streams'][-1]['stream_id'] == 3
 
 
 def test_api_failure_and_resume_never_bridge_the_unknown_interval():

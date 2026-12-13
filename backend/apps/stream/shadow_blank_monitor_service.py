@@ -1171,6 +1171,18 @@ class ShadowBlankMonitorService:
             self._terminate_persistent_watcher_session(session)
         return True
 
+    def get_viewer_snapshot(self):
+        """Read the client marker and dashboard context together, without diagnostics."""
+        with self._lock:
+            return self._config.get("watcher_user_agent") or "", {
+                "enabled": bool(self._config.get("enabled")),
+                "running": bool(self._thread and self._thread.is_alive()),
+                "dry_run": bool(self._config.get("dry_run")),
+                "watched_count": len(self._watched),
+                "watched_channels": [self._public_target(t) for t in self._watched.values()],
+                "last_event_type": self._events[0].get("type") if self._events else None,
+            }
+
     def get_status(self) -> Dict[str, Any]:
         with self._lock:
             now = self.clock()

@@ -9,6 +9,7 @@ import { Switch } from '@/components/ui/switch.jsx'
 import { Separator } from '@/components/ui/separator.jsx'
 import { useToast } from '@/hooks/use-toast.js'
 import { shadowBlankMonitorAPI } from '@/services/api.js'
+import { createShadowMonitorPoller } from '@/lib/shadow-monitor-poller.js'
 import {
   formatViewerClientCount,
   formatWatcherClientCount,
@@ -96,11 +97,18 @@ export default function ShadowBlankMonitor() {
   const dirtyFieldsRef = useRef(new Set())
   const { toast } = useToast()
 
-  useEffect(() => {
-    loadData()
-    const interval = setInterval(loadStatus, 5000)
-    return () => clearInterval(interval)
-  }, [])
+  const pollerRef = useRef(null)
+  const conflictRef = useRef(false)
+
+  const beginAction = name => {
+    pollerRef.current?.stop()
+    setActionLoading(name)
+  }
+
+  const endAction = () => {
+    setActionLoading('')
+    pollerRef.current?.start()
+  }
 
   const watchedChannels = status?.watched_channels || []
   const excludedActiveChannels = status?.excluded_active_channels || []
@@ -130,65 +138,68 @@ export default function ShadowBlankMonitor() {
     )
     : null
 
-  const loadData = async () => {
-    try {
-      const [configResponse, statusResponse] = await Promise.all([
-        shadowBlankMonitorAPI.getConfig(),
-        shadowBlankMonitorAPI.getStatus(),
-      ])
-      const nextConfig = configResponse.data || {}
-      configRef.current = nextConfig
-      editedConfigRef.current = nextConfig
-      dirtyFieldsRef.current = new Set()
-      setConfig(nextConfig)
-      setEditedConfig(nextConfig)
-      setIncludedIds((nextConfig.included_channel_ids || []).join(', '))
-      setIncludedUuids((nextConfig.included_channel_uuids || []).join(', '))
-      setExcludedIds((nextConfig.excluded_channel_ids || []).join(', '))
-      setExcludedUuids((nextConfig.excluded_channel_uuids || []).join(', '))
-      setOfflineImageHashes((nextConfig.offline_image_reference_hashes || []).join(', '))
-      setStatus(statusResponse.data || {})
-      return true
-    } catch (err) {
-      console.error('Failed to load shadow monitor data:', err)
-      toast({
-        title: 'Error',
-        description: 'Failed to load shadow monitor status',
-        variant: 'destructive',
-      })
-      return false
-    } finally {
-      setLoading(false)
-    }
+  const applyConfig = nextConfig => {
+    configRef.current = nextConfig
+    editedConfigRef.current = nextConfig
+    dirtyFieldsRef.current = new Set()
+    setConfig(nextConfig)
+    setEditedConfig(nextConfig)
+    setIncludedIds((nextConfig.included_channel_ids || []).join(', '))
+    setIncludedUuids((nextConfig.included_channel_uuids || []).join(', '))
+    setExcludedIds((nextConfig.excluded_channel_ids || []).join(', '))
+    setExcludedUuids((nextConfig.excluded_channel_uuids || []).join(', '))
+    setOfflineImageHashes((nextConfig.offline_image_reference_hashes || []).join(', '))
   }
 
-  const loadStatus = async () => {
-    try {
-      const response = await shadowBlankMonitorAPI.getStatus()
-      const nextStatus = response.data || {}
-      setStatus(nextStatus)
-
-      const currentConfig = configRef.current || {}
-      const currentEditedConfig = editedConfigRef.current || {}
-      const synced = syncShadowMonitorConfigFromStatus({
-        status: nextStatus,
-        config: currentConfig,
-        editedConfig: currentEditedConfig,
-        dirtyFields: dirtyFieldsRef.current,
-      })
-
-      if (synced.changedConfig) {
-        configRef.current = synced.config
-        setConfig(synced.config)
-      }
-      if (synced.changedEditedConfig) {
-        editedConfigRef.current = synced.editedConfig
-        setEditedConfig(synced.editedConfig)
-      }
-    } catch (err) {
-      console.error('Failed to load shadow monitor status:', err)
+  useEffect(() => {
+    let warned = false
+    const poller = createShadowMonitorPoller({
+      api: shadowBlankMonitorAPI,
+      onConfig: nextConfig => {
+        applyConfig(nextConfig)
+        setLoading(false)
+        if (conflictRef.current) {
+          conflictRef.current = false
+          toast({
+            title: 'Configuration changed',
+            description: 'A newer Shadow Monitor configuration was loaded. Review your changes and save again.',
+            variant: 'destructive',
+          })
+        }
+      },
+      onStatus: nextStatus => {
+        warned = false
+        setStatus(nextStatus)
+        const synced = syncShadowMonitorConfigFromStatus({
+          status: nextStatus,
+          config: configRef.current || {},
+          editedConfig: editedConfigRef.current || {},
+          dirtyFields: dirtyFieldsRef.current,
+        })
+        if (synced.changedConfig) {
+          configRef.current = synced.config
+          setConfig(synced.config)
+        }
+        if (synced.changedEditedConfig) {
+          editedConfigRef.current = synced.editedConfig
+          setEditedConfig(synced.editedConfig)
+        }
+      },
+      onError: error => {
+        console.error('Failed to load shadow monitor status:', error)
+        if (!warned) {
+          warned = true
+          toast({ title: 'Shadow monitor unavailable', description: 'Retrying in 5 seconds.', variant: 'destructive' })
+        }
+      },
+    })
+    pollerRef.current = poller
+    poller.start()
+    return () => {
+      poller.stop()
+      pollerRef.current = null
     }
-  }
+  }, [toast])
 
   const updateConfigValue = (field, value) => {
     dirtyFieldsRef.current = new Set(dirtyFieldsRef.current).add(field)
@@ -204,7 +215,7 @@ export default function ShadowBlankMonitor() {
 
   const saveConfig = async (extra = {}) => {
     try {
-      setActionLoading('save')
+      beginAction('save')
       const sourceConfig = editedConfigRef.current || editedConfig || {}
       const payload = buildShadowMonitorConfigPayload({
         sourceConfig,
@@ -217,29 +228,13 @@ export default function ShadowBlankMonitor() {
         extra,
       })
       const response = await shadowBlankMonitorAPI.updateConfig(payload)
-      const nextConfig = response.data || {}
-      configRef.current = nextConfig
-      editedConfigRef.current = nextConfig
-      dirtyFieldsRef.current = new Set()
-      setConfig(nextConfig)
-      setEditedConfig(nextConfig)
-      setIncludedIds((nextConfig.included_channel_ids || []).join(', '))
-      setIncludedUuids((nextConfig.included_channel_uuids || []).join(', '))
-      setExcludedIds((nextConfig.excluded_channel_ids || []).join(', '))
-      setExcludedUuids((nextConfig.excluded_channel_uuids || []).join(', '))
-      setOfflineImageHashes((nextConfig.offline_image_reference_hashes || []).join(', '))
-      await loadStatus()
+      applyConfig(response.data || {})
       toast({ title: 'Saved', description: 'Shadow monitor configuration updated' })
     } catch (err) {
       if (isShadowConfigRevisionConflict(err)) {
-        const reloaded = await loadData()
-        if (reloaded) {
-          toast({
-            title: 'Configuration changed',
-            description: 'A newer Shadow Monitor configuration was loaded. Review your changes and save again.',
-            variant: 'destructive',
-          })
-        }
+        conflictRef.current = true
+        setLoading(true)
+        pollerRef.current?.requestConfig()
         return
       }
       toast({
@@ -248,28 +243,18 @@ export default function ShadowBlankMonitor() {
         variant: 'destructive',
       })
     } finally {
-      setActionLoading('')
+      endAction()
     }
   }
 
   const learnOfflineImage = async (channelRef = null) => {
     try {
-      setActionLoading('learn-offline-image')
+      beginAction('learn-offline-image')
       const response = await shadowBlankMonitorAPI.learnOfflineImage({
         ...(channelRef ? { channel_ref: channelRef } : {}),
       })
       const result = response.data || {}
-      const nextConfig = result.config || config || {}
-      configRef.current = nextConfig
-      editedConfigRef.current = nextConfig
-      dirtyFieldsRef.current = new Set()
-      setConfig(nextConfig)
-      setEditedConfig(nextConfig)
-      setIncludedIds((nextConfig.included_channel_ids || []).join(', '))
-      setIncludedUuids((nextConfig.included_channel_uuids || []).join(', '))
-      setExcludedIds((nextConfig.excluded_channel_ids || []).join(', '))
-      setExcludedUuids((nextConfig.excluded_channel_uuids || []).join(', '))
-      setOfflineImageHashes((nextConfig.offline_image_reference_hashes || []).join(', '))
+      applyConfig(result.config || config || {})
       setStatus(result.status || status || {})
       toast({
         title: result.deduplicated ? 'Already learned' : 'Learned',
@@ -284,15 +269,16 @@ export default function ShadowBlankMonitor() {
         variant: 'destructive',
       })
     } finally {
-      setActionLoading('')
+      endAction()
     }
   }
 
   const runAction = async (name, action, success) => {
     try {
-      setActionLoading(name)
+      beginAction(name)
       await action()
-      await loadData()
+      setLoading(true)
+      pollerRef.current?.requestConfig()
       toast({ title: 'Success', description: success })
     } catch (err) {
       toast({
@@ -301,7 +287,7 @@ export default function ShadowBlankMonitor() {
         variant: 'destructive',
       })
     } finally {
-      setActionLoading('')
+      endAction()
     }
   }
 

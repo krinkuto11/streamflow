@@ -6,12 +6,14 @@ import math
 import threading
 import time
 
+from apps.core.monitoring_channels import monitoring_channels
 from apps.database.manager import get_db_manager
 from apps.database.repositories.playback_stability_repository import PlaybackStabilityRepository
 from apps.stream.playback_stability_tracker import PlaybackTracker
 
 logger = logging.getLogger(__name__)
 DEFAULT_CONFIG = {'enabled': False, 'poll_interval_seconds': 10, 'retention_days': 14}
+CLEANUP_INTERVAL_SECONDS = 3600
 
 
 def source_fingerprint(stream):
@@ -69,6 +71,7 @@ class PlaybackStabilityService:
         self.tracker = PlaybackTracker()
         self._ready = False
         self._last_success = None
+        self._last_cleanup = None
         self._error = None
 
     def get_config(self):
@@ -80,6 +83,8 @@ class PlaybackStabilityService:
             updated = validate_config(payload, self._config)
             if not self.db.set_system_setting('playback_stability', updated):
                 raise RuntimeError('Playback Stability settings could not be saved')
+            if updated['retention_days'] != self._config['retention_days']:
+                self._last_cleanup = None
             self._config = updated
             self._revision += 1
             self._ready = False
@@ -122,12 +127,14 @@ class PlaybackStabilityService:
             http_transport.close_thread_sessions()
 
     @staticmethod
-    def _snapshots(statuses, channels, udi):
-        by_uuid = {str(c['uuid']): c for c in channels if c.get('uuid')}
-        marker = udi._shadow_watcher_user_agent().lower()
-        snapshots = []
+    def _snapshots(statuses, udi):
         if not isinstance(statuses, dict):
             raise ValueError('Invalid proxy snapshot')
+        if not statuses:
+            return []
+        by_uuid, _ = monitoring_channels(udi)
+        marker = udi._shadow_watcher_user_agent().lower()
+        snapshots = []
         for channel_uuid, status in statuses.items():
             if not isinstance(status, dict):
                 raise ValueError('Invalid proxy channel snapshot')
@@ -174,16 +181,19 @@ class PlaybackStabilityService:
                 return False
             try:
                 udi = self.get_udi()
-                channels = udi.get_channels()
                 # Reuse single-flight status reads without changing capacity freshness.
                 statuses = udi._get_proxy_status(require_authoritative=True)
-                snapshots = self._snapshots(statuses, channels, udi)
+                snapshots = self._snapshots(statuses, udi)
                 now = self.clock()
                 with self._lock:
                     if revision != self._revision or self._stop.is_set():
                         return False
                     checkpoints = self.tracker.consume(snapshots, now, config['poll_interval_seconds'])
-                    self.repository.save(checkpoints, now - config['retention_days'] * 86400)
+                    cleanup = self._last_cleanup is None or not 0 <= now - self._last_cleanup < CLEANUP_INTERVAL_SECONDS
+                    if checkpoints or cleanup:
+                        self.repository.save(checkpoints, now - config['retention_days'] * 86400 if cleanup else None)
+                        if cleanup:
+                            self._last_cleanup = now
                     self._last_success = now
                     self._error = None
                     self._ready = True
@@ -225,15 +235,21 @@ class PlaybackStabilityService:
         # A reused Dispatcharr ID must not inherit evidence for a different URL.
         udi = self.get_udi() if rows else None
         streams = []
+        total_streams = 0
         for row in rows:
             stream = udi.get_stream_by_id(row['stream_id'])
             if row['source_fingerprint'] != source_fingerprint(stream):
                 continue
+            # History arrives newest first. Count every matching fingerprint,
+            # but only resolve display fields for the first 200 valid sources.
+            total_streams += 1
+            if len(streams) >= 200:
+                continue
             streams.append({**{k: v for k, v in row.items() if k not in {'source_fingerprint', 'channel_id'}},
                             'stream_name': stream.get('name') or f"Stream {row['stream_id']}",
                             'provider_id': _provider_id(stream)})
-        status['total_streams'] = len(streams)
-        status['streams'] = sorted(streams, key=lambda s: s['last_seen'], reverse=True)[:200]
+        status['total_streams'] = total_streams
+        status['streams'] = streams
         # Resolve only displayed accounts, once per status request so renames are visible.
         provider_names = {}
         for row in status['streams']:
