@@ -26,11 +26,8 @@ class InitializingUdi:
 
 
 class ShadowMonitorStub:
-    def get_config(self):
-        return {"watcher_user_agent": "StreamFlow-Shadow-Blank-Monitor/1.0"}
-
-    def get_status(self):
-        return {"running": True, "enabled": True}
+    def get_viewer_snapshot(self):
+        return "StreamFlow-Shadow-Blank-Monitor/1.0", {"running": True, "enabled": True}
 
 
 class AutomationEventsSchedulerStub:

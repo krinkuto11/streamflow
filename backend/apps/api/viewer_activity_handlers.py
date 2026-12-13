@@ -8,6 +8,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 from flask import jsonify
 
 from apps.core.logging_config import setup_logging
+from apps.core.monitoring_channels import index_channels, monitoring_channels
 
 logger = setup_logging(__name__)
 
@@ -103,30 +104,15 @@ def _count_clients(status: Dict[str, Any], watcher_marker: str) -> Tuple[int, in
     return real_clients, watcher_clients, real_clients + watcher_clients
 
 
-def _index_channels(channels: Iterable[Dict[str, Any]]) -> Tuple[Dict[str, Dict[str, Any]], Dict[int, Dict[str, Any]]]:
-    by_uuid: Dict[str, Dict[str, Any]] = {}
-    by_id: Dict[int, Dict[str, Any]] = {}
-    for channel in channels or []:
-        if not isinstance(channel, dict):
-            continue
-        if channel.get("uuid"):
-            by_uuid[str(channel["uuid"])] = channel
-        if channel.get("id") is not None:
-            try:
-                by_id[int(channel["id"])] = channel
-            except (TypeError, ValueError):
-                pass
-    return by_uuid, by_id
-
-
 def build_viewer_activity_status(
     *,
     proxy_status: Dict[str, Any],
-    channels: Iterable[Dict[str, Any]],
+    channels: Iterable[Dict[str, Any]] = (),
+    channel_indexes=None,
     watcher_user_agent: str = "",
 ) -> Dict[str, Any]:
     """Build a UI-safe active viewer summary from Dispatcharr proxy status."""
-    by_uuid, by_id = _index_channels(channels)
+    by_uuid, by_id = channel_indexes if channel_indexes is not None else index_channels(channels)
     active_channels: List[Dict[str, Any]] = []
 
     for key, raw_status in (proxy_status or {}).items():
@@ -244,35 +230,26 @@ def get_viewer_activity_status_response(
     """Return current active viewer state for the Dashboard."""
     try:
         udi = get_udi_manager()
-        shadow_monitor = get_shadow_monitor_service()
-        watcher_user_agent = ""
-        try:
-            watcher_user_agent = (shadow_monitor.get_config() or {}).get("watcher_user_agent") or ""
-        except Exception as exc:
-            logger.debug(f"Could not read shadow monitor config for viewer activity: {exc}")
-
-        if getattr(udi, "is_initialization_pending", lambda: False)():
-            status = build_viewer_activity_status(
-                proxy_status={},
-                channels=[],
-                watcher_user_agent=watcher_user_agent,
-            )
-            shadow_status = shadow_monitor.get_status() if hasattr(shadow_monitor, "get_status") else {}
-            status = apply_shadow_monitor_context(status, shadow_status)
-            status["shadow_monitor_running"] = bool(shadow_status.get("running"))
-            status["shadow_monitor_enabled"] = bool(shadow_status.get("enabled"))
-            status["initializing"] = True
-            return jsonify(status), 200
-
+        initializing = getattr(udi, "is_initialization_pending", lambda: False)()
+        proxy_status = {} if initializing else udi.get_proxy_status()
+        watcher_user_agent, shadow = get_shadow_monitor_service().get_viewer_snapshot()
         status = build_viewer_activity_status(
-            proxy_status=udi.get_proxy_status() if hasattr(udi, "get_proxy_status") else {},
-            channels=udi.get_channels() if hasattr(udi, "get_channels") else [],
+            proxy_status=proxy_status,
+            channel_indexes=monitoring_channels(udi) if proxy_status else None,
             watcher_user_agent=watcher_user_agent,
         )
-        shadow_status = shadow_monitor.get_status() if hasattr(shadow_monitor, "get_status") else {}
-        status = apply_shadow_monitor_context(status, shadow_status)
-        status["shadow_monitor_running"] = bool(shadow_status.get("running"))
-        status["shadow_monitor_enabled"] = bool(shadow_status.get("enabled"))
+        apply_shadow_monitor_context(status, shadow)
+        status["shadow_monitor_running"] = bool(shadow.get("running"))
+        status["shadow_monitor_enabled"] = bool(shadow.get("enabled"))
+        status["shadow_monitor"] = {
+            "running": status["shadow_monitor_running"],
+            "enabled": status["shadow_monitor_enabled"],
+            "dry_run": bool(shadow.get("dry_run")),
+            "watched_count": shadow.get("watched_count", 0),
+            "last_event_type": shadow.get("last_event_type"),
+        }
+        if initializing:
+            status["initializing"] = True
         return jsonify(status), 200
     except Exception as exc:
         logger.error(f"Error getting viewer activity status: {exc}", exc_info=True)
