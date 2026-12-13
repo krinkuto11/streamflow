@@ -40,10 +40,12 @@ export function createVisiblePoller({ poll, intervalMs, document: doc = document
       if (!stopped) return
       stopped = false
       doc.addEventListener('visibilitychange', visibilityChanged)
-      schedule(0)
+      if (controller) refreshPending = true
+      else schedule(0)
     },
     stop() {
       stopped = true
+      refreshPending = false
       doc.removeEventListener('visibilitychange', visibilityChanged)
       if (timer !== null) clearTimer(timer)
       timer = null
