@@ -52,6 +52,24 @@ def test_prepared_plan_reuses_only_current_scope_and_refreshes_between_runs():
     assert matcher.prepare_match_plan(*args).match("A+B HD", 2, None) == ["1"]
 
 
+def test_tvg_and_provider_indexes_preserve_the_original_channel_iteration_order():
+    patterns = {
+        str(i): {"match_by_tvg_id": i % 2 == 0, "regex_patterns": [
+            {"pattern": "^News", "m3u_accounts": [2] if i % 3 else []}
+        ]}
+        for i in range(1, 41)
+    }
+    tvg = {str(i): "station" for i in range(1, 48)}
+    groups = {str(i): 8 for i in range(41, 48)}
+    matcher = manager_for(patterns, {"8": {"match_by_tvg_id": True}}).regex_matcher
+    expected = set(patterns.keys())
+    expected.update(str(cid) for cid in tvg.keys())
+    expected.update(str(cid) for cid in groups.keys())
+    plan = matcher.prepare_match_plan(tvg, None, groups)
+    assert plan.match("News", 2, "station") == list(expected)
+    assert plan.match("News", 1, None) == [cid for cid in expected if int(cid) <= 40 and int(cid) % 3 == 0]
+
+
 def test_validation_prepares_only_reviewed_channel_once_with_full_tvg_map():
     manager = manager_for({"1": {"match_by_tvg_id": True}, "2": {"regex_patterns": [".*"]}})
     matcher = manager.regex_matcher

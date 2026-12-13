@@ -938,7 +938,9 @@ class RegexChannelMatcher:
             if allowed_channel_ids is not None:
                 ids = {str(cid) for cid in allowed_channel_ids}
             else:
-                ids = set(self.channel_patterns.get("patterns", {}))
+                # Construct from the keys view as before. CPython's set(dict)
+                # fast path can change the relative order of simultaneous hits.
+                ids = set(self.channel_patterns.get("patterns", {}).keys())
                 ids.update(str(cid) for cid in channel_tvg_ids)
                 ids.update(str(cid) for cid in channel_to_group_map)
 
