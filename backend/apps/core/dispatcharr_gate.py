@@ -4,6 +4,8 @@ Only headers built for this connection opt in. In particular a Watcher key,
 Teamarr, OpenStream or a provider HTTP response must never pause Dispatcharr.
 """
 import hashlib
+import hmac
+import os
 import logging
 import math
 import re
@@ -16,6 +18,7 @@ from apps.core.retry_after import retry_after_seconds
 
 logger = logging.getLogger(__name__)
 SETTING = "dispatcharr_access_pause"
+_PROCESS_KEY = os.urandom(32)
 
 
 class DispatcharrPaused(requests.RequestException):
@@ -32,8 +35,17 @@ class DispatcharrHeaders(dict):
         self.generation = gate.generation if generation is None else generation
 
 
-def _fingerprint(base, key):
-    return hashlib.sha256(f"{base}\0{key}".encode()).hexdigest()
+def cache_identity(value):
+    """Short-lived equality check. The HMAC key is never persisted."""
+    return hmac.digest(_PROCESS_KEY, value.encode(), "sha256").hex()
+
+
+def _target_id(base):
+    return hashlib.sha256(base.encode()).hexdigest()
+
+
+def _key_verifier(key, salt):
+    return hashlib.scrypt(key.encode(), salt=bytes.fromhex(salt), n=16384, r=8, p=1).hex()
 
 
 class DispatcharrGate:
@@ -43,6 +55,7 @@ class DispatcharrGate:
         self._pending = False
         self._probe = threading.Lock()
         self._pause = None
+        self._rejected_key = None
         self._cooldowns = {}
         self.generation = 0
 
@@ -56,6 +69,7 @@ class DispatcharrGate:
         if self._pause is None:
             from apps.database.manager import get_db_manager
             self._pause = get_db_manager().get_system_setting(SETTING, {}) or {}
+            self._rejected_key = None
         return self._pause
 
     def _store(self, pause):
@@ -64,16 +78,27 @@ class DispatcharrGate:
         if not get_db_manager().set_system_setting(SETTING, pause):
             logger.error("Could not persist Dispatcharr access status")
 
+    def _matches_pause(self, pause, key):
+        # Only derive the persisted verifier once on restart. Background
+        # workers subsequently compare a process-local tag without a KDF.
+        current = cache_identity(key)
+        if self._rejected_key is None:
+            if not hmac.compare_digest(_key_verifier(key, pause["salt"]), pause["identity"]):
+                return False
+            self._rejected_key = current
+        return hmac.compare_digest(self._rejected_key, current)
+
     def paused(self, base):
         with self.lock:
-            return self._load().get("target") == _fingerprint((base or "").rstrip("/"), "")
+            pause = self._load()
+            return bool(pause) and pause.get("target") == _target_id((base or "").rstrip("/"))
 
     def status(self, config):
         base = (config.get_base_url() or "").rstrip("/")
         with self.lock:
             pause = self._load()
             deadline, _ = self._cooldowns.get(base, (0, 0))
-            reason = pause.get("reason") if pause.get("target") == _fingerprint(base, "") else None
+            reason = pause.get("reason") if pause.get("target") == _target_id(base) else None
             return {"paused": bool(reason), "reason": reason,
                     "retry_after": max(0, math.ceil(deadline - time.monotonic()))}
 
@@ -89,10 +114,10 @@ class DispatcharrGate:
             if self._target and base != self._target:
                 raise DispatcharrPaused("Dispatcharr target changed")
             pause = self._load()
-            if pause.get("target") != _fingerprint(base, ""):
+            if not pause or pause.get("target") != _target_id(base):
                 return self._pending and bool(headers.get("X-API-Key"))
             key = headers.get("X-API-Key", "")
-            if not headers.manual and pause["identity"] == _fingerprint(base, key):
+            if not headers.manual and self._matches_pause(pause, key):
                 raise DispatcharrPaused("Dispatcharr access paused. Check Settings → Connection.")
             return True
 
@@ -103,12 +128,16 @@ class DispatcharrGate:
             if headers.generation != self.generation:
                 return
             key = headers.get("X-API-Key", "")
-            pause = {"target": _fingerprint(base, ""), "identity": _fingerprint(base, key),
-                     "reason": reason}
-            if pause != self._load():
-                self._store(pause)
-                self.generation += 1
-                logger.warning("Dispatcharr access paused (%s). Check Settings → Connection.", reason)
+            pause = self._load()
+            target = _target_id(base)
+            if (pause.get("target") == target and pause.get("reason") == reason
+                    and self._matches_pause(pause, key)):
+                return
+            salt = os.urandom(16).hex()
+            self._store({"target": target, "identity": _key_verifier(key, salt), "salt": salt, "reason": reason})
+            self._rejected_key = cache_identity(key)
+            self.generation += 1
+            logger.warning("Dispatcharr access paused (%s). Check Settings → Connection.", reason)
 
     def _defer(self, base, response=None):
         hint = retry_after_seconds(response) if response is not None else None
@@ -164,7 +193,7 @@ class DispatcharrGate:
             if headers.generation != self.generation:
                 raise DispatcharrPaused("Dispatcharr configuration changed")
             self._pending = False
-            if self._load().get("target") == _fingerprint(base, ""):
+            if self._load().get("target") == _target_id(base):
                 self._store({})
                 logger.info("Dispatcharr administrator access restored")
         return response

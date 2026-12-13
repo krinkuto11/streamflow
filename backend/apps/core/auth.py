@@ -10,7 +10,6 @@ imports (fetcher ← manager ← api_utils, both of which depend on auth).
 """
 
 import json
-import hashlib
 import os
 import threading
 import time
@@ -22,7 +21,7 @@ from dotenv import load_dotenv, set_key
 
 from apps.config.dispatcharr_config import get_dispatcharr_config
 from apps.core.logging_config import setup_logging, log_api_request, log_api_response
-from apps.core.dispatcharr_gate import DispatcharrHeaders, gate
+from apps.core.dispatcharr_gate import DispatcharrHeaders, cache_identity, gate
 from apps.core.retry_after import retry_after_seconds
 from apps.core.dispatcharr_access import DispatcharrAccessError, probe_admin_access
 
@@ -82,7 +81,7 @@ def _validate_auth_headers(headers: Dict[str, str], cache_key: Optional[str] = N
     if not cache_key:
         return False
 
-    cache_key = hashlib.sha256(f"{base_url}:{gate.generation}:{cache_key}".encode()).hexdigest()
+    cache_key = cache_identity(f"{base_url}:{gate.generation}:{cache_key}")
     now = time.time()
     cached_time = _token_validation_cache.get(cache_key)
     if not fresh and cached_time is not None:
@@ -124,7 +123,7 @@ def _login() -> bool:
         if config.get_auth_mode() == 'api_key':
             return _login_once()
         identity = (config.get_base_url(), config.get_username(), config.get_password())
-        key = hashlib.sha256(repr(identity).encode('utf-8')).hexdigest()
+        key = cache_identity(repr(identity))
         if key != _login_retry_key:
             _login_retry_key = key
             _login_retry_deadline = 0.0
