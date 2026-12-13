@@ -21,7 +21,7 @@ import { Tooltip, TooltipContent, TooltipTrigger, TooltipProvider } from '@/comp
 import { REGEX_TABLE_GRID_COLS } from '@/components/channel-configuration/patternUtils.js'
 import { ChannelPagination } from '@/components/channel-configuration/ChannelPagination.jsx'
 import { ChannelListControls, ChannelSortButton } from '@/components/channel-configuration/ChannelListControls.jsx'
-import { createMatchCountRunner, matchesProfileFilter, sortChannelList } from '@/components/channel-configuration/channelListView.js'
+import { channelPreviewConfig, createMatchCountRunner, matchesProfileFilter, sortChannelList, visibleMatchRequest } from '@/components/channel-configuration/channelListView.js'
 import { RegexTableRow } from '@/components/channel-configuration/RegexTableRow.jsx'
 import { SortableChannelItem } from '@/components/channel-configuration/SortableChannelItem.jsx'
 import {
@@ -415,6 +415,7 @@ function GroupAssignMatchingDialog({ open, onOpenChange, group, initialConfig, o
 export default function ChannelConfiguration() {
   const [channels, setChannels] = useState([])
   const [patterns, setPatterns] = useState({})
+  const [caseSensitive, setCaseSensitive] = useState(true)
   const [loading, setLoading] = useState(true)
   const [checkingChannel, setCheckingChannel] = useState(null)
   const [profilePickerOpen, setProfilePickerOpen] = useState(false)
@@ -612,77 +613,33 @@ export default function ChannelConfiguration() {
     setSelectedGroups(prev => new Set([...prev].filter(groupId => validGroupIds.has(groupId))))
   }, [groups, selectedGroups.size])
 
-  // Bulk match count — fires when Regex tab is active, on page change, pattern edits,
-  // or after groupsConfig populates (so group-inherited channels get their counts too).
-  useEffect(() => {
-    if (activeTab !== 'regex' || loading || loadingGroupsConfig || paginatedChannels.length === 0) return
+  const profilesById = useMemo(() => new Map(profiles.map(profile => [String(profile.id), profile])), [profiles])
+  const matchRequest = useMemo(() => {
+    if (activeTab !== 'regex' || loading || paginatedChannels.length === 0) return null
+    // Wait for the first group summary without restarting a scan on unrelated refreshes.
+    if (loadingGroupsConfig && paginatedChannels.some(channel => {
+      const id = channel.group_id ?? channel.channel_group_id
+      return patterns[channel.id] == null && id != null && !groupsConfig[id]
+    })) return null
+    return visibleMatchRequest(paginatedChannels, patterns, groupsConfig, activeProfiles, profilesById, caseSensitive)
+  }, [activeTab, loading, loadingGroupsConfig, paginatedChannels, patterns, groupsConfig, activeProfiles, profilesById, caseSensitive])
 
+  useEffect(() => {
+    if (!matchRequest) return
+    const { channels: channelConfigs, skipped } = JSON.parse(matchRequest)
+    const requestedIds = channelConfigs.map(config => String(config.channel_id))
     let cancelled = false
-    const visibleIds = paginatedChannels.map(channel => String(channel.id))
-    setMatchCountStates(previous => ({ ...previous, ...Object.fromEntries(visibleIds.map(id => [id, 'loading'])) }))
+    setMatchCountStates(previous => ({
+      ...previous,
+      ...Object.fromEntries(requestedIds.map(id => [id, 'loading'])),
+      ...skipped,
+    }))
     setMatchCounts(previous => {
       const next = { ...previous }
-      visibleIds.forEach(id => { delete next[id] })
+      for (const id of [...requestedIds, ...Object.keys(skipped)]) delete next[id]
       return next
     })
     const fetchMatchCounts = async () => {
-      // Build effective config for each channel on the current page,
-      // mirroring the global mode logic in handleTestPattern.
-      const channelConfigs = []
-
-      for (const channel of paginatedChannels) {
-        const channelId = channel.id
-        const channelPatternConfig = patterns[channelId] || patterns[String(channelId)] || {}
-        const channelGroupId = channel?.group_id ?? channel?.channel_group_id
-        const groupMatchingConfig = channelGroupId
-          ? ((groupsConfig[channelGroupId] || {}).matching || {})
-          : {}
-
-        const hasChannelRegexPatterns =
-          (Array.isArray(channelPatternConfig.regex_patterns) && channelPatternConfig.regex_patterns.length > 0) ||
-          (Array.isArray(channelPatternConfig.regex) && channelPatternConfig.regex.length > 0)
-        const hasExplicitChannelOverride =
-          hasChannelRegexPatterns ||
-          channelPatternConfig.match_by_tvg_id === true ||
-          channelPatternConfig.enabled === false
-
-        const effectivePatternConfig = hasExplicitChannelOverride ? channelPatternConfig : groupMatchingConfig
-
-        // Build regex patterns array in the normalised format
-        let regexPatterns = []
-        if (effectivePatternConfig.regex_patterns) {
-          regexPatterns = effectivePatternConfig.regex_patterns
-        } else if (effectivePatternConfig.regex) {
-          regexPatterns = effectivePatternConfig.regex.map(p => ({
-            pattern: p,
-            m3u_accounts: effectivePatternConfig.m3u_accounts || null,
-          }))
-        }
-
-        const matchByTvgId = effectivePatternConfig.match_by_tvg_id || false
-        const hasTvg = matchByTvgId && Boolean(channel.tvg_id)
-        const hasRegex = regexPatterns.length > 0
-
-        // Skip channels with nothing to evaluate — display will show '— / Y'
-        if (!hasRegex && !hasTvg) continue
-
-        channelConfigs.push({
-          channel_id: channelId,
-          channel_name: channel.name || '',
-          tvg_id: channel.tvg_id || null,
-          match_by_tvg_id: matchByTvgId,
-          regex_patterns: regexPatterns,
-          match_priority_order: ['tvg', 'regex'],
-          case_sensitive: true,
-        })
-      }
-
-      const requestedIds = new Set(channelConfigs.map(config => String(config.channel_id)))
-      const skipped = Object.fromEntries(paginatedChannels.filter(channel => !requestedIds.has(String(channel.id))).map(channel => {
-        const groupId = channel.group_id ?? channel.channel_group_id
-        return [String(channel.id), groupId && !groupsConfig[groupId] ? 'unavailable' : 'not_configured']
-      }))
-      setMatchCountStates(previous => ({ ...previous, ...skipped }))
       if (channelConfigs.length === 0) return
 
       try {
@@ -693,18 +650,18 @@ export default function ChannelConfiguration() {
         if (cancelled || !response) return
         const { counts, total_streams } = response.data
         setMatchCounts(prev => ({ ...prev, ...counts }))
-        setMatchCountStates(previous => ({ ...previous, ...Object.fromEntries([...requestedIds].map(id => [id, counts?.[id] !== undefined ? 'ready' : 'unavailable'])) }))
+        setMatchCountStates(previous => ({ ...previous, ...Object.fromEntries(requestedIds.map(id => [id, counts?.[id] !== undefined ? 'ready' : 'unavailable'])) }))
         if (total_streams != null) setTotalStreamCount(total_streams)
       } catch (err) {
         if (cancelled) return
-        setMatchCountStates(previous => ({ ...previous, ...Object.fromEntries([...requestedIds].map(id => [id, 'unavailable'])) }))
+        setMatchCountStates(previous => ({ ...previous, ...Object.fromEntries(requestedIds.map(id => [id, 'unavailable'])) }))
         console.error('Failed to fetch bulk match counts:', err)
       }
     }
 
     fetchMatchCounts()
     return () => { cancelled = true }
-  }, [activeTab, loading, loadingGroupsConfig, paginatedChannels, patterns, groupsConfig])
+  }, [matchRequest])
 
   // Eager active-profile fetch — fires when the visible page of channels changes on the
   // Regex tab. Skips channels already in the cache (ref survives pagination navigation).
@@ -763,6 +720,7 @@ export default function ChannelConfiguration() {
       if (channelLoadRequestRef.current !== request) return
       setChannels(channelsToLoad)
       setPatterns(patternsResponse.data.patterns || {})
+      setCaseSensitive(patternsResponse.data.global_settings?.case_sensitive ?? true)
       setGroups(groupsResponse.data || [])
       setProfiles(profilesResponse.data || [])
 
@@ -1455,14 +1413,15 @@ export default function ChannelConfiguration() {
     try {
       setTestingPattern(true)
       const channel = channels.find(ch => ch.id === contextChannelId)
-      const profile = profiles.find(p => p.id === channel?.automation_profile_id)
-      const channelPatternConfig = patterns[contextChannelId] || patterns[String(contextChannelId)] || {}
+      if (!channel) return
+      const profile = profilesById.get(String(activeProfiles[contextChannelId]?.automation?.profile_id))
+      const channelPatternConfig = patterns[contextChannelId]
       const channelGroupId = channel?.group_id ?? channel?.channel_group_id
       let groupMatchingConfig = channelGroupId ? ((groupsConfig[channelGroupId] || {}).matching || {}) : {}
 
       // Global preview can be opened from the Regex tab before group config is loaded.
       // Fetch it on demand so inherited TVG-ID/group regex settings are applied.
-      if (mode === 'global' && channelGroupId && Object.keys(groupMatchingConfig).length === 0) {
+      if (mode === 'global' && !channelPatternConfig && channelGroupId && Object.keys(groupMatchingConfig).length === 0) {
         try {
           const groupCfgResponse = await regexAPI.getGroupConfig(channelGroupId)
           // Merge response data with safe defaults so downstream .length and boolean
@@ -1485,22 +1444,11 @@ export default function ChannelConfiguration() {
         }
       }
 
-      // Treat placeholder channel configs (empty patterns + TVG disabled + enabled=true) as no override,
-      // so group-level matching can still be inherited.
-      const hasChannelRegexPatterns =
-        (Array.isArray(channelPatternConfig.regex_patterns) && channelPatternConfig.regex_patterns.length > 0) ||
-        (Array.isArray(channelPatternConfig.regex) && channelPatternConfig.regex.length > 0)
-      const hasExplicitChannelOverride =
-        hasChannelRegexPatterns ||
-        channelPatternConfig.match_by_tvg_id === true ||
-        channelPatternConfig.enabled === false
-
-      const effectivePatternConfig = hasExplicitChannelOverride ? channelPatternConfig : groupMatchingConfig
-
       // Prepare request data based on mode
       let requestData = {
         channel_name: channel?.name || '',
         tvg_id: channel?.tvg_id,
+        case_sensitive: caseSensitive,
         max_matches: currentMaxMatches
       }
 
@@ -1515,21 +1463,10 @@ export default function ChannelConfiguration() {
           m3u_accounts: contextM3uAccounts.length > 0 ? contextM3uAccounts : undefined
         }]
       } else if (mode === 'global') {
-        // Full channel configuration test
-        requestData.match_by_tvg_id = effectivePatternConfig.match_by_tvg_id || false
-
-        // Reconstruct regex patterns from stored config
-        let regexPatterns = []
-        if (effectivePatternConfig.regex_patterns) {
-          regexPatterns = effectivePatternConfig.regex_patterns
-        } else if (effectivePatternConfig.regex) {
-          regexPatterns = effectivePatternConfig.regex.map(p => ({
-            pattern: p,
-            m3u_accounts: effectivePatternConfig.m3u_accounts
-          }))
+        requestData = {
+          ...channelPreviewConfig(channel, channelPatternConfig, groupMatchingConfig, profile, caseSensitive),
+          max_matches: currentMaxMatches,
         }
-
-        requestData.regex_patterns = regexPatterns
       }
 
       const response = await regexAPI.testMatchLive(requestData)
@@ -1570,7 +1507,7 @@ export default function ChannelConfiguration() {
         setTestingPattern(false)
       }
     }
-  }, [newPattern, editingChannelId, channels, selectedM3uAccounts, toast, patterns, profiles, testResults, groupsConfig])
+  }, [newPattern, editingChannelId, channels, selectedM3uAccounts, toast, patterns, profilesById, activeProfiles, caseSensitive, testResults, groupsConfig])
 
   const handlePreviewMatch = useCallback((channelId, mode) => {
     setTestResults(null)
