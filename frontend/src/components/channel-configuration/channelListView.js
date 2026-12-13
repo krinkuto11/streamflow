@@ -16,6 +16,47 @@ export function createMatchCountRunner() {
   }
 }
 
+// Keep the full preview and visible counts on the same effective rules. An explicit
+// channel config, even an empty one, overrides the group in RegexChannelMatcher.
+export function channelPreviewConfig(channel, channelConfig, groupConfig, profile, caseSensitive) {
+  const config = channelConfig ?? groupConfig ?? {}
+  const order = profile?.stream_matching?.match_priority_order
+  return {
+    channel_id: channel.id,
+    channel_name: channel.name || config.name || '',
+    tvg_id: channel.tvg_id || null,
+    enabled: config.enabled !== false,
+    match_by_tvg_id: Boolean(config.match_by_tvg_id),
+    regex_patterns: config.regex_patterns ?? (config.regex || []).map(pattern => ({
+      pattern,
+      m3u_accounts: config.m3u_accounts || null,
+    })),
+    match_priority_order: order?.length ? order : ['tvg', 'regex'],
+    case_sensitive: caseSensitive,
+  }
+}
+
+// Only effective, visible settings should invalidate an in-flight API request.
+// Sorting the same page in a different order does not change any count.
+export function visibleMatchRequest(visible, patterns, groups, activeProfiles, profilesById, caseSensitive) {
+  const channels = []
+  const skipped = {}
+  for (const channel of [...visible].sort((a, b) => a.id - b.id)) {
+    const groupId = channel.group_id ?? channel.channel_group_id
+    const profileId = activeProfiles[channel.id]?.automation?.profile_id
+    const config = channelPreviewConfig(
+      channel, patterns[channel.id], groups[groupId]?.matching, profilesById.get(String(profileId)), caseSensitive,
+    )
+    if (config.regex_patterns.length || (config.match_by_tvg_id && config.tvg_id)) {
+      channels.push(config)
+    } else {
+      const missing = patterns[channel.id] == null && groupId != null && !groups[groupId]
+      skipped[channel.id] = missing ? 'unavailable' : 'not_configured'
+    }
+  }
+  return JSON.stringify({ channels, skipped })
+}
+
 export function matchesProfileFilter(activeProfile, profileFilter) {
   if (profileFilter === 'all') return true
   // An unresolved or failed lookup must never be presented as "No profile".

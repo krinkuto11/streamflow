@@ -17,18 +17,13 @@ import re
 import time
 import threading
 import copy
-from functools import lru_cache
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import AbstractSet, Callable, Dict, Iterable, List, Optional, Tuple, Any, Union
 import concurrent.futures
 from collections import Counter, defaultdict, deque
 from apps.automation.regex_composition import combine_regex_patterns
-
-# Pre-compiled regex pattern for whitespace conversion (performance optimization)
-# This pattern matches one or more spaces that are NOT preceded by a backslash
-# Used to convert literal spaces to flexible whitespace while preserving escaped spaces
-_WHITESPACE_PATTERN = re.compile(r'(?<!\\) +')
+from apps.automation.stream_matching import MatchPlan, _compile_stream_search_regex, prepare_channel
 
 # Placeholder for CHANNEL_NAME variable during regex validation
 # Used to substitute CHANNEL_NAME in patterns before compiling for validation
@@ -62,15 +57,6 @@ class RefreshResult(tuple):
     def __bool__(self) -> bool:
         return bool(self[0])
 
-
-@lru_cache(maxsize=50000)
-def _compile_stream_search_regex(pattern: str, channel_name: str, case_sensitive: bool) -> re.Pattern:
-    """Compile and cache stream-matching regex patterns for reuse."""
-    substituted_pattern = pattern.replace('CHANNEL_NAME', re.escape(channel_name))
-    search_pattern = substituted_pattern
-    search_pattern = _WHITESPACE_PATTERN.sub(r'\\s+', search_pattern)
-    flags = 0 if case_sensitive else re.IGNORECASE
-    return re.compile(search_pattern, flags)
 
 # Import croniter for cron expression support
 try:
@@ -939,272 +925,70 @@ class RegexChannelMatcher:
         escaped_channel_name = re.escape(channel_name)
         return pattern.replace('CHANNEL_NAME', escaped_channel_name)
     
-    def match_stream_to_channels(self, stream_name: str, stream_m3u_account: Optional[int] = None,
-                               stream_tvg_id: Optional[str] = None, channel_tvg_ids: Optional[Dict[str, str]] = None,
-                               channel_match_priorities: Optional[Dict[str, List[str]]] = None,
-                               channel_to_group_map: Optional[Dict[str, Any]] = None,
-                               channel_name_map: Optional[Dict[str, str]] = None,
-                               allowed_channel_ids: Optional[AbstractSet[str]] = None) -> List[str]:
-        """
-        Match a stream name and optionally TVG-ID to channels using regex patterns and TVG-ID matching.
-        
-        Args:
-            stream_name: The name of the stream to match
-            stream_m3u_account: The ID of the M3U account the stream belongs to (optional)
-            stream_tvg_id: The TVG-ID of the stream (optional)
-            channel_tvg_ids: Dictionary mapping channel_id -> tvg_id (optional, for optimization)
-            channel_match_priorities: Dictionary mapping channel_id -> ['tvg', 'regex'] or ['regex', 'tvg'] (optional)
-            allowed_channel_ids: Optional channel IDs selected for this matching operation.
-            
-        Returns:
-            List of channel IDs that match the stream
-        """
-        matches = []
-        case_sensitive = self.channel_patterns.get("global_settings", {}).get("case_sensitive", True)
-        
-        search_name = stream_name
-        
+    def _prepare_channels(self, channel_tvg_ids=None, channel_match_priorities=None,
+                          channel_to_group_map=None, channel_name_map=None, allowed_channel_ids=None):
+        """Freeze effective settings for this operation, including group-only channels."""
+        channel_tvg_ids = channel_tvg_ids or {}
         channel_to_group_map = channel_to_group_map or {}
         channel_name_map = channel_name_map or {}
+        channel_match_priorities = channel_match_priorities or {}
+        channels = {}
+        with self.lock:
+            case_sensitive = self.channel_patterns.get("global_settings", {}).get("case_sensitive", True)
+            if allowed_channel_ids is not None:
+                ids = {str(cid) for cid in allowed_channel_ids}
+            else:
+                ids = set(self.channel_patterns.get("patterns", {}))
+                ids.update(str(cid) for cid in channel_tvg_ids)
+                ids.update(str(cid) for cid in channel_to_group_map)
 
-        # A single-channel check can evaluate only its requested channel. The
-        # effective config lookup below still handles channel and group patterns.
-        if allowed_channel_ids is not None:
-            explicit_channel_ids = {str(cid) for cid in allowed_channel_ids}
-        else:
-            # Include TVG and group-only channels in full-run matching.
-            explicit_channel_ids = set(self.channel_patterns.get("patterns", {}).keys())
-            if channel_tvg_ids:
-                explicit_channel_ids.update(str(cid) for cid in channel_tvg_ids.keys())
-            if channel_to_group_map:
-                explicit_channel_ids.update(str(cid) for cid in channel_to_group_map.keys())
+            for channel_id in ids:
+                key = str(channel_id)
+                config = self._get_effective_channel_config(channel_id, channel_to_group_map.get(key))
+                if not isinstance(config, dict) or not config:
+                    continue
+                channels[channel_id] = prepare_channel(
+                    config,
+                    name=channel_name_map.get(key) or config.get("name", ""),
+                    tvg_id=channel_tvg_ids.get(key),
+                    order=channel_match_priorities.get(key) or ("tvg", "regex"),
+                    case_sensitive=case_sensitive,
+                )
+        return channels
 
-        for channel_id in explicit_channel_ids:
-            group_id = channel_to_group_map.get(str(channel_id))
-            config = self._get_effective_channel_config(channel_id, group_id)
-            if not isinstance(config, dict) or not config:
-                continue
-            
-            # Determine priority order
-            # Default: TVG first (if enabled)
-            priority_order = ['tvg', 'regex']
-            if channel_match_priorities:
-                # Look up by string ID since config keys are stringified
-                mapped_order = channel_match_priorities.get(str(channel_id))
-                if mapped_order:
-                    priority_order = mapped_order
-            
-            matched_channel = False
-            
-            # Check based on priority order
-            # We stop checking a channel if one method matches (optimization and precedence)
-            for match_type in priority_order:
-                if match_type == 'tvg':
-                    # Check for TVG-ID match if enabled and not already matched
-                    if not matched_channel and stream_tvg_id and channel_tvg_ids and config.get("match_by_tvg_id", False):
-                        channel_tvg_id = channel_tvg_ids.get(str(channel_id))
-                        if channel_tvg_id and stream_tvg_id == channel_tvg_id:
-                            matches.append(channel_id)
-                            matched_channel = True
-                            break # Skip other match types for this channel
-                            
-                elif match_type == 'regex':
-                    if matched_channel:
-                        continue
-                    
-                    if not config.get("enabled", True):
-                        continue
-                    
-                    channel_name = channel_name_map.get(str(channel_id)) or config.get("name", "")
-                    match_by_tvg = config.get("match_by_tvg_id", False)
-                    
-                    # Support both new format (regex_patterns) and old format (regex) for backward compatibility
-                    regex_patterns = config.get("regex_patterns")
-                    if regex_patterns is None:
-                        # Fallback to old format
-                        old_regex = config.get("regex", [])
-                        old_m3u_accounts = config.get("m3u_accounts")
-                        regex_patterns = [{"pattern": p, "m3u_accounts": old_m3u_accounts} for p in old_regex]
-                    
-                    regex_matched = False
-                    for pattern_obj in regex_patterns:
-                        # Handle both dict and string patterns for flexibility
-                        if isinstance(pattern_obj, dict):
-                            pattern = pattern_obj.get("pattern", "")
-                            pattern_m3u_accounts = pattern_obj.get("m3u_accounts")
-                        else:
-                            # Legacy string format
-                            pattern = pattern_obj
-                            pattern_m3u_accounts = None
-                        
-                        if not pattern:
-                            continue
-                        
-                        # Check if this regex pattern applies to the stream's M3U account
-                        if pattern_m3u_accounts is not None and len(pattern_m3u_accounts) > 0:
-                            # Pattern is limited to specific M3U accounts
-                            if stream_m3u_account is None or stream_m3u_account not in pattern_m3u_accounts:
-                                # Stream's M3U account is not in the allowed list, skip this pattern
-                                continue
-                        
-                        # SAFETY CHECK: If match_by_tvg_id is enabled, IGNORE catch-all regexes
-                        # This prevents the issue where a lingering ".*" causes unwanted matches
-                        # despite the user enabling TVG matching.
-                        if match_by_tvg:
-                            is_catch_all = pattern == ".*" or pattern == "^.*$" or pattern == ".+" or pattern == "^.+$"
-                            if is_catch_all:
-                                # logger.debug(f"Ignoring catch-all regex '{pattern}' for channel {channel_id} because match_by_tvg_id is enabled")
-                                continue
-                        
-                        try:
-                            compiled_pattern = _compile_stream_search_regex(pattern, channel_name, case_sensitive)
-                            if compiled_pattern.search(search_name):
-                                matches.append(channel_id)
-                                matched_channel = True
-                                regex_matched = True
-                                # logger.debug(f"Stream '{stream_name}' matched channel {channel_id} with pattern '{pattern}'")
-                                break  # Only match once per channel
-                        except re.error as e:
-                            logger.error(f"Invalid regex pattern '{pattern}' for channel {channel_id}: {e}")
-                    
-                    if regex_matched:
-                        break  # Skip other match types for this channel
-        
-        return matches
-    
+    def prepare_match_plan(self, channel_tvg_ids=None, channel_match_priorities=None,
+                           channel_to_group_map=None, channel_name_map=None, allowed_channel_ids=None):
+        return MatchPlan(self._prepare_channels(
+            channel_tvg_ids, channel_match_priorities, channel_to_group_map, channel_name_map, allowed_channel_ids
+        ))
+
+    def match_stream_to_channels(self, stream_name: str, stream_m3u_account: Optional[int] = None,
+                                 stream_tvg_id: Optional[str] = None, channel_tvg_ids: Optional[Dict[str, str]] = None,
+                                 channel_match_priorities: Optional[Dict[str, List[str]]] = None,
+                                 channel_to_group_map: Optional[Dict[str, Any]] = None,
+                                 channel_name_map: Optional[Dict[str, str]] = None,
+                                 allowed_channel_ids: Optional[AbstractSet[str]] = None) -> List[str]:
+        """Match one stream. Batch callers reuse a plan for the whole run."""
+        plan = self.prepare_match_plan(
+            channel_tvg_ids, channel_match_priorities, channel_to_group_map, channel_name_map, allowed_channel_ids
+        )
+        return plan.match(stream_name, stream_m3u_account, stream_tvg_id)
+
     def match_stream_to_channels_with_priority(self, stream_name: str, stream_m3u_account: Optional[int] = None,
                                              stream_tvg_id: Optional[str] = None, channel_tvg_ids: Optional[Dict[str, str]] = None,
                                              channel_match_priorities: Optional[Dict[str, List[str]]] = None,
                                              channel_to_group_map: Optional[Dict[str, Any]] = None,
                                              channel_name_map: Optional[Dict[str, str]] = None) -> List[Dict[str, Any]]:
-        """Match a stream name and optionally TVG-ID to channels using regex patterns with priority.
-        
-        Args:
-            stream_name: The name of the stream to match
-            stream_m3u_account: The ID of the M3U account the stream belongs to (optional)
-            stream_tvg_id: The TVG-ID of the stream (optional)
-            channel_tvg_ids: Dictionary mapping channel_id -> tvg_id (optional)
-            channel_match_priorities: Dictionary mapping channel_id -> priority order list (optional)
-            
-        Returns:
-            List of dictionaries containing channel_id and priority
-        """
+        """Report the first matching rule in the configured order for each channel."""
+        channels = self._prepare_channels(
+            channel_tvg_ids, channel_match_priorities, channel_to_group_map, channel_name_map
+        )
         matches = []
-        case_sensitive = self.channel_patterns.get("global_settings", {}).get("case_sensitive", True)
-        
-        search_name = stream_name
-        
-        channel_to_group_map = channel_to_group_map or {}
-        channel_name_map = channel_name_map or {}
-
-        with self.lock:
-            explicit_channel_ids = set(self.channel_patterns.get("patterns", {}).keys())
-            if channel_tvg_ids:
-                explicit_channel_ids.update(str(cid) for cid in channel_tvg_ids.keys())
-            if channel_to_group_map:
-                explicit_channel_ids.update(str(cid) for cid in channel_to_group_map.keys())
-
-            for channel_id in explicit_channel_ids:
-                group_id = channel_to_group_map.get(str(channel_id))
-                config = self._get_effective_channel_config(channel_id, group_id)
-                if not isinstance(config, dict) or not config:
-                    continue
-                
-                matched = False
-                match_source = "regex"
-                
-                # Determine priority order
-                priority_order = ['tvg', 'regex']
-                if channel_match_priorities:
-                    mapped_order = channel_match_priorities.get(str(channel_id))
-                    if mapped_order:
-                        priority_order = mapped_order
-                        
-                for match_type in priority_order:
-                    if match_type == 'tvg':
-                        # Check for TVG-ID match if enabled and not already matched
-                        if not matched and stream_tvg_id and channel_tvg_ids and config.get("match_by_tvg_id", False):
-                            channel_tvg_id = channel_tvg_ids.get(str(channel_id))
-                            if channel_tvg_id and stream_tvg_id == channel_tvg_id:
-                                matched = True
-                                match_source = "tvg_id"
-                                priority = 1000
-                                break
-                                
-                    elif match_type == 'regex':
-                        if matched:
-                            continue
-                            
-                        if not config.get("enabled", True):
-                            continue
-                        
-                        channel_name = channel_name_map.get(str(channel_id)) or config.get("name", "")
-                        match_by_tvg = config.get("match_by_tvg_id", False)
-                        
-                        # Support both new format (regex_patterns) and old format (regex) for backward compatibility
-                        regex_patterns = config.get("regex_patterns")
-                        if regex_patterns is None:
-                            # Fallback to old format
-                            old_regex = config.get("regex", [])
-                            old_m3u_accounts = config.get("m3u_accounts")
-                            regex_patterns = [{"pattern": p, "m3u_accounts": old_m3u_accounts} for p in old_regex]
-                        
-                        regex_matched = False
-                        best_regex_priority = 0
-                        
-                        for pattern_obj in regex_patterns:
-                            # Handle both dict and string patterns for flexibility
-                            if isinstance(pattern_obj, dict):
-                                pattern = pattern_obj.get("pattern", "")
-                                pattern_m3u_accounts = pattern_obj.get("m3u_accounts")
-                                pattern_priority = pattern_obj.get("priority", 0)
-                            else:
-                                # Legacy string format
-                                pattern = pattern_obj
-                                pattern_m3u_accounts = None
-                                pattern_priority = 0
-                            
-                            if not pattern:
-                                continue
-                            
-                            # Check if this regex pattern applies to the stream's M3U account
-                            if pattern_m3u_accounts is not None and len(pattern_m3u_accounts) > 0:
-                                # Pattern is limited to specific M3U accounts
-                                if stream_m3u_account is None or stream_m3u_account not in pattern_m3u_accounts:
-                                    # Stream's M3U account is not in the allowed list, skip this pattern
-                                    continue
-                            
-                            # SAFETY CHECK: If match_by_tvg_id is enabled, IGNORE catch-all regexes
-                            if match_by_tvg:
-                                is_catch_all = pattern == ".*" or pattern == "^.*$" or pattern == ".+" or pattern == "^.+$"
-                                if is_catch_all:
-                                    continue
-
-                            try:
-                                compiled_pattern = _compile_stream_search_regex(pattern, channel_name, case_sensitive)
-                            except re.error:
-                                continue
-
-                            if compiled_pattern.search(search_name):
-                                regex_matched = True
-                                best_regex_priority = pattern_priority
-                                # Only match once per channel
-                                break
-                                
-                        if regex_matched:
-                            matched = True
-                            match_source = "regex"
-                            priority = best_regex_priority
-                            break
-
-            
-                if matched:
-                    matches.append({
-                        "channel_id": channel_id,
-                        "priority": priority,
-                        "source": match_source
-                    })
-    
+        for channel_id, rules in channels.items():
+            detail = rules.match_details(stream_name, stream_m3u_account, stream_tvg_id)
+            if detail:
+                source, priority, _ = detail
+                matches.append({"channel_id": channel_id, "priority": priority, "source": source})
         return matches
 
     def set_match_by_tvg_id(self, channel_id: Union[str, int], enabled: bool) -> bool:
@@ -3946,7 +3730,8 @@ class AutomatedStreamManager:
                              channel_to_group_map: Dict[str, Any] = None,
                              channel_name_map: Dict[str, str] = None,
                              dead_stream_urls: Optional[AbstractSet[str]] = None,
-                             allowed_channel_ids: Optional[AbstractSet[str]] = None) -> Tuple[Dict[str, List[str]], Dict[str, List[Dict]]]:
+                             allowed_channel_ids: Optional[AbstractSet[str]] = None,
+                             match_plan: Optional[MatchPlan] = None) -> Tuple[Dict[str, List[str]], Dict[str, List[Dict]]]:
         """
         Process a batch of streams for regex matching.
         This method is designed to be run in a separate thread.
@@ -3960,6 +3745,7 @@ class AutomatedStreamManager:
             channel_to_match_priorities: Mapping of channel IDs to priority order (optional)
             dead_stream_urls: Immutable dead URL snapshot shared by this run's workers.
             allowed_channel_ids: Optional channel IDs selected for this matching operation.
+            match_plan: Read-only rules shared across the current run's batches.
             
         Returns:
             Tuple of (assignments, assignment_details)
@@ -3975,6 +3761,12 @@ class AutomatedStreamManager:
 
         if dead_stream_removal_enabled and dead_stream_urls is None:
             raise RuntimeError("Dead stream snapshot unavailable for matching")
+
+        if match_plan is None and isinstance(self.regex_matcher, RegexChannelMatcher):
+            match_plan = self.regex_matcher.prepare_match_plan(
+                channel_tvg_map, channel_to_match_priorities, channel_to_group_map,
+                channel_name_map, allowed_channel_ids,
+            )
 
         # Cache match outcomes for repeated stream signatures inside this batch.
         stream_match_cache: Dict[Tuple[str, Any, Optional[str]], Tuple[str, ...]] = {}
@@ -3998,16 +3790,14 @@ class AutomatedStreamManager:
             
             matching_channels = stream_match_cache.get(match_cache_key)
             if matching_channels is None:
-                match_args = (
-                    stream_name, stream_m3u_account, stream_tvg_id,
-                    channel_tvg_map, channel_to_match_priorities,
-                    channel_to_group_map, channel_name_map,
-                )
-                if allowed_channel_ids is None:
-                    matching_channels = tuple(match_stream_to_channels(*match_args))
+                if match_plan is not None:
+                    matching_channels = tuple(match_plan.match(*match_cache_key))
                 else:
+                    # Custom matchers may only implement the single-stream interface.
+                    scope = {"allowed_channel_ids": allowed_channel_ids} if allowed_channel_ids is not None else {}
                     matching_channels = tuple(match_stream_to_channels(
-                        *match_args, allowed_channel_ids=allowed_channel_ids,
+                        *match_cache_key, channel_tvg_map, channel_to_match_priorities,
+                        channel_to_group_map, channel_name_map, **scope,
                     ))
                 stream_match_cache[match_cache_key] = matching_channels
 
@@ -4115,6 +3905,12 @@ class AutomatedStreamManager:
             
             streams_to_keep = []
             streams_to_remove = []
+            # Validation only needs membership in the channel under review.
+            plan = None
+            if isinstance(self.regex_matcher, RegexChannelMatcher):
+                plan = self.regex_matcher.prepare_match_plan(
+                    channel_tvg_map, None, channel_to_group_map, channel_name_map, {str(channel_id)}
+                )
             protected_custom_ids = []
             
             for stream in channel_streams:
@@ -4145,16 +3941,14 @@ class AutomatedStreamManager:
                 # Check Regex/TVG-ID Validity
                 # Check if stream still matches this channel
                 stream_tvg_id = full_stream.get('tvg_id')
-                matching_channels = self.regex_matcher.match_stream_to_channels(
-                    stream_name,
-                    stream_m3u_account,
-                    stream_tvg_id,
-                    channel_tvg_map,
-                    None,
-                    channel_to_group_map,
-                    channel_name_map,
-                )
-                
+                if plan is not None:
+                    matching_channels = plan.match(stream_name, stream_m3u_account, stream_tvg_id)
+                else:
+                    matching_channels = self.regex_matcher.match_stream_to_channels(
+                        stream_name, stream_m3u_account, stream_tvg_id, channel_tvg_map,
+                        None, channel_to_group_map, channel_name_map,
+                    )
+
                 if str(channel_id) in matching_channels:
                     streams_to_keep.append(stream_id)
                 else:
@@ -4711,6 +4505,11 @@ class AutomatedStreamManager:
                     {"allowed_channel_ids": allowed_channel_ids}
                     if allowed_channel_ids is not None else {}
                 )
+                if isinstance(self.regex_matcher, RegexChannelMatcher):
+                    scoped_match_kwargs["match_plan"] = self.regex_matcher.prepare_match_plan(
+                        channel_tvg_map, channel_to_match_priorities, channel_to_group_map,
+                        channel_name_map, allowed_channel_ids,
+                    )
                 future_to_batch = {
                     executor.submit(self._match_streams_batch, batch, channel_streams, 
                                    dead_stream_removal_enabled,
