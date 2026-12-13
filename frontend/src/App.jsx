@@ -5,6 +5,7 @@ import { Sidebar } from '@/components/layout/Sidebar.jsx'
 import { Toaster } from '@/components/ui/toaster.jsx'
 import { useToast } from '@/hooks/use-toast.js'
 import { api } from '@/services/api.js'
+import { useVisiblePolling } from '@/hooks/use-visible-polling.js'
 import { AppErrorBoundary } from '@/components/AppErrorBoundary.jsx'
 import StreamFlowInitializingScreen from '@/components/Dashboard/StreamFlowInitializingScreen.jsx'
 import {
@@ -83,6 +84,13 @@ function App() {
   }
 
   const setupComplete = setupStatus?.setup_complete || false
+  const [access, setAccess] = useState(null)
+  const connectionPage = location.pathname === '/settings' && location.hash === '#connection'
+  useVisiblePolling(async signal => {
+    const { data } = await api.get('/dispatcharr/access-status', { signal })
+    if (!signal.aborted) setAccess(data)
+  }, () => access?.paused || access?.retry_after ? 3000 : 15000, setupComplete)
+
   const startupGateActive = isStartupGateActive({
     setupComplete,
     initializationChecked: udiInitializationChecked,
@@ -137,6 +145,7 @@ function App() {
   }, [setupComplete, setupStatus])
 
   useEffect(() => {
+    if (connectionPage) return
     if (shouldRedirectForStartupGate({
       setupComplete,
       initializationChecked: udiInitializationChecked,
@@ -145,7 +154,7 @@ function App() {
     })) {
       navigate('/', { replace: true })
     }
-  }, [location.pathname, navigate, setupComplete, udiInitialization, udiInitializationChecked])
+  }, [connectionPage, location.pathname, navigate, setupComplete, udiInitialization, udiInitializationChecked])
 
   if (loading) {
     return (
@@ -198,7 +207,26 @@ function App() {
         isCollapsed ? "lg:ml-20" : "lg:ml-56"
       )}>
         <div className="mx-auto max-w-[1600px] min-w-0">
-          {startupGateActive ? (
+          {access?.paused && (
+            <div role="alert" className="mb-5 rounded-lg border border-destructive/50 bg-destructive/10 p-4 text-sm">
+              <strong>Dispatcharr access paused.</strong>{' '}
+              {access.reason === 'invalid_api_key'
+                ? 'Dispatcharr rejected the saved API key.'
+                : 'Dispatcharr administrator access is required.'}{' '}
+              Save new credentials or test the saved connection after restoring access.
+              {!connectionPage && (
+                <button className="ml-2 font-semibold underline" onClick={() => navigate('/settings#connection')}>
+                  Open connection settings
+                </button>
+              )}
+            </div>
+          )}
+          {access?.retry_after > 0 && (
+            <p role="status" className="mb-5 rounded-lg border p-4 text-sm">
+              Dispatcharr is temporarily unavailable. Requests can resume in {access.retry_after} seconds.
+            </p>
+          )}
+          {startupGateActive && !connectionPage ? (
             <StreamFlowInitializingScreen
               initialization={udiInitialization || {
                 percentage: 0,
@@ -216,7 +244,7 @@ function App() {
                   <Route path="/shadow-monitor" element={<ShadowBlankMonitor />} />
                   <Route path="/teamarr-preflight" element={<TeamarrPreflight />} />
                   <Route path="/channels" element={<ChannelConfiguration />} />
-                  <Route path="/settings" element={<AutomationSettings />} />
+                  <Route path="/settings" element={<AutomationSettings key={location.hash} connectionPage={connectionPage} />} />
                   <Route path="/automation/profiles/:profileId" element={<AutomationProfileEditor />} />
                   <Route path="/scheduling" element={<Scheduling />} />
                   <Route path="/stats" element={<StatsDashboard />} />

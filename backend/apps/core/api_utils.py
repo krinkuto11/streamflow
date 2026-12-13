@@ -16,6 +16,8 @@ import time
 from typing import Dict, List, Optional, Any, Tuple, Callable
 import requests
 from apps.core import http_transport
+from apps.core.dispatcharr_gate import DispatcharrPaused
+from apps.core.retry_after import retry_after_seconds
 from apps.core.operation_timing import STREAM_OPERATION_TIMINGS
 from pathlib import Path
 from dotenv import load_dotenv, set_key
@@ -122,9 +124,19 @@ def fetch_data_from_url(url: str) -> Optional[Any]:
         else:
             log_exception(logger, e, f"fetch_data_from_url ({url})")
             return None
+    except DispatcharrPaused:
+        return None
     except requests.exceptions.RequestException as e:
         log_exception(logger, e, f"fetch_data_from_url ({url})")
         return None
+
+def _wait_before_retry(exc, status, attempt):
+    delay = retry_after_seconds(exc.response) if status in {429, 503} else None
+    if delay is not None and delay > 60:
+        # The shared gate retains the actual deadline. Release this worker.
+        raise exc
+    time.sleep(delay if delay is not None else min(8.0, 2.0 ** (attempt + 1)))
+
 
 def patch_request(url: str, payload: Dict[str, Any], max_retries: int = 2) -> requests.Response:
     """Write an absolute-field PATCH with bounded auth/transient retries."""
@@ -138,17 +150,13 @@ def patch_request(url: str, payload: Dict[str, Any], max_retries: int = 2) -> re
                     response = http_transport.patch(url, json=payload, headers=_get_auth_headers(), timeout=30)
             response.raise_for_status()
             return response
+        except DispatcharrPaused:
+            raise
         except requests.exceptions.RequestException as exc:
             status = getattr(getattr(exc, "response", None), "status_code", None)
             if (status is not None and status < 500 and status != 429) or attempt >= max_retries:
                 raise
-            delay = min(8.0, 2.0 ** (attempt + 1))
-            if status == 429:
-                try:
-                    delay = min(30.0, max(0.0, float(exc.response.headers.get("Retry-After", delay))))
-                except (TypeError, ValueError):
-                    pass
-            time.sleep(delay)
+            _wait_before_retry(exc, status, attempt)
     raise RuntimeError("PATCH retry loop did not return a response")
 
 
@@ -179,6 +187,8 @@ def post_request(
                     response = http_transport.post(url, json=payload, headers=_get_auth_headers(), timeout=30)
             response.raise_for_status()
             return response
+        except DispatcharrPaused:
+            raise
         except requests.exceptions.RequestException as exc:
             status = getattr(getattr(exc, "response", None), "status_code", None)
             transient = status is None or status >= 500 or status == 429
@@ -197,7 +207,7 @@ def post_request(
                 ) from exc
             if not transient or attempt >= max_retries:
                 raise
-            time.sleep(min(8.0, 2.0 ** (attempt + 1)))
+            _wait_before_retry(exc, status, attempt)
     raise RuntimeError("POST retry loop did not return a response")
 
 def fetch_channel_streams(channel_id: int) -> Optional[List[Dict[str, Any]]]:

@@ -221,7 +221,8 @@ class TestTokenValidationCaching(unittest.TestCase):
         
         result1 = _validate_token('valid_token_123')
         self.assertTrue(result1)
-        self.assertIn('bearer:valid_token_123', _token_validation_cache)
+        self.assertEqual(len(_token_validation_cache), 1)
+        self.assertNotIn('valid_token_123', next(iter(_token_validation_cache)))
         
         # Second call at time 61 (after TTL) - failed (401)
         mock_time.return_value = 61
@@ -232,7 +233,7 @@ class TestTokenValidationCaching(unittest.TestCase):
         result2 = _validate_token('valid_token_123')
         self.assertFalse(result2)
         # Cache should be cleared on failure
-        self.assertNotIn('bearer:valid_token_123', _token_validation_cache)
+        self.assertEqual(_token_validation_cache, {})
     
     def test_clear_token_validation_cache(self):
         """Test that _clear_token_validation_cache clears all cached tokens."""

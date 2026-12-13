@@ -9,6 +9,7 @@ from typing import Any, Callable, Dict, Iterable, Optional
 from urllib.parse import urlparse, urlunparse
 
 import requests
+from apps.core.dispatcharr_gate import DispatcharrPaused, gate
 
 from apps.core.logging_config import setup_logging
 from apps.core.dispatcharr_access import DispatcharrAccessError, require_admin_user
@@ -387,11 +388,17 @@ class StreamConnectivityGuard:
                 "max_attempts": max_attempts,
             }
             try:
-                response = self._requests.get(
-                    url,
+                response = gate.send(
+                    self._requests.get, url,
                     headers=headers or {},
                     timeout=timeout_seconds,
                     allow_redirects=True,
+                )
+            except DispatcharrPaused:
+                return ConnectivityCheckResult(
+                    ok=False, reason="dispatcharr_paused",
+                    message="Dispatcharr access is temporarily paused",
+                    details=attempt_details,
                 )
             except requests.exceptions.Timeout:
                 first_error_reason = first_error_reason or "connectivity_timeout"
