@@ -5,6 +5,13 @@ Stream Monitoring is a live health tracking system that runs independently of th
 
 ---
 
+## Playback Stability
+
+Open **Settings → Monitoring → Playback Stability** to see recorded playback history.
+The **Provider** column next to **Stream source** shows the current Dispatcharr M3U
+account name and ID, for example `North (3)`. If the name is unavailable, the table
+shows `Unknown (3)`. A dash means the source has no usable account ID.
+
 ## 1. FFmpeg Router & Sidecars
 The system employs an efficient "Main + Sidecar" architecture for each monitored stream:
 
