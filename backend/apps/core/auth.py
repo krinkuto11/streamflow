@@ -217,6 +217,7 @@ def _get_auth_headers() -> Dict[str, str]:
 
     Raises RuntimeError if login fails or the token is missing after login.
     """
+    generation = gate.generation
     config = get_dispatcharr_config()
     if config.get_auth_mode() == "api_key":
         api_key = config.get_api_key()
@@ -227,7 +228,7 @@ def _get_auth_headers() -> Dict[str, str]:
             "X-API-Key": api_key,
             "Accept": "application/json",
             "Content-Type": "application/json",
-        })
+        }, generation=generation)
 
     current_token = os.getenv("DISPATCHARR_TOKEN")
 
@@ -236,7 +237,7 @@ def _get_auth_headers() -> Dict[str, str]:
             "Authorization": f"Bearer {current_token}",
             "Accept": "application/json",
             "Content-Type": "application/json",
-        })
+        }, generation=generation)
 
     logger.info("DISPATCHARR_TOKEN not found — attempting login...")
     with _token_refresh_lock:
@@ -255,7 +256,7 @@ def _get_auth_headers() -> Dict[str, str]:
         "Authorization": f"Bearer {current_token}",
         "Accept": "application/json",
         "Content-Type": "application/json",
-    })
+    }, generation=generation)
 
 
 def _refresh_token() -> bool:

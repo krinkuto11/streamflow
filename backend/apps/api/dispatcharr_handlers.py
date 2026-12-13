@@ -59,27 +59,29 @@ def update_dispatcharr_config_response(
                 or password is not None and config_manager.password_managed_externally() is True):
             return jsonify({"error": "Update this secret in the container environment or secret file."}), 409
 
-        success = config_manager.update_config(
-            base_url=base_url,
-            auth_mode=auth_mode,
-            username=username,
-            password=password,
-            api_key=api_key,
-            stream_fetch_page_size=stream_fetch_page_size,
-            stream_fetch_max_workers=stream_fetch_max_workers,
-        )
+        # No worker may dispatch with a partially updated (URL, key) pair.
+        with gate.lock:
+            success = config_manager.update_config(
+                base_url=base_url,
+                auth_mode=auth_mode,
+                username=username,
+                password=password,
+                api_key=api_key,
+                stream_fetch_page_size=stream_fetch_page_size,
+                stream_fetch_max_workers=stream_fetch_max_workers,
+            )
 
-        if not success:
-            return jsonify({"error": "Failed to save configuration"}), 500
+            if not success:
+                return jsonify({"error": "Failed to save configuration"}), 500
 
-        if base_url is not None:
-            os.environ["DISPATCHARR_BASE_URL"] = base_url.strip()
-        if username is not None:
-            os.environ["DISPATCHARR_USER"] = username.strip()
-        # A UI secret in os.environ would become an external override on the next save.
-        os.environ["DISPATCHARR_TOKEN"] = ""
-        gate.connection_changed()
-        _clear_token_validation_cache()
+            if base_url is not None:
+                os.environ["DISPATCHARR_BASE_URL"] = base_url.strip()
+            if username is not None:
+                os.environ["DISPATCHARR_USER"] = username.strip()
+            # A UI secret in os.environ would become an external override on the next save.
+            os.environ["DISPATCHARR_TOKEN"] = ""
+            gate.connection_changed(config_manager.get_base_url(), verify_key=config_manager.get_auth_mode() == "api_key")
+            _clear_token_validation_cache()
 
         if config_manager.is_configured():
             try:

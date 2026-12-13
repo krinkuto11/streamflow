@@ -25,11 +25,11 @@ class DispatcharrPaused(requests.RequestException):
 class DispatcharrHeaders(dict):
     """Local request metadata is kept out of the HTTP headers."""
 
-    def __init__(self, values, *, manual=False, preview=False):
+    def __init__(self, values, *, manual=False, preview=False, generation=None):
         super().__init__(values)
         self.manual = manual
         self.preview = preview
-        self.generation = gate.generation
+        self.generation = gate.generation if generation is None else generation
 
 
 def _fingerprint(base, key):
@@ -38,15 +38,19 @@ def _fingerprint(base, key):
 
 class DispatcharrGate:
     def __init__(self):
-        self._lock = threading.RLock()
+        self.lock = threading.RLock()
+        self._target = None
+        self._pending = False
         self._probe = threading.Lock()
         self._pause = None
         self._cooldowns = {}
         self.generation = 0
 
-    def connection_changed(self):
-        with self._lock:
+    def connection_changed(self, base, *, verify_key):
+        with self.lock:
             self.generation += 1
+            self._target = base.rstrip("/") if isinstance(base, str) else None
+            self._pending = verify_key
 
     def _load(self):
         if self._pause is None:
@@ -61,12 +65,12 @@ class DispatcharrGate:
             logger.error("Could not persist Dispatcharr access status")
 
     def paused(self, base):
-        with self._lock:
+        with self.lock:
             return self._load().get("target") == _fingerprint((base or "").rstrip("/"), "")
 
     def status(self, config):
         base = (config.get_base_url() or "").rstrip("/")
-        with self._lock:
+        with self.lock:
             pause = self._load()
             deadline, _ = self._cooldowns.get(base, (0, 0))
             reason = pause.get("reason") if pause.get("target") == _fingerprint(base, "") else None
@@ -74,7 +78,7 @@ class DispatcharrGate:
                     "retry_after": max(0, math.ceil(deadline - time.monotonic()))}
 
     def _admit(self, base, headers):
-        with self._lock:
+        with self.lock:
             if headers.generation != self.generation:
                 raise DispatcharrPaused("Dispatcharr configuration changed")
             deadline, _ = self._cooldowns.get(base, (0, 0))
@@ -82,9 +86,11 @@ class DispatcharrGate:
                 raise DispatcharrPaused("Dispatcharr is cooling down")
             if headers.preview:
                 return False
+            if self._target and base != self._target:
+                raise DispatcharrPaused("Dispatcharr target changed")
             pause = self._load()
             if pause.get("target") != _fingerprint(base, ""):
-                return False
+                return self._pending and bool(headers.get("X-API-Key"))
             key = headers.get("X-API-Key", "")
             if not headers.manual and pause["identity"] == _fingerprint(base, key):
                 raise DispatcharrPaused("Dispatcharr access paused. Check Settings → Connection.")
@@ -93,7 +99,7 @@ class DispatcharrGate:
     def reject(self, base, headers, reason):
         if not isinstance(headers, DispatcharrHeaders) or headers.preview:
             return
-        with self._lock:
+        with self.lock:
             if headers.generation != self.generation:
                 return
             key = headers.get("X-API-Key", "")
@@ -106,7 +112,7 @@ class DispatcharrGate:
 
     def _defer(self, base, response=None):
         hint = retry_after_seconds(response) if response is not None else None
-        with self._lock:
+        with self.lock:
             now = time.monotonic()
             deadline, count = self._cooldowns.get(base, (0, 0))
             # Several in-flight responses belong to one failed attempt.
@@ -130,7 +136,7 @@ class DispatcharrGate:
         elif status == 401 and headers.get("X-API-Key"):
             self.reject(base, headers, "invalid_api_key")
         elif 200 <= status < 300:
-            with self._lock:
+            with self.lock:
                 if self._cooldowns.get(base, (0,))[0] <= time.monotonic():
                     self._cooldowns.pop(base, None)
         return response
@@ -154,9 +160,10 @@ class DispatcharrGate:
         except ValueError as exc:
             self._defer(base)
             raise DispatcharrPaused("Invalid Dispatcharr response") from exc
-        with self._lock:
+        with self.lock:
             if headers.generation != self.generation:
                 raise DispatcharrPaused("Dispatcharr configuration changed")
+            self._pending = False
             if self._load().get("target") == _fingerprint(base, ""):
                 self._store({})
                 logger.info("Dispatcharr administrator access restored")
@@ -176,7 +183,14 @@ class DispatcharrGate:
         if self._admit(base, headers):
             with self._probe:
                 if self._admit(base, headers):
-                    verified = self._verify(base, headers)
+                    try:
+                        verified = self._verify(base, headers)
+                    except requests.RequestException as exc:
+                        # The requested write never left StreamFlow. A failed
+                        # preflight must not become an uncertain POST result.
+                        if admin:
+                            raise
+                        raise DispatcharrPaused("Dispatcharr verification failed") from exc
                     if admin:
                         return verified
             self._admit(base, headers)
@@ -186,9 +200,12 @@ class DispatcharrGate:
                 self.reject(base, headers, "admin_required")
             else:
                 # A permission error on a particular resource is not a revoked key.
-                with self._probe:
-                    self._admit(base, headers)
-                    self._verify(base, headers)
+                try:
+                    with self._probe:
+                        self._admit(base, headers)
+                        self._verify(base, headers)
+                except requests.RequestException:
+                    pass  # Preserve the actual 403 result of the operation.
         return response
 
 

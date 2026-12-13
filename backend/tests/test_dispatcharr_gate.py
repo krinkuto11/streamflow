@@ -41,6 +41,8 @@ def connection(monkeypatch):
     monkeypatch.setattr(auth, "get_dispatcharr_config", lambda: config)
     monkeypatch.setattr(gate, "_pause", None)
     monkeypatch.setattr(gate, "_cooldowns", {})
+    monkeypatch.setattr(gate, "_pending", False)
+    monkeypatch.setattr(gate, "_target", None)
     monkeypatch.setattr(gate, "generation", 0)
     monkeypatch.setattr(auth, "_token_validation_cache", {})
     monkeypatch.setattr(dispatcharr_handlers, "threading", Mock())
@@ -182,3 +184,48 @@ def test_backoff_is_bounded_and_reset_on_success(connection, monkeypatch):
     assert gate.status(config)["retry_after"] == 0
     gate.send(call, URL, headers=auth._get_auth_headers())
     assert gate.status(config)["retry_after"] == 1
+
+
+
+@pytest.mark.parametrize("failure", [requests.Timeout(), reply(503)])
+def test_rotation_blocks_old_target_and_failed_preflight_cannot_send_post(connection, monkeypatch, failure):
+    from apps.core.api_utils import post_request
+    config, _ = connection
+    save(config, api_key="replacement", base_url="http://new.test")
+    probe = Mock(side_effect=[failure])
+    session = Mock()
+    monkeypatch.setattr(requests, "get", probe)
+    monkeypatch.setattr(http_transport, "get_session", lambda url: session)
+    with pytest.raises(DispatcharrPaused):
+        post_request(URL, {})
+    probe.assert_not_called()
+    with pytest.raises(DispatcharrPaused):
+        post_request("http://new.test/api/test/", {})
+    assert probe.call_args.args[0] == "http://new.test/api/accounts/users/me/"
+    assert session.method_calls == []
+
+
+def test_failed_followup_preserves_original_permission_error(connection, monkeypatch):
+    monkeypatch.setattr(requests, "get", Mock(side_effect=requests.Timeout()))
+    rejected = reply(403)
+    assert gate.send(Mock(return_value=rejected), URL, headers=auth._get_auth_headers()) is rejected
+
+
+def test_connection_change_during_refresh_starts_new_generation(connection, monkeypatch):
+    from apps.udi.manager import UDIManager
+    config, _ = connection
+    manager = UDIManager()
+    manager._init_in_progress = True
+    manager._init_generation = gate.generation
+
+    def finish_previous(**kwargs):
+        save(config, api_key="replacement")
+        manager._init_in_progress = False
+        return False
+
+    monkeypatch.setattr("apps.udi.manager.get_dispatcharr_config", lambda: config)
+    monkeypatch.setattr(manager, "_wait_for_initialization_completion", finish_previous)
+    monkeypatch.setattr(manager, "refresh_all", Mock(return_value=True))
+    assert manager.initialize(force_refresh=True)
+    manager.refresh_all.assert_called_once()
+    assert manager._init_generation == gate.generation
