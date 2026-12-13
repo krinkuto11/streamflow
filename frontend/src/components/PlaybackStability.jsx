@@ -9,6 +9,11 @@ import { playbackStabilityAPI } from '@/services/api.js'
 import { useVisiblePolling } from '@/hooks/use-visible-polling.js'
 import { useToast } from '@/hooks/use-toast.js'
 
+function providerLabel(row) {
+  if (!row.provider_id) return '—'
+  return `${row.provider_name?.trim() || 'Unknown'} (${row.provider_id})`
+}
+
 export function PlaybackStabilityHistory({ status }) {
   if (!status?.enabled) return <p className="text-sm text-muted-foreground">Recording is off. Playback history has no effect on quality scoring.</p>
   return <div className="space-y-3">
@@ -20,9 +25,14 @@ export function PlaybackStabilityHistory({ status }) {
     {!status.streams?.length ? <p className="text-sm text-muted-foreground">No playback history yet. Streams without sufficient history keep their existing quality score.</p> :
       <div className="overflow-x-auto"><table className="w-full text-sm">
         <caption className="sr-only">Passive playback stability history</caption>
-        <thead><tr className="border-b text-left"><th className="py-2">Stream source</th><th>Observed</th><th>Stalled</th><th>Failovers</th><th>Stability</th></tr></thead>
+        <thead><tr className="border-b text-left">
+          <th className="py-2">Stream source</th>
+          <th className="px-3">Provider</th>
+          <th>Observed</th><th>Stalled</th><th>Failovers</th><th>Stability</th>
+        </tr></thead>
         <tbody>{status.streams.map(row => <tr key={row.stream_id} className="border-b">
           <td className="py-2"><NetworkText>{row.stream_name || `Stream ${row.stream_id}`}</NetworkText></td>
+          <td className="px-3"><NetworkText>{providerLabel(row)}</NetworkText></td>
           <td>{Math.floor(row.observed_seconds / 60)} min</td><td>{Math.round(row.stalled_seconds)} s</td><td>{row.failovers}</td>
           <td>{row.eligible && typeof row.score === 'number' ? `${Math.round(row.score * 100)}%` : 'Not enough data'}</td>
         </tr>)}</tbody>

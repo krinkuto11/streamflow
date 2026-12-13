@@ -160,6 +160,43 @@ def test_teamarr_and_regular_streams_follow_identical_opt_in_rules():
     assert 'clients' not in str(status['streams']) and 'provider.invalid' not in str(status)
 
 
+def test_status_identifies_same_named_sources_by_current_provider_without_exposing_account_data():
+    repository = Mock()
+    s, udi, _ = service(repository=repository)
+    sources = {
+        1: {'m3u_account_id': '3', 'm3u_account': 9},
+        2: {'m3u_account': 4},
+        3: {'m3u_account_id': None, 'm3u_account': '3'},
+        4: {'m3u_account_id': 9},
+        5: {'is_custom': True},
+        6: {'m3u_account': True},
+        7: {'m3u_account': 'invalid'},
+        8: {'m3u_account': {'id': 4, 'name': 'Outdated'}},
+    }
+    streams = {sid: {**source, 'name': 'Sports', 'url': f'https://provider.invalid/{sid}'}
+               for sid, source in sources.items()}
+    udi.get_stream_by_id.side_effect = streams.get
+    accounts = {3: {'name': 'North', 'password': 'private'}, 4: {'name': 'South'}}
+    udi.get_m3u_account_by_id.side_effect = accounts.get
+    repository.summaries.return_value = [
+        {'stream_id': sid, 'source_fingerprint': source_fingerprint(stream), 'last_seen': 1000 - sid}
+        for sid, stream in streams.items()
+    ]
+
+    with Flask(__name__).app_context():
+        response, status = playback_stability_status_response(get_service=lambda: s)
+    assert status == 200
+    assert [(row['provider_id'], row['provider_name']) for row in response.json['streams']] == [
+        (3, 'North'), (4, 'South'), (3, 'North'), (9, None),
+        (None, None), (None, None), (None, None), (4, 'South'),
+    ]
+    assert udi.get_m3u_account_by_id.call_count == 3
+    assert 'private' not in response.get_data(as_text=True)
+    assert 'provider.invalid' not in response.get_data(as_text=True)
+    accounts[3]['name'] = 'Renamed'
+    assert s.get_status()['streams'][0]['provider_name'] == 'Renamed'
+
+
 def test_api_failure_and_resume_never_bridge_the_unknown_interval():
     s, udi, clock = service()
     assert s.run_once()

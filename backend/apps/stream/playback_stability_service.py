@@ -20,6 +20,23 @@ def source_fingerprint(stream):
     return hashlib.sha256(str(stream['url']).encode()).hexdigest()
 
 
+def _provider_id(stream):
+    """Read the SQL or legacy Dispatcharr account ID without guessing from a stream name."""
+    value = stream.get('m3u_account_id')
+    if value in (None, ''):
+        value = stream.get('m3u_account')
+    if isinstance(value, dict):
+        value = value.get('id')
+    if isinstance(value, str):
+        try:
+            value = int(value)
+        except ValueError:
+            return None
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        return None
+    return value
+
+
 def validate_config(payload, current):
     if not isinstance(payload, dict) or set(payload) - set(DEFAULT_CONFIG):
         raise ValueError('Unknown Playback Stability setting')
@@ -213,9 +230,19 @@ class PlaybackStabilityService:
             if row['source_fingerprint'] != source_fingerprint(stream):
                 continue
             streams.append({**{k: v for k, v in row.items() if k not in {'source_fingerprint', 'channel_id'}},
-                            'stream_name': stream.get('name') or f"Stream {row['stream_id']}"})
+                            'stream_name': stream.get('name') or f"Stream {row['stream_id']}",
+                            'provider_id': _provider_id(stream)})
         status['total_streams'] = len(streams)
         status['streams'] = sorted(streams, key=lambda s: s['last_seen'], reverse=True)[:200]
+        # Resolve only displayed accounts, once per status request so renames are visible.
+        provider_names = {}
+        for row in status['streams']:
+            provider_id = row['provider_id']
+            if provider_id is not None and provider_id not in provider_names:
+                account = udi.get_m3u_account_by_id(provider_id) or {}
+                name = account.get('name')
+                provider_names[provider_id] = name if isinstance(name, str) else None
+            row['provider_name'] = provider_names.get(provider_id)
         return status
 
 
