@@ -44,6 +44,7 @@ from apps.udi.fetcher import (
     ProxyStatusTransportError,
 )
 from apps.udi.channel_metadata import ChannelMetadataMixin
+from apps.core.monitoring_channels import index_channels
 from apps.core.request_coalescing import SingleFlight
 from apps.udi.cache import UDICache
 from apps.udi.storage import UDIStorage
@@ -238,6 +239,7 @@ class UDIManager(ChannelMetadataMixin):
         
         # In-memory caches for faster access
         self._channels_cache: List[Dict[str, Any]] = []
+        self._monitoring_channels = None
         self._streams_cache: List[Dict[str, Any]] = []
         self._channel_groups_cache: List[Dict[str, Any]] = []
         self._logos_cache: List[Dict[str, Any]] = []
@@ -493,6 +495,7 @@ class UDIManager(ChannelMetadataMixin):
 
     def _build_indexes_locked(self) -> None:
         """Build index caches while ``self._lock`` is held by the caller."""
+        self._monitoring_channels = None
         self._channels_by_id = {ch.get('id'): ch for ch in self._channels_cache if ch.get('id') is not None}
         self._streams_by_id = {st.get('id'): st for st in self._streams_cache if st.get('id') is not None}
         self._streams_by_url = {st.get('url'): st for st in self._streams_cache if st.get('url')}
@@ -941,6 +944,14 @@ class UDIManager(ChannelMetadataMixin):
         """
         self._udi_refresh_last_run = ts if ts is not None else datetime.now()
 
+    def get_monitoring_channels(self):
+        """Publish immutable UUID and numeric ID lookups once per channel snapshot."""
+        self._ensure_initialized()
+        with self._lock:
+            if self._monitoring_channels is None:
+                self._monitoring_channels = index_channels(self._deduplicated_channels())
+            return self._monitoring_channels
+
     def get_channels(self) -> List[Dict[str, Any]]:
         """Get all channels.
 
@@ -948,6 +959,9 @@ class UDIManager(ChannelMetadataMixin):
             List of channel dictionaries.
         """
         self._ensure_initialized()
+        return self._deduplicated_channels()
+
+    def _deduplicated_channels(self):
         result: List[Dict[str, Any]] = []
         positions_by_id: Dict[Any, int] = {}
         duplicate_count = 0
@@ -1002,6 +1016,7 @@ class UDIManager(ChannelMetadataMixin):
                         if channel_id not in self._channels_by_id:
                             self._channels_by_id[channel_id] = channel
                             self._channels_cache.append(channel)
+                            self._monitoring_channels = None
                         else:
                             # Already in cache, use the cached version
                             channel = self._channels_by_id[channel_id]
@@ -1495,6 +1510,7 @@ class UDIManager(ChannelMetadataMixin):
 
             with self._lock:
                 self._channels_cache          = new_channels
+                self._monitoring_channels     = None
                 self._streams_cache           = new_streams
                 self._channel_groups_cache    = new_groups
                 self._logos_cache             = new_logos
@@ -2037,6 +2053,7 @@ class UDIManager(ChannelMetadataMixin):
         """
         with self._lock:
             is_new = channel_id not in self._channels_by_id
+            self._monitoring_channels = None
             self._channels_by_id[channel_id] = channel_data
             if is_new:
                 self._channels_cache.append(channel_data)
