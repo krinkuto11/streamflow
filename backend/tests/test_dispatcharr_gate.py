@@ -229,3 +229,53 @@ def test_connection_change_during_refresh_starts_new_generation(connection, monk
     assert manager.initialize(force_refresh=True)
     manager.refresh_all.assert_called_once()
     assert manager._init_generation == gate.generation
+
+
+
+@pytest.mark.parametrize("during_fetch", [False, True])
+def test_save_resumes_after_real_login_throttle(connection, monkeypatch, during_fetch):
+    config, _ = connection
+    clock = [1000]
+    monkeypatch.setattr("apps.core.dispatcharr_gate.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr(dispatcharr_handlers.time, "sleep", lambda delay: clock.__setitem__(0, clock[0] + delay))
+    post = Mock(return_value=reply(429, delay=64))
+    monkeypatch.setattr(requests, "post", post)
+
+    def test_login():
+        response, status = dispatcharr_handlers.test_dispatcharr_connection_response(
+            payload={"auth_mode": "credentials", "username": "admin", "password": "fixture"},
+            get_dispatcharr_config=lambda: config,
+        )
+        assert status == 429
+        assert response.headers["Retry-After"] == "64"
+        assert response.get_json()["retry_after"] == 64
+
+    calls = []
+
+    def initialize(**kwargs):
+        calls.append(clock[0])
+        if during_fetch and len(calls) == 1:
+            test_login()
+            return False
+        return True
+
+    if not during_fetch:
+        test_login()
+    save(config, api_key="replacement")
+    monkeypatch.setattr(dispatcharr_handlers, "initialize_setup_data", initialize)
+    assert dispatcharr_handlers._refresh_saved_connection(
+        udi=Mock(), base=BASE, generation=gate.generation, on_initialized=None,
+    )
+    assert calls == ([1000, 1064] if during_fetch else [1064])
+    post.assert_called_once()
+
+
+def test_superseded_save_does_not_refresh_after_wait(connection, monkeypatch):
+    config, _ = connection
+    gate.send(Mock(return_value=reply(429, delay=64)), URL, headers=auth._get_auth_headers())
+    monkeypatch.setattr(dispatcharr_handlers.time, "sleep", lambda delay: save(config, api_key="another-key"))
+    udi = Mock()
+    assert not dispatcharr_handlers._refresh_saved_connection(
+        udi=udi, base=BASE, generation=gate.generation, on_initialized=None,
+    )
+    udi.initialize.assert_not_called()

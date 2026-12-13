@@ -90,14 +90,18 @@ class DispatcharrGate:
             pause = self._load()
             return bool(pause) and pause.get("target") == _target_id((base or "").rstrip("/"))
 
+    def retry_after(self, base):
+        with self.lock:
+            deadline, _ = self._cooldowns.get((base or "").rstrip("/"), (0, 0))
+            return max(0, math.ceil(deadline - time.monotonic()))
+
     def status(self, config):
         base = (config.get_base_url() or "").rstrip("/")
         with self.lock:
             pause = self._load()
-            deadline, _ = self._cooldowns.get(base, (0, 0))
             reason = pause.get("reason") if pause.get("target") == _target_id(base) else None
             return {"paused": bool(reason), "reason": reason,
-                    "retry_after": max(0, math.ceil(deadline - time.monotonic()))}
+                    "retry_after": self.retry_after(base)}
 
     def _admit(self, base, headers):
         with self.lock:

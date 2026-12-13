@@ -2,6 +2,7 @@
 
 import os
 import threading
+import time
 from typing import Any, Callable, Dict, Optional
 
 import requests
@@ -25,6 +26,31 @@ def get_dispatcharr_config_response(*, get_dispatcharr_config: Callable[[], Any]
     except Exception as exc:
         logger.error(f"Error getting Dispatcharr config: {exc}")
         return jsonify({"error": "Internal Server Error"}), 500
+
+
+def _refresh_saved_connection(*, udi, base, generation, on_initialized):
+    """Wait out a server deadline in the background. Only refresh the latest save."""
+    for _ in range(3):
+        while generation == gate.generation:
+            delay = gate.retry_after(base)
+            if not delay:
+                break
+            time.sleep(min(5, delay))
+        if generation != gate.generation:
+            return False
+        if initialize_setup_data(udi=udi, force_refresh=True, on_initialized=on_initialized):
+            return True
+        if not gate.retry_after(base):
+            return False
+    return False
+
+
+def _throttled_response(base):
+    delay = gate.retry_after(base)
+    response = jsonify({"success": False, "retry_after": delay,
+                        "error": f"Dispatcharr is limiting requests. Retry in {delay} seconds."})
+    response.headers["Retry-After"] = str(delay)
+    return response, 429
 
 
 def update_dispatcharr_config_response(
@@ -80,7 +106,9 @@ def update_dispatcharr_config_response(
                 os.environ["DISPATCHARR_USER"] = username.strip()
             # A UI secret in os.environ would become an external override on the next save.
             os.environ["DISPATCHARR_TOKEN"] = ""
-            gate.connection_changed(config_manager.get_base_url(), verify_key=config_manager.get_auth_mode() == "api_key")
+            base = config_manager.get_base_url()
+            gate.connection_changed(base, verify_key=config_manager.get_auth_mode() == "api_key")
+            generation = gate.generation
             _clear_token_validation_cache()
 
         if config_manager.is_configured():
@@ -88,8 +116,8 @@ def update_dispatcharr_config_response(
                 logger.info("Dispatcharr credentials updated, triggering background UDI Manager initialize...")
                 udi = get_udi_manager()
                 threading.Thread(
-                    target=initialize_setup_data,
-                    kwargs={"udi": udi, "force_refresh": True, "on_initialized": on_initialized},
+                    target=_refresh_saved_connection,
+                    kwargs={"udi": udi, "base": base, "generation": generation, "on_initialized": on_initialized},
                     daemon=True,
                 ).start()
                 logger.info("UDI Manager initialization started in background")
@@ -154,7 +182,7 @@ def test_dispatcharr_connection_response(
                     on_recovered()
                 return jsonify({"success": True, "message": "Connection successful"})
             except DispatcharrPaused:
-                return jsonify({"success": False, "error": "Dispatcharr unavailable. Check access and retry later."}), 429
+                return _throttled_response(test_base_url)
             except DispatcharrAccessError as exc:
                 return jsonify({"success": False, "code": exc.code, "error": str(exc)}), 403
             except requests.exceptions.Timeout:
@@ -170,6 +198,8 @@ def test_dispatcharr_connection_response(
             except requests.exceptions.ConnectionError:
                 return jsonify({"success": False, "error": "Could not connect to Dispatcharr. Please check the URL."}), 400
             except requests.exceptions.HTTPError as exc:
+                if exc.response.status_code == 429:
+                    return _throttled_response(test_base_url)
                 if exc.response.status_code == 401:
                     return jsonify({"success": False, "error": "Invalid API key"}), 401
                 return jsonify({"success": False, "error": f"HTTP error: {exc.response.status_code}"}), 400
@@ -213,7 +243,7 @@ def test_dispatcharr_connection_response(
 
             return jsonify({"success": False, "error": "No token received from Dispatcharr"}), 400
         except DispatcharrPaused:
-            return jsonify({"success": False, "error": "Dispatcharr unavailable. Retry later."}), 429
+            return _throttled_response(test_base_url)
         except DispatcharrAccessError as exc:
             return jsonify({"success": False, "code": exc.code, "error": str(exc)}), 403
         except requests.exceptions.Timeout:
@@ -229,6 +259,8 @@ def test_dispatcharr_connection_response(
         except requests.exceptions.ConnectionError:
             return jsonify({"success": False, "error": "Could not connect to Dispatcharr. Please check the URL."}), 400
         except requests.exceptions.HTTPError as exc:
+            if exc.response.status_code == 429:
+                return _throttled_response(test_base_url)
             if exc.response.status_code == 401:
                 return jsonify({"success": False, "error": "Invalid username or password"}), 401
             return jsonify({"success": False, "error": f"HTTP error: {exc.response.status_code}"}), 400
