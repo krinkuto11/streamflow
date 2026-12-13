@@ -43,6 +43,7 @@ from apps.background.scheduling_workers import (
 from apps.background.setup_startup import serialized_processor_start, start_setup_processors
 from apps.stream.udp_proxy import UDPProxyManager
 from apps.config.dispatcharr_config import get_dispatcharr_config
+from apps.core.dispatcharr_gate import gate as dispatcharr_gate
 from apps.config.openstream_config import get_openstream_config
 from apps.channels.channel_order_manager import get_channel_order_manager
 from apps.channels.repository import UdiChannelRepository
@@ -1418,6 +1419,12 @@ def create_sample_patterns():
     """Create sample regex patterns for testing setup completion."""
     return create_sample_patterns_response()
 
+@app.route('/api/dispatcharr/access-status', methods=['GET'])
+def dispatcharr_access_status():
+    """Local only. Never probe Dispatcharr from the status endpoint."""
+    return jsonify(dispatcharr_gate.status(get_dispatcharr_config()))
+
+
 @app.route('/api/dispatcharr/config', methods=['GET'])
 def get_dispatcharr_config_endpoint():
     """Get current Dispatcharr configuration (without exposing password)."""
@@ -1438,8 +1445,18 @@ def update_dispatcharr_config_endpoint():
 @app.route('/api/dispatcharr/test-connection', methods=['POST'])
 def test_dispatcharr_connection():
     """Test Dispatcharr connection with provided or existing credentials."""
+    def refresh_after_recovery():
+        from apps.background.setup_startup import initialize_setup_data
+        threading.Thread(
+            target=initialize_setup_data,
+            kwargs={"udi": get_udi_manager(), "force_refresh": True,
+                    "on_initialized": start_setup_background_processors},
+            daemon=True,
+        ).start()
+
     return test_dispatcharr_connection_response(
         payload=request.get_json(silent=True),
+        on_recovered=refresh_after_recovery,
         get_dispatcharr_config=get_dispatcharr_config,
     )
 
@@ -2878,6 +2895,9 @@ if __name__ == '__main__':
                                 f"Dispatcharr ready after {elapsed}s - starting UDI refresh..."
                             )
                             break
+                        if dispatcharr_gate.status(get_dispatcharr_config())["paused"]:
+                            logger.info("Startup refresh paused until Dispatcharr access is restored")
+                            return
                         logger.info(
                             f"Dispatcharr not ready yet ({elapsed}s elapsed) - "
                             f"retrying in {POLL_INTERVAL_SECONDS}s..."

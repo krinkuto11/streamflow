@@ -48,6 +48,7 @@ from apps.core.request_coalescing import SingleFlight
 from apps.udi.cache import UDICache
 from apps.udi.storage import UDIStorage
 from apps.core.auth import _get_auth_headers
+from apps.core.dispatcharr_gate import gate
 from apps.core.provider_profile_access import ProfileAccessCache, checking_account, account_access_reason
 from apps.core.stream_protocols import has_supported_stream_protocol
 
@@ -791,7 +792,7 @@ class UDIManager(ChannelMetadataMixin):
             True only after refresh_all() completed successfully from the Dispatcharr
             network. False during startup before the network refresh finishes.
         """
-        return self._network_ready
+        return self._network_ready and not gate.paused(self.fetcher.base_url)
 
     def is_initialization_pending(self) -> bool:
         """Return True while the startup/live UDI refresh is actively building caches."""
@@ -1286,7 +1287,12 @@ class UDIManager(ChannelMetadataMixin):
             self._update_init_progress(status='failed', message='Dispatcharr not configured')
             return False
         self.fetcher.refresh_config()
-        
+        # Validate once before the parallel fetch wave. A revoked key must not
+        # produce seven simultaneous failures or replace good data with empties.
+        if config.get_auth_mode() == "api_key" and not self.fetcher.test_connection(fresh=True):
+            self._update_init_progress(status='failed', message='Check Dispatcharr access in Settings → Connection')
+            return False
+
         try:
             _refresh_start = datetime.now()
 
@@ -3203,7 +3209,7 @@ class UDIManager(ChannelMetadataMixin):
             payload = {"stream_ids": stream_ids}
 
             logger.info(f"Bulk deleting {len(stream_ids)} streams from Dispatcharr")
-            response = requests.delete(url, headers=headers, json=payload, timeout=30)
+            response = gate.send(requests.delete, url, headers=headers, json=payload, timeout=30)
 
             if response.status_code == 204:
                 logger.info(f"Successfully deleted {len(stream_ids)} streams from Dispatcharr")

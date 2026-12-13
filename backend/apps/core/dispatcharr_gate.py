@@ -1,0 +1,195 @@
+"""Admission and recovery for the main Dispatcharr connection.
+
+Only headers built for this connection opt in. In particular a Watcher key,
+Teamarr, OpenStream or a provider HTTP response must never pause Dispatcharr.
+"""
+import hashlib
+import logging
+import math
+import re
+import threading
+import time
+
+import requests
+
+from apps.core.retry_after import retry_after_seconds
+
+logger = logging.getLogger(__name__)
+SETTING = "dispatcharr_access_pause"
+
+
+class DispatcharrPaused(requests.RequestException):
+    """The operation was declined locally, before sending any bytes."""
+
+
+class DispatcharrHeaders(dict):
+    """Local request metadata is kept out of the HTTP headers."""
+
+    def __init__(self, values, *, manual=False, preview=False):
+        super().__init__(values)
+        self.manual = manual
+        self.preview = preview
+        self.generation = gate.generation
+
+
+def _fingerprint(base, key):
+    return hashlib.sha256(f"{base}\0{key}".encode()).hexdigest()
+
+
+class DispatcharrGate:
+    def __init__(self):
+        self._lock = threading.RLock()
+        self._probe = threading.Lock()
+        self._pause = None
+        self._cooldowns = {}
+        self.generation = 0
+
+    def connection_changed(self):
+        with self._lock:
+            self.generation += 1
+
+    def _load(self):
+        if self._pause is None:
+            from apps.database.manager import get_db_manager
+            self._pause = get_db_manager().get_system_setting(SETTING, {}) or {}
+        return self._pause
+
+    def _store(self, pause):
+        from apps.database.manager import get_db_manager
+        self._pause = pause
+        if not get_db_manager().set_system_setting(SETTING, pause):
+            logger.error("Could not persist Dispatcharr access status")
+
+    def paused(self, base):
+        with self._lock:
+            return self._load().get("target") == _fingerprint((base or "").rstrip("/"), "")
+
+    def status(self, config):
+        base = (config.get_base_url() or "").rstrip("/")
+        with self._lock:
+            pause = self._load()
+            deadline, _ = self._cooldowns.get(base, (0, 0))
+            reason = pause.get("reason") if pause.get("target") == _fingerprint(base, "") else None
+            return {"paused": bool(reason), "reason": reason,
+                    "retry_after": max(0, math.ceil(deadline - time.monotonic()))}
+
+    def _admit(self, base, headers):
+        with self._lock:
+            if headers.generation != self.generation:
+                raise DispatcharrPaused("Dispatcharr configuration changed")
+            deadline, _ = self._cooldowns.get(base, (0, 0))
+            if time.monotonic() < deadline:
+                raise DispatcharrPaused("Dispatcharr is cooling down")
+            if headers.preview:
+                return False
+            pause = self._load()
+            if pause.get("target") != _fingerprint(base, ""):
+                return False
+            key = headers.get("X-API-Key", "")
+            if not headers.manual and pause["identity"] == _fingerprint(base, key):
+                raise DispatcharrPaused("Dispatcharr access paused. Check Settings → Connection.")
+            return True
+
+    def reject(self, base, headers, reason):
+        if not isinstance(headers, DispatcharrHeaders) or headers.preview:
+            return
+        with self._lock:
+            if headers.generation != self.generation:
+                return
+            key = headers.get("X-API-Key", "")
+            pause = {"target": _fingerprint(base, ""), "identity": _fingerprint(base, key),
+                     "reason": reason}
+            if pause != self._load():
+                self._store(pause)
+                self.generation += 1
+                logger.warning("Dispatcharr access paused (%s). Check Settings → Connection.", reason)
+
+    def _defer(self, base, response=None):
+        hint = retry_after_seconds(response) if response is not None else None
+        with self._lock:
+            now = time.monotonic()
+            deadline, count = self._cooldowns.get(base, (0, 0))
+            # Several in-flight responses belong to one failed attempt.
+            if deadline <= now:
+                count = min(7, count + 1)
+            delay = hint if hint is not None else min(60, 2 ** (count - 1))
+            self._cooldowns[base] = (max(deadline, now + delay), count)
+
+    def _exchange(self, base, headers, call, *args, **kwargs):
+        try:
+            response = call(*args, headers=headers, **kwargs)
+        except (requests.Timeout, requests.ConnectionError):
+            self._defer(base)
+            raise
+        status = response.status_code
+        if status == 429 or status in (500, 502, 503, 504):
+            # Login already has a credential-specific fallback without a server hint.
+            if not (status == 429 and args[-1].endswith("/api/accounts/token/")
+                    and retry_after_seconds(response) is None):
+                self._defer(base, response)
+        elif status == 401 and headers.get("X-API-Key"):
+            self.reject(base, headers, "invalid_api_key")
+        elif 200 <= status < 300:
+            with self._lock:
+                if self._cooldowns.get(base, (0,))[0] <= time.monotonic():
+                    self._cooldowns.pop(base, None)
+        return response
+
+    def _verify(self, base, headers):
+        """One administrator probe before allowing any operation after rotation."""
+        from apps.core.dispatcharr_access import DispatcharrAccessError, require_admin_user
+        response = self._exchange(base, headers, requests.get,
+                                  base + "/api/accounts/users/me/", timeout=5)
+        if response.status_code == 403:
+            self.reject(base, headers, "admin_required")
+        response.raise_for_status()
+        try:
+            require_admin_user(response.json())
+        except DispatcharrAccessError as exc:
+            if exc.code == "dispatcharr_admin_required":
+                self.reject(base, headers, "admin_required")
+            if headers.manual:
+                raise
+            raise DispatcharrPaused("Administrator access could not be verified") from exc
+        except ValueError as exc:
+            self._defer(base)
+            raise DispatcharrPaused("Invalid Dispatcharr response") from exc
+        with self._lock:
+            if headers.generation != self.generation:
+                raise DispatcharrPaused("Dispatcharr configuration changed")
+            if self._load().get("target") == _fingerprint(base, ""):
+                self._store({})
+                logger.info("Dispatcharr administrator access restored")
+        return response
+
+    def send(self, call, *args, headers=None, **kwargs):
+        if not isinstance(headers, DispatcharrHeaders):
+            if headers is not None:
+                kwargs["headers"] = headers
+            return call(*args, **kwargs)
+        url = args[-1]
+        # Proxy status / stream changes and REST share one access policy.
+        path = url.split("?", 1)[0]
+        match = re.match(r"^(.+)/(?:api|proxy)/", path)
+        base = (match.group(1) if match else path).rstrip("/")
+        admin = url == base + "/api/accounts/users/me/"
+        if self._admit(base, headers):
+            with self._probe:
+                if self._admit(base, headers):
+                    verified = self._verify(base, headers)
+                    if admin:
+                        return verified
+            self._admit(base, headers)
+        response = self._exchange(base, headers, call, *args, **kwargs)
+        if response.status_code == 403 and headers.get("X-API-Key") and not headers.preview:
+            if admin:
+                self.reject(base, headers, "admin_required")
+            else:
+                # A permission error on a particular resource is not a revoked key.
+                with self._probe:
+                    self._admit(base, headers)
+                    self._verify(base, headers)
+        return response
+
+
+gate = DispatcharrGate()

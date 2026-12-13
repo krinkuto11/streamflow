@@ -7,6 +7,8 @@ from typing import Any, Callable, Dict, Optional
 import requests
 from flask import jsonify
 
+from apps.core.auth import _clear_token_validation_cache
+from apps.core.dispatcharr_gate import DispatcharrHeaders, DispatcharrPaused, gate
 from apps.core.logging_config import setup_logging
 from apps.core.dispatcharr_access import DispatcharrAccessError, probe_admin_access
 from apps.background.setup_startup import initialize_setup_data
@@ -53,6 +55,10 @@ def update_dispatcharr_config_response(
         if api_key == "" and config_manager.get_api_key() and not data.get("clear_api_key"):
             api_key = None
 
+        if (api_key is not None and config_manager.api_key_managed_externally() is True
+                or password is not None and config_manager.password_managed_externally() is True):
+            return jsonify({"error": "Update this secret in the container environment or secret file."}), 409
+
         success = config_manager.update_config(
             base_url=base_url,
             auth_mode=auth_mode,
@@ -70,12 +76,10 @@ def update_dispatcharr_config_response(
             os.environ["DISPATCHARR_BASE_URL"] = base_url.strip()
         if username is not None:
             os.environ["DISPATCHARR_USER"] = username.strip()
-        if password is not None and not config_manager.password_managed_externally():
-            os.environ["DISPATCHARR_PASS"] = password
-        if api_key is not None and not config_manager.api_key_managed_externally():
-            os.environ["DISPATCHARR_API_KEY"] = api_key
-
+        # A UI secret in os.environ would become an external override on the next save.
         os.environ["DISPATCHARR_TOKEN"] = ""
+        gate.connection_changed()
+        _clear_token_validation_cache()
 
         if config_manager.is_configured():
             try:
@@ -103,6 +107,7 @@ def test_dispatcharr_connection_response(
     *,
     payload: Optional[Dict[str, Any]],
     get_dispatcharr_config: Callable[[], Any],
+    on_recovered: Optional[Callable[[], Any]] = None,
 ):
     """Test Dispatcharr connection with provided or existing credentials."""
     try:
@@ -128,17 +133,26 @@ def test_dispatcharr_connection_response(
                 )
 
             try:
+                saved = (test_base_url == config_manager.get_base_url()
+                         and config_manager.get_auth_mode() == "api_key"
+                         and test_api_key == config_manager.get_api_key())
+                paused = saved and gate.status(config_manager)["paused"]
                 probe_admin_access(
                     test_base_url,
-                    headers={
+                    headers=DispatcharrHeaders({
                         "Authorization": f"ApiKey {test_api_key}",
                         "X-API-Key": test_api_key,
                         "Accept": "application/json",
-                    },
+                    }, manual=True, preview=not saved),
                     get=requests.get,
                     timeout=10,
                 )
+                if paused and on_recovered and not gate.status(config_manager)["paused"]:
+                    _clear_token_validation_cache()
+                    on_recovered()
                 return jsonify({"success": True, "message": "Connection successful"})
+            except DispatcharrPaused:
+                return jsonify({"success": False, "error": "Dispatcharr unavailable. Check access and retry later."}), 429
             except DispatcharrAccessError as exc:
                 return jsonify({"success": False, "code": exc.code, "error": str(exc)}), 403
             except requests.exceptions.Timeout:
@@ -175,9 +189,9 @@ def test_dispatcharr_connection_response(
         login_url = f"{test_base_url}/api/accounts/token/"
 
         try:
-            resp = requests.post(
-                login_url,
-                headers={"Content-Type": "application/json"},
+            resp = gate.send(
+                requests.post, login_url,
+                headers=DispatcharrHeaders({"Content-Type": "application/json"}, preview=True),
                 json={"username": test_username, "password": test_password},
                 timeout=10,
             )
@@ -188,13 +202,16 @@ def test_dispatcharr_connection_response(
             if token:
                 probe_admin_access(
                     test_base_url,
-                    headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+                    headers=DispatcharrHeaders({"Authorization": f"Bearer {token}", "Accept": "application/json"},
+                                               preview=True),
                     get=requests.get,
                     timeout=10,
                 )
                 return jsonify({"success": True, "message": "Connection successful"})
 
             return jsonify({"success": False, "error": "No token received from Dispatcharr"}), 400
+        except DispatcharrPaused:
+            return jsonify({"success": False, "error": "Dispatcharr unavailable. Retry later."}), 429
         except DispatcharrAccessError as exc:
             return jsonify({"success": False, "code": exc.code, "error": str(exc)}), 403
         except requests.exceptions.Timeout:

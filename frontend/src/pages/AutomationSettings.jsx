@@ -19,7 +19,7 @@ import { saveSettingsSection, SETTINGS_SAVE_DEPENDENCIES } from '@/lib/settings-
 
 const DEFAULT_UDI_REFRESH_INTERVAL_MINUTES = 240
 
-export default function AutomationSettings() {
+export default function AutomationSettings({ connectionPage = false }) {
   const [config, setConfig] = useState(null)
   const [dispatcharrConfig, setDispatcharrConfig] = useState(null)
   const [openstreamConfig, setOpenstreamConfig] = useState(null)
@@ -118,6 +118,11 @@ export default function AutomationSettings() {
           variant: 'destructive',
         })
         return
+      }
+      if (section === 'connection') {
+        const { data } = await dispatcharrAPI.getConfig()
+        setDispatcharrConfig({ ...data, api_key: '', password: '' })
+        setConnectionTestResult(null)
       }
       if (section === 'openstream') {
         // The key is write-only: reload to show whether one is now saved.
@@ -262,7 +267,7 @@ export default function AutomationSettings() {
         </Alert>
       )}
 
-      <Tabs defaultValue="periods" className="w-full">
+      <Tabs defaultValue={connectionPage ? "connection" : "periods"} className="w-full">
         <TabsList className="flex h-auto w-full justify-start gap-1 overflow-x-auto p-1">
           <TabsTrigger value="periods" className="shrink-0">Periods</TabsTrigger>
           <TabsTrigger value="automation" className="shrink-0">Profiles</TabsTrigger>
@@ -580,6 +585,7 @@ export default function AutomationSettings() {
                     type="button"
                     variant={(dispatcharrConfig?.auth_mode || 'credentials') === 'credentials' ? 'default' : 'ghost'}
                     className="h-9"
+                    disabled={dispatcharrConfig?.api_key_managed_externally}
                     onClick={() => handleDispatcharrConfigChange('auth_mode', 'credentials')}
                   >
                     <UserRound className="mr-2 h-4 w-4" />
@@ -600,9 +606,15 @@ export default function AutomationSettings() {
               {dispatcharrConfig?.auth_mode === 'api_key' ? (
                 <div className="space-y-2">
                   <Label htmlFor="api_key">API Key</Label>
+                  {dispatcharrConfig?.api_key_managed_externally && (
+                    <p className="text-sm text-muted-foreground">
+                      Managed externally. Update DISPATCHARR_API_KEY or its secret file and restart the container if needed.
+                    </p>
+                  )}
                   <Input
                     id="api_key"
                     type="password"
+                    disabled={dispatcharrConfig?.api_key_managed_externally}
                     value={dispatcharrConfig?.api_key || ''}
                     onChange={(e) => handleDispatcharrConfigChange('api_key', e.target.value)}
                     placeholder={dispatcharrConfig?.has_api_key ? 'Enter a new API key to replace the saved key' : 'Enter API key'}
@@ -624,9 +636,15 @@ export default function AutomationSettings() {
               {dispatcharrConfig?.auth_mode !== 'api_key' && (
               <div className="space-y-2">
                 <Label htmlFor="password">Password</Label>
+                {dispatcharrConfig?.password_managed_externally && (
+                  <p className="text-sm text-muted-foreground">
+                    Managed externally. Update DISPATCHARR_PASS or its secret file and restart the container if needed.
+                  </p>
+                )}
                 <Input
                   id="password"
                   type="password"
+                  disabled={dispatcharrConfig?.password_managed_externally}
                   value={dispatcharrConfig?.password || ''}
                   onChange={(e) => handleDispatcharrConfigChange('password', e.target.value)}
                   placeholder={dispatcharrConfig?.has_password ? '••••••••' : 'Enter password'}

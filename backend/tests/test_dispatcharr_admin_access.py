@@ -24,7 +24,7 @@ def test_connection_test_requires_admin_in_both_auth_modes(monkeypatch, mode, le
     user_response.json.return_value = {"user_level": level, "is_superuser": True}
     get = Mock(return_value=user_response)
     monkeypatch.setattr(dispatcharr_handlers.requests, "get", get)
-    token_response = Mock()
+    token_response = Mock(status_code=200)
     token_response.json.return_value = {"access": "test-token"}
     monkeypatch.setattr(dispatcharr_handlers.requests, "post", Mock(return_value=token_response))
     config = Mock()
