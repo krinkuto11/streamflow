@@ -237,6 +237,21 @@ class TestDeadStreamRevival(unittest.TestCase):
 class TestDeadStreamCleanup(unittest.TestCase):
     """Test cleanup of dead streams that are no longer in playlist."""
 
+    def test_silence_exclusion_survives_channel_cleanup_until_source_disappears(self):
+        from apps.stream.dead_streams_tracker import DeadStreamsTracker
+
+        tracker = DeadStreamsTracker()
+        url = "https://example.com/quiet.ts"
+        self.assertTrue(tracker.mark_as_dead(url, 6, "Quiet", channel_id=3, reason="silent_audio"))
+        # Remove deliberately unassigned this source. The channel snapshot
+        # is still empty when matching is about to reassign it.
+        self.assertEqual(tracker.cleanup_removed_streams(set(), channel_id=3), 0)
+        self.assertEqual(tracker.get_dead_reason(url), "silent_audio")
+        self.assertEqual(tracker.cleanup_removed_streams({url}), 0)
+        self.assertTrue(tracker.is_dead(url))
+        self.assertEqual(tracker.cleanup_removed_streams({"https://example.com/other.ts"}), 1)
+        self.assertFalse(tracker.is_dead(url))
+
     def test_cleanup_removed_streams_can_be_scoped_to_one_channel(self):
         """Single-channel cleanup must not remove dead markers from other channels."""
         from apps.stream.dead_streams_tracker import DeadStreamsTracker
