@@ -154,6 +154,11 @@ describe('operatorHelpSections', () => {
     }
 
     const setup = getOperatorHelpDetailTopic('setup')
+    const silence = getOperatorHelpDetailTopic('automation-periods').settings.find(setting => setting.name === 'Detect silent audio')
+    expect(silence.location).toContain('Settings -> Profiles -> Edit profile -> Stream Checking')
+    expect(silence.defaultValue).toContain('Report Only')
+    expect(silence.useWhen).toContain('Changelog')
+    expect(silence.risk).toContain('Allow Automatic Revive')
     expect(setup.settings.find(setting => setting.name === 'API_HOST').controlType).toBe('Container setting')
     expect(setup.settings.find(setting => setting.name === 'Startup cache readiness').controlType).toBe('Status/API')
 

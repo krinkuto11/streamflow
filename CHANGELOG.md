@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Settings → Profiles → Stream Checking → Detect silent audio** checks all
+  audio tracks during regular Quality Checks. It is off by default and starts
+  in **Report Only**. Changelog shows the quiet share, duration, track count
+  and confirmations. Profiles can demote or remove a stream after consecutive
+  fresh measurements. **Remove** applies independently of general dead stream
+  removal.
+
 ### Changed
 
 - Probe completion uses reliable processed media time as well as wall-clock
@@ -38,6 +47,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   preserving HTTP 503 and `epg_snapshot_incomplete` without exposing diagnostics.
 
 ### Fixed
+
+- Both **Cancel** buttons in the Stream Checker discard unsaved changes.
+  Opening the editor again uses the saved settings.
 
 - Quality checks apply the current profile's channel limit, soft provider cap
   and measured-resolution ordering even when every source is within the grace

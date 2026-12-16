@@ -102,6 +102,12 @@ Playlist Updating** for the affected profile.
 | `require_hdr`       | `"any"` / `"hdr"` / `"sdr"`                                           |
 | `blank_check_enabled` | Run blank-screen detection during the quality probe                 |
 | `require_audio_track` | Mark streams low quality when the probe finds video but no audio track (default `false`) |
+| `silent_audio_check_enabled` | Decode all audio tracks during normal quality checks (default `false`) |
+| `silent_audio_noise_db` | Quiet level in dB, integer −90 to −20 (default −50) |
+| `silent_audio_min_duration_seconds` | Minimum continuous quiet interval, 1–120 whole seconds (default 10) |
+| `silent_audio_ratio_threshold` | Required share on every track, 0.01–1 (default 0.9, shown as 90% in the UI) |
+| `silent_audio_confirmations` | Required consecutive fresh measurements, integer 1–10 (default 2) |
+| `silent_audio_action` | [Silent audio policy](stream-checking.md#silent-audio) with `report_only` (default), `demote`, or `remove`. The last option can remove confirmed streams even when general dead stream removal is disabled. |
 | `m3u_priority`      | Ordered list of M3U account IDs; earlier IDs have higher playlist rank |
 | `m3u_priority_mode` | Stream ordering mode: `"absolute"`, `"same_resolution"`, `"playlist_score"`, `"score_playlist"`, `"equal"`, or `"quality"` |
 | `grace_period`      | If `true`, skip recently-checked streams within the grace window      |

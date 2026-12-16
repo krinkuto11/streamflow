@@ -29,6 +29,7 @@ export const operatorHelpSections = [
       'Teamarr event window can pause automatic runs around cached event starts; manual forced runs remain available.',
       'Teamarr post-start checks can intentionally run after event start when event channels appear at kickoff or a few minutes later.',
       'Channel Visibility is profile-specific and only toggles Dispatcharr Hidden from output; it does not delete channels.',
+      'Detect silent audio is optional in Stream Checking. Start with Report Only and review the Silent audio column in Changelog.',
     ],
     links: [
       { label: 'Detailed Guide', to: '/help/automation-periods' },
@@ -237,6 +238,15 @@ export const operatorHelpDetailTopics = [
         effect: 'Marks video streams as low quality when a complete probe confirms there is no audio track. A silent track counts as present. Audio-only streams and inconclusive results do not fail this rule.',
         useWhen: 'Enable for channels where the player needs an audio track when playback starts. Run a fresh check for streams measured before this option was available.',
         risk: 'Turn off Remove Dead Streams From Channel to keep failed streams at the end of the list. Enable Allow Automatic Revive so a new measurement can restore their rank.',
+      },
+      {
+        name: 'Detect silent audio',
+        controlType: 'Visible UI setting',
+        defaultValue: 'Off. When enabled, Report Only, -50 dB, 10 seconds, 90% and 2 confirmations.',
+        location: 'Settings -> Profiles -> Edit profile -> Stream Checking (enable the step) -> Detect silent audio',
+        effect: 'Quality Checks measure silence on every audio track. Noise threshold (dB) sets the quiet level. Only continuous quiet intervals at least as long as Minimum silence (seconds) count toward Silent share (%). The least silent track determines the result. Require an audio track handles missing tracks separately.',
+        useWhen: 'Start with Report Only. Open a fresh check in Changelog and inspect Silent audio for track count, duration, percentage and confirmations. Choose a minimum duration within the probe window. Incomplete samples and cached results cannot add confirmations.',
+        risk: 'Quiet programmes can trigger the rule. Raise Confirmations to require more consecutive silent checks. Action on confirmed silence can demote a stream to the end of the channel or remove it from the channel independently of Remove Dead Streams From Channel. Stream limits still apply. Enable Allow Automatic Revive to restore recovered streams.',
       },
       {
         name: 'Minimum Probe Completion (%)',

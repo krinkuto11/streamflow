@@ -14,6 +14,7 @@ const REASON_LABELS = {
   fps_below_threshold: 'FPS below threshold',
   score_below_threshold: 'Score below threshold',
   no_audio_track: 'No audio track detected',
+  silent_audio: 'Silent audio on all tracks',
   viewer_preempted: 'Viewer needed this profile',
   active_viewers: 'Active viewer protection',
   quota_consumed_by_active_viewers: 'Capacity used by active viewers',
