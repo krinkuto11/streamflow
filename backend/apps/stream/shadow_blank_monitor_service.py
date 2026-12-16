@@ -180,6 +180,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "continuous_probe_interval_seconds": 120,
     "next_stream_pre_probe_enabled": False,
     "next_stream_pre_probe_duration_seconds": 8,
+    "demote_faulty_stream_on_switch": False,
     "confirmation_count": 2,
     "channel_cooldown_seconds": 300,
     "viewer_left_grace_seconds": 5,
@@ -331,6 +332,13 @@ def _ref(kind: str, value: Any) -> str:
     return f"{kind}-{digest}"
 
 
+def _coerce_strict_bool(value: Any) -> bool:
+    """Parse a boolean setting; strings like "false" or "0" are False."""
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return bool(value)
+
+
 def _coerce_int(value: Any, default: int, bounds: tuple[int, int]) -> int:
     try:
         parsed = int(value)
@@ -446,6 +454,7 @@ def normalize_config(payload: Optional[Dict[str, Any]], current: Optional[Dict[s
     config["loop_detection_enabled"] = bool(config.get("loop_detection_enabled"))
     config["persistent_watcher_enabled"] = bool(config.get("persistent_watcher_enabled"))
     config["next_stream_pre_probe_enabled"] = bool(config.get("next_stream_pre_probe_enabled"))
+    config["demote_faulty_stream_on_switch"] = _coerce_strict_bool(config.get("demote_faulty_stream_on_switch"))
     config["watch_mode"] = DEFAULT_CONFIG["watch_mode"]
     # The shadow monitor protects active viewers through Dispatcharr's local
     # channel proxy. It should not pause just because quality checks are active.
@@ -1213,6 +1222,7 @@ class ShadowBlankMonitorService:
                 "silent_audio_detection_enabled": bool(self._config.get("silent_audio_detection_enabled")),
                 "offline_image_detection_enabled": bool(self._config.get("offline_image_detection_enabled")),
                 "next_stream_pre_probe_enabled": bool(self._config.get("next_stream_pre_probe_enabled")),
+                "demote_faulty_stream_on_switch": bool(self._config.get("demote_faulty_stream_on_switch")),
                 "loop_detection_enabled": bool(self._config.get("loop_detection_enabled")),
                 "loop_probe_duration_seconds": int(self._config.get("loop_probe_duration_seconds") or 0),
                 "loop_switch_requires_pre_probe": LOOP_SWITCH_REQUIRES_PRE_PROBE,
@@ -2824,6 +2834,19 @@ class ShadowBlankMonitorService:
             verification_details = dict(verification_details)
             verification_details.pop("accepted", None)
             switch_details.update(verification_details)
+        if (
+            success
+            and config.get("demote_faulty_stream_on_switch")
+            and origin_stream_source != "dispatcharr_proxy_status_stale_unresolved"
+        ):
+            switch_details["origin_stream_demoted"] = self._demote_faulty_stream(
+                target.get("channel_id"),
+                event_origin_stream_id,
+                reason,
+                channel_uuid=channel_uuid,
+                target=target,
+                config=config,
+            )
         self._record_event(
             "switch_success" if success else "switch_failed",
             switch_event_target,
@@ -2832,6 +2855,80 @@ class ShadowBlankMonitorService:
                 "post_switch_verification": bool(success),
             },
         )
+
+    def _demote_faulty_stream(
+        self,
+        channel_id: Any,
+        stream_id: Any,
+        reason: str,
+        *,
+        channel_uuid: Any,
+        target: Dict[str, Any],
+        config: Dict[str, Any],
+    ) -> bool:
+        """Move the stream the monitor switched away from to the end of the channel.
+
+        The next tune of the channel then no longer starts on the faulty
+        stream. The stream is never removed, so a later quality check can
+        promote it again once it recovers. The configuration, scope and
+        cancellation are re-checked immediately before the write, and the write
+        is refused if Dispatcharr's channel is not the one that was switched
+        (UUID check). Returns True when Dispatcharr confirms the new order.
+        """
+        try:
+            channel_id = int(channel_id)
+            stream_id = int(stream_id)
+        except (TypeError, ValueError):
+            return False
+        if not channel_uuid:
+            return False
+        def still_allowed() -> bool:
+            with self._config_mutation_lock:
+                with self._lock:
+                    snapshot_is_current = self._config_snapshot_is_current_locked(config)
+                    allowed, _reason = self._target_allowed_by_config_locked(
+                        channel_uuid,
+                        target,
+                        self._config,
+                    )
+                    still_enabled = bool(self._config.get("demote_faulty_stream_on_switch"))
+                    dry_run = bool(self._config.get("dry_run"))
+                    cancelled = self._probe_cancelled(config)
+            return bool(
+                snapshot_is_current and allowed and still_enabled and not dry_run and not cancelled
+            )
+
+        try:
+            from apps.core.api_utils import move_channel_stream_to_end
+
+            if not still_allowed():
+                return False
+            # Dispatcharr I/O runs outside the monitor's locks so a slow
+            # Dispatcharr cannot hold up switches on other channels, config
+            # saves or shutdown. The config is checked again right before the
+            # write.
+            demoted = bool(move_channel_stream_to_end(
+                channel_id,
+                stream_id,
+                expected_channel_uuid=channel_uuid,
+                before_write=still_allowed,
+            ))
+            if demoted:
+                logger.info(
+                    "Shadow monitor moved faulty %s to the end of %s after %s",
+                    _ref("stream", stream_id),
+                    _ref("channel", channel_id),
+                    reason,
+                )
+            return demoted
+        except Exception as exc:
+            logger.warning(
+                "Shadow monitor could not demote faulty %s on %s: %s",
+                _ref("stream", stream_id),
+                _ref("channel", channel_id),
+                exc,
+            )
+            return False
 
     def _switch_stream_with_config_fence(
         self,

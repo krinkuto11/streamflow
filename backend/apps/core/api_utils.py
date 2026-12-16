@@ -325,6 +325,70 @@ def _verify_missing_stream_ids(
     return verified_ids
 
 
+def move_channel_stream_to_end(
+    channel_id: int,
+    stream_id: int,
+    *,
+    expected_channel_uuid: Optional[str] = None,
+    before_write: Optional[Callable[[], bool]] = None,
+) -> bool:
+    """Move one stream to the end of a channel without changing membership.
+
+    Reorder-only counterpart of update_channel_streams(): no stale-inventory
+    or dead-stream filtering and no reduced-list retry, so StreamFlow never
+    drops a stream from the list it read. Dispatcharr has no conditional
+    write, so a stream another client adds between the read and the PATCH
+    could still be overwritten; the read happens immediately before the
+    write to keep that window small. When expected_channel_uuid is given, the write is refused unless
+    Dispatcharr's channel has that UUID. before_write, when given, is called
+    right before the PATCH and can veto it (e.g. a caller whose configuration
+    changed while the channel was being read). Returns True only when
+    Dispatcharr confirms the new order.
+    """
+    with get_channel_assignment_lock(channel_id):
+        url = f"{_get_base_url()}/api/channels/channels/{channel_id}/"
+        channel = fetch_data_from_url(url)
+        if not isinstance(channel, dict) or not isinstance(channel.get('streams'), list):
+            logger.warning("Could not read channel %s before reorder", channel_id)
+            return False
+        if expected_channel_uuid is not None and str(channel.get('uuid')) != str(expected_channel_uuid):
+            logger.warning("Channel %s UUID does not match the expected channel; refusing reorder", channel_id)
+            return False
+        try:
+            current = [int(sid) for sid in channel['streams']]
+            stream_id = int(stream_id)
+        except (TypeError, ValueError):
+            return False
+        if len(current) < 2 or current.count(stream_id) != 1 or current[-1] == stream_id:
+            return False
+        desired = [sid for sid in current if sid != stream_id] + [stream_id]
+        if sorted(desired) != sorted(current):
+            return False
+        if before_write is not None and not before_write():
+            return False
+        # Exactly one PATCH attempt: no auth replay or transient retry, so the
+        # before_write check always immediately precedes the only write.
+        try:
+            with CONTROL_PLANE_TIMINGS.measure("dispatcharr_write"):
+                response = http_transport.patch(
+                    url,
+                    json={"streams": desired},
+                    headers=_get_auth_headers(),
+                    timeout=30,
+                )
+        except Exception as exc:
+            logger.warning("Could not reorder channel %s: %s", channel_id, exc)
+            return False
+        if response is None or response.status_code not in (200, 204):
+            logger.warning(
+                "Could not reorder channel %s: status %s",
+                channel_id,
+                getattr(response, "status_code", None),
+            )
+            return False
+        return _verify_channel_assignment_after_patch(channel_id, desired)
+
+
 def update_channel_streams(
     channel_id: int, stream_ids: List[int], valid_stream_ids: Optional[set] = None,
     allow_dead_streams: bool = False,

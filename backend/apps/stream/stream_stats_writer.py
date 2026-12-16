@@ -34,6 +34,7 @@ class StreamStatsWriterMixin:
             "source_fps": stream_data.get("fps"),
             "video_codec": stream_data.get("video_codec"),
             "audio_codec": stream_data.get("audio_codec"),
+            "audio_stream_present": stream_data.get("audio_stream_present"),
             "hdr_format": stream_data.get("hdr_format"),
             "pixel_format": stream_data.get("pixel_format"),
             "audio_sample_rate": stream_data.get("audio_sample_rate"),
@@ -118,6 +119,9 @@ class StreamStatsWriterMixin:
         if "startup_time_ms" in stream_data:
             stream_stats_payload["startup_time_ms"] = stream_data["startup_time_ms"]
         PRESERVE_NULL = {"startup_time_ms"}
+        if "audio_stream_present" in stream_data:
+            # An inconclusive probe (None) must clear an older True/False.
+            PRESERVE_NULL.add("audio_stream_present")
         if not preserve_existing_bitrate:
             PRESERVE_NULL.add("ffmpeg_output_bitrate")
         stream_stats_payload = {
@@ -165,6 +169,7 @@ class StreamStatsWriterMixin:
             "source_fps": stream_data.get("fps"),
             "video_codec": stream_data.get("video_codec"),
             "audio_codec": stream_data.get("audio_codec"),
+            "audio_stream_present": stream_data.get("audio_stream_present"),
             "hdr_format": stream_data.get("hdr_format"),
             "pixel_format": stream_data.get("pixel_format"),
             "audio_sample_rate": stream_data.get("audio_sample_rate"),
@@ -268,6 +273,9 @@ class StreamStatsWriterMixin:
         for k in PRESERVE_FALSE:
             if k in stream_stats_payload or stream_data.get(k) is False:
                 stream_stats_payload[k] = stream_data.get(k) if stream_data.get(k) is not None else False
+        if "audio_stream_present" not in stream_data:
+            # Omitted (not measured by this caller) must not clear a stored value.
+            stream_stats_payload.pop("audio_stream_present", None)
         
         if not stream_stats_payload:
             logger.debug(f"No data to update for stream {stream_id}. Skipping.")

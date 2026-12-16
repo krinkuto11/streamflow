@@ -118,6 +118,10 @@ const statusServiceFields = [
         ? Boolean(status.next_stream_pre_probe_enabled)
       : undefined,
   ],
+  [
+    'demote_faulty_stream_on_switch',
+    status => hasOwn(status, 'demote_faulty_stream_on_switch') ? Boolean(status.demote_faulty_stream_on_switch) : undefined,
+  ],
 ]
 
 export const syncShadowMonitorConfigFromStatus = ({

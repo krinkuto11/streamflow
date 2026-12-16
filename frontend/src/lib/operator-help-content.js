@@ -230,6 +230,15 @@ export const operatorHelpDetailTopics = [
         risk: 'Disabling it skips stream analysis and leaves quality state unchanged.',
       },
       {
+        name: 'Require an audio track',
+        controlType: 'Visible UI setting',
+        defaultValue: 'Off',
+        location: 'Settings -> Profiles tab -> Edit profile -> Stream Checking -> Require an audio track',
+        effect: 'Marks a stream low quality when a fresh probe finds video but explicitly no audio track. Audio-only streams and older measurements without an audio-presence result are left alone.',
+        useWhen: 'Enable for live TV when viewers report silence: players that start on a video-only stream often stay silent even after switching to a stream with audio.',
+        risk: 'Flagged streams follow the profile dead stream removal setting; keep Remove Dead Streams off and Allow Revive on if they should only move down and return once audio is back.',
+      },
+      {
         name: 'Minimum Probe Completion (%)',
         controlType: 'Visible UI setting',
         defaultValue: '80%',
@@ -826,6 +835,15 @@ export const operatorHelpDetailTopics = [
         effect: 'Checks the replacement stream for media faults before switching the viewer to it.',
         useWhen: 'Enable for guarded live switching, especially for Silent Audio, no-audio, freeze, offline-image, and loop decisions.',
         risk: 'Turning it off can switch from one bad stream to another; loop-triggered live switches are blocked without it.',
+      },
+      {
+        name: 'Move Faulty Stream Down',
+        controlType: 'Visible UI setting',
+        defaultValue: 'Off',
+        location: 'Shadow Monitor -> Configuration card -> Move Faulty Stream Down',
+        effect: 'After a verified switch, moves the stream the monitor switched away from to the end of the channel in Dispatcharr so the next tune does not start on it. Nothing is removed and the other streams keep their order.',
+        useWhen: 'Enable when new viewers keep landing on the same faulty stream because only the current session is switched.',
+        risk: 'This persists a channel order change; the next scheduled quality check re-sorts the channel. Skipped in dry run, when the faulty stream is unknown, or when the configuration changed before the write.',
       },
       {
         name: 'Configuration revision guard',

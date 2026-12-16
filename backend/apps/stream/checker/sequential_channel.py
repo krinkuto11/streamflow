@@ -795,6 +795,7 @@ class CheckerSequentialChannelMixin:
                         'startup_time_ms': stream_stats.get('startup_time_ms'),
                         'video_codec': stream_stats.get('video_codec', 'N/A'),
                         'audio_codec': stream_stats.get('audio_codec', 'N/A'),
+                        'audio_stream_present': stream_stats.get('audio_stream_present'),
                         'hdr_format': stream_stats.get('hdr_format'),
                         'bitrate_kbps': current_cached_bitrate,
                         'scoring_bitrate_kbps': (

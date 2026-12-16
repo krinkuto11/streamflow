@@ -256,3 +256,18 @@ describe('shadow monitor display state', () => {
     })
   })
 })
+
+describe('demote_faulty_stream_on_switch status sync', () => {
+  it('syncs the saved Move Faulty Stream Down value from service status', () => {
+    const config = { demote_faulty_stream_on_switch: false }
+    const result = syncShadowMonitorConfigFromStatus({
+      config,
+      editedConfig: { ...config },
+      status: { demote_faulty_stream_on_switch: true },
+    })
+
+    expect(result.config.demote_faulty_stream_on_switch).toBe(true)
+    expect(result.editedConfig.demote_faulty_stream_on_switch).toBe(true)
+    expect(result.changedConfig).toBe(true)
+  })
+})

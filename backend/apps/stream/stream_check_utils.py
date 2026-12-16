@@ -1501,7 +1501,14 @@ def _ffprobe_media_fallback(
         logger.warning("  [ffprobe fallback] No valid video stream found")
         return None
 
-    audio = next((stream for stream in streams if stream.get('codec_type') == 'audio'), None)
+    audio_streams = [stream for stream in streams if stream.get('codec_type') == 'audio']
+    audio = next(
+        (
+            stream for stream in audio_streams
+            if _sanitize_codec_name(stream.get('codec_name')) != 'N/A'
+        ),
+        audio_streams[0] if audio_streams else None,
+    )
     width = _safe_int(video.get('width')) or 0
     height = _safe_int(video.get('height')) or 0
     video_codec = _sanitize_codec_name(video.get('codec_name'))
@@ -1532,6 +1539,7 @@ def _ffprobe_media_fallback(
     return {
         'video_codec': video_codec,
         'audio_codec': audio_codec,
+        'audio_stream_present': bool(audio_streams),
         'resolution': f"{width}x{height}",
         'fps': fps,
         'bitrate_kbps': bitrate_kbps,
@@ -1935,7 +1943,8 @@ def get_stream_info_and_bitrate(
     actual_timeout = _stream_analysis_timeout(timeout, duration, stream_startup_buffer)
 
     result_data = {
-        'video_codec': 'N/A', 'audio_codec': 'N/A', 'resolution': '0x0',
+        'video_codec': 'N/A', 'audio_codec': 'N/A', 'audio_stream_present': None,
+        'resolution': '0x0',
         'fps': 0, 'bitrate_kbps': None, 'hdr_format': None,
         'pixel_format': None, 'audio_sample_rate': None,
         'audio_channels': None, 'channel_layout': None,
@@ -2023,6 +2032,11 @@ def get_stream_info_and_bitrate(
         # Track Input vs Output sections so we only parse input stream codecs,
         # not decoded output formats (e.g. pcm_s16le instead of aac)
         in_input_section = False
+        # Whether the input header listed any video / audio stream. Used to
+        # record audio presence explicitly instead of inferring it from a
+        # missing codec name.
+        input_video_seen = False
+        input_audio_seen = False
 
         for line in output.splitlines():
             progress_time = _parse_ffmpeg_progress_time(line)
@@ -2043,6 +2057,7 @@ def get_stream_info_and_bitrate(
 
             # ── Video stream info (codec, resolution, header FPS, HDR) ───────
             if in_input_section and 'Stream #' in line and 'Video:' in line:
+                input_video_seen = True
                 try:
                     video_codec = _extract_codec_from_line(line, 'Video')
                     if video_codec:
@@ -2101,6 +2116,7 @@ def get_stream_info_and_bitrate(
 
             # ── Audio stream info ─────────────────────────────────────────────
             if in_input_section and 'Stream #' in line and 'Audio:' in line:
+                input_audio_seen = True
                 try:
                     audio_codec = _extract_codec_from_line(line, 'Audio')
                     if audio_codec:
@@ -2190,6 +2206,20 @@ def get_stream_info_and_bitrate(
 
                 except (ValueError, AttributeError):
                     pass
+
+        # Audio presence is only known when ffmpeg printed the input streams.
+        # "No audio seen" is only trusted from a clean, complete run: a
+        # truncated stderr capture can drop later stream lines, and a probe
+        # that failed while opening may not have listed every stream yet.
+        if input_audio_seen:
+            result_data['audio_stream_present'] = True
+        elif (
+            input_video_seen
+            and result.returncode == 0
+            and not result_data['ffmpeg_error_detected']
+            and getattr(result, 'stderr_capture_incomplete', False) is not True
+        ):
+            result_data['audio_stream_present'] = False
 
         # ── Post-loop: commit final (most stable) bitrate reading ─────────────
         if progress_bitrate is not None:
@@ -2947,6 +2977,7 @@ def analyze_stream(
         'timestamp': datetime.now().isoformat(),
         'video_codec': 'N/A',
         'audio_codec': 'N/A',
+        'audio_stream_present': None,
         'resolution': '0x0',
         'fps': 0,
         'bitrate_kbps': None,
@@ -3067,6 +3098,7 @@ def analyze_stream(
                     'timestamp': datetime.now().isoformat(),
                     'video_codec': result_data['video_codec'],
                     'audio_codec': result_data['audio_codec'],
+                    'audio_stream_present': result_data.get('audio_stream_present'),
                     'resolution': result_data['resolution'],
                     'fps': result_data['fps'],
                     'bitrate_kbps': result_data['bitrate_kbps'],

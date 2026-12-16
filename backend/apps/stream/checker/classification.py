@@ -62,6 +62,7 @@ class CheckerClassificationMixin:
         # with it set to False do not silently keep blanks alive.
         config['treat_blank_as_dead'] = stream_checking.get('blank_check_enabled') is True
         config['treat_freeze_as_dead'] = stream_checking.get('freeze_check_enabled') is True
+        config['require_audio_track'] = stream_checking.get('require_audio_track') is True
 
         return config
 
@@ -134,6 +135,10 @@ class CheckerClassificationMixin:
 
                         if 'min_fps' in stream_checking:
                             profile_config['min_fps'] = stream_checking['min_fps']
+
+                        profile_config['require_audio_track'] = (
+                            stream_checking.get('require_audio_track') is True
+                        )
 
                         # Use profile config if available
                         check_config = profile_config

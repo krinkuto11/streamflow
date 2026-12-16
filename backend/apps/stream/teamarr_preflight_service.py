@@ -131,6 +131,7 @@ DEFAULT_TEAMARR_PREFLIGHT_PROFILE: Dict[str, Any] = {
         "treat_blank_as_dead": False,
         "freeze_check_enabled": False,
         "treat_freeze_as_dead": False,
+        "require_audio_track": False,
         "stream_limit": 0,
         "min_resolution": "any",
         "min_fps": 0,

@@ -89,6 +89,19 @@ same Stream Checking step under `Check streams for blank screens`.
 | `min_fps`        | Skip streams below this FPS                                 |
 | `min_bitrate`    | Skip streams below this bitrate (kbps)                      |
 | `blank_check_enabled` | Mark streams dead when most of the probe window is blank |
+| `require_audio_track` | Mark streams low quality when the probe finds video but no audio track (off by default) |
+
+`require_audio_track` (`Stream Checking` step, `Require an audio track`) uses
+the probe's explicit `audio_stream_present` result: it is `true` when ffmpeg
+(or the ffprobe fallback) lists any audio stream, even one whose codec name is
+not recognised, and `false` only when the probe listed video streams but no
+audio. The result is stored in the stream's stats, so cached re-ranking uses it
+too. Audio-only streams, failed probes and older stats without the field are
+treated as unknown and never flagged. Flagged streams follow the profile's dead
+stream setting: with `remove_dead_streams` off they are kept and sorted last,
+and `allow_revive` brings them back once a later check finds audio. Players that
+start on a video-only stream often stay silent even after switching to a stream
+that has audio, so this keeps such streams from being tuned first.
 
 Blank detection is folded into the same ffmpeg process as the quality probe.
 It adds a second ffmpeg output from the already-open input instead of starting
