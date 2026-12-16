@@ -36,6 +36,7 @@ def create_bitrate_progress(
     stream_statuses,
     stream_statuses_lock,
     total_streams,
+    preview_silence=None,
 ):
     """Bind callbacks to existing run values; no copied state or additional locks."""
     self = service
@@ -190,11 +191,14 @@ def create_bitrate_progress(
                 channel_id,
                 threshold_config=_threshold_config,
             )
+            if preview_silence:
+                dead_result = preview_silence(initial, stream_status, dead_result)
             self._apply_quality_classification(initial, dead_result)
             is_dead, dead_reason = dead_result
             dead_reason_detail = getattr(dead_result, 'reason_detail', dead_reason)
             dead_reason_context = getattr(dead_result, 'details', {}) or {}
             if is_dead:
+                stream_status['score'] = 0.0
                 stream_status['status'] = (
                     dead_reason
                     if dead_reason in ('low_quality', 'blank', 'freeze')

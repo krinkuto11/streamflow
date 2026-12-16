@@ -196,9 +196,11 @@ class CheckerClassificationMixin:
                 stream_data.pop(key, None)
 
 
-    def _classify_cached_for_ranking(self, stream_data, channel_id, threshold_config):
+    def _classify_cached_for_ranking(self, stream_data, channel_id, threshold_config, *, silence_failure=None):
         """Apply current profile thresholds without changing the last probe or dead tracker."""
         result = self._is_stream_dead(stream_data, channel_id, threshold_config=threshold_config)
+        if not result[0] and silence_failure:
+            result = silence_failure
         if result[0] or stream_data.get('quality_reason') in ('low_quality', 'blank', 'freeze'):
             self._apply_quality_classification(stream_data, result)
         else:

@@ -3,6 +3,7 @@
 import logging
 from typing import Any, Dict, Optional
 from apps.core.api_utils import batch_update_stream_stats
+from apps.stream.silence_policy import SILENT_AUDIO_STATS_FIELDS
 
 logger = logging.getLogger(__name__)
 
@@ -17,6 +18,12 @@ def _apply_audio_presence(payload: Dict[str, Any], stream_data: Dict[str, Any]) 
         for key in (*_AUDIO_FIELDS, "video_codec"):
             payload.pop(key, None)
         return
+    if "silent_audio_probe_ran" in stream_data or "audio_stream_present" in stream_data:
+        # Dispatcharr merges stats. A fresh probe without usable evidence
+        # ends the previous streak, including when detection was turned off.
+        for field in SILENT_AUDIO_STATS_FIELDS:
+            payload[field] = stream_data.get(field)
+        payload["silent_audio_confirmation_count"] = stream_data.get("silent_audio_confirmation_count", 0)
     if "audio_stream_present" not in stream_data:
         return
     present = stream_data["audio_stream_present"]
