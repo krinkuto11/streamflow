@@ -6,6 +6,30 @@ from apps.core.api_utils import batch_update_stream_stats
 
 logger = logging.getLogger(__name__)
 
+_AUDIO_FIELDS = ("audio_codec", "audio_sample_rate", "audio_channels", "channel_layout", "audio_bitrate")
+
+
+def _apply_audio_presence(payload: Dict[str, Any], stream_data: Dict[str, Any]) -> None:
+    """Keep unknown (explicit null) distinct from omitted (no new measurement)."""
+    if stream_data.get("cached") is True or stream_data.get("status") == "cached":
+        # A mixed batch can also contain scores recalculated from cached stats.
+        # Replaying those old tracks could overwrite a later probe.
+        for key in (*_AUDIO_FIELDS, "video_codec"):
+            payload.pop(key, None)
+        return
+    if "audio_stream_present" not in stream_data:
+        return
+    present = stream_data["audio_stream_present"]
+    payload["audio_stream_present"] = present
+    if present is False:
+        # Dispatcharr merges stats. Clear obsolete audio attributes even when
+        # the generic N/A and None filters removed them from the new probe.
+        for key in _AUDIO_FIELDS:
+            payload[key] = None
+        if not payload.get("video_codec"):
+            # Null falls back to the legacy "codec" field, which may be stale.
+            payload["video_codec"] = "N/A"
+
 
 class StreamStatsWriterMixin:
     def _update_stream_stats(self, stream_data: Dict) -> bool:
@@ -34,7 +58,6 @@ class StreamStatsWriterMixin:
             "source_fps": stream_data.get("fps"),
             "video_codec": stream_data.get("video_codec"),
             "audio_codec": stream_data.get("audio_codec"),
-            "audio_stream_present": stream_data.get("audio_stream_present"),
             "hdr_format": stream_data.get("hdr_format"),
             "pixel_format": stream_data.get("pixel_format"),
             "audio_sample_rate": stream_data.get("audio_sample_rate"),
@@ -119,9 +142,6 @@ class StreamStatsWriterMixin:
         if "startup_time_ms" in stream_data:
             stream_stats_payload["startup_time_ms"] = stream_data["startup_time_ms"]
         PRESERVE_NULL = {"startup_time_ms"}
-        if "audio_stream_present" in stream_data:
-            # An inconclusive probe (None) must clear an older True/False.
-            PRESERVE_NULL.add("audio_stream_present")
         if not preserve_existing_bitrate:
             PRESERVE_NULL.add("ffmpeg_output_bitrate")
         stream_stats_payload = {
@@ -132,6 +152,7 @@ class StreamStatsWriterMixin:
             if k in stream_stats_payload or stream_data.get(k) is False:
                 stream_stats_payload[k] = stream_data.get(k) if stream_data.get(k) is not None else False
         
+        _apply_audio_presence(stream_stats_payload, stream_data)
         if not stream_stats_payload:
             logger.debug(f"No data to update for stream {stream_id}. Skipping.")
             return False
@@ -169,7 +190,6 @@ class StreamStatsWriterMixin:
             "source_fps": stream_data.get("fps"),
             "video_codec": stream_data.get("video_codec"),
             "audio_codec": stream_data.get("audio_codec"),
-            "audio_stream_present": stream_data.get("audio_stream_present"),
             "hdr_format": stream_data.get("hdr_format"),
             "pixel_format": stream_data.get("pixel_format"),
             "audio_sample_rate": stream_data.get("audio_sample_rate"),
@@ -273,9 +293,7 @@ class StreamStatsWriterMixin:
         for k in PRESERVE_FALSE:
             if k in stream_stats_payload or stream_data.get(k) is False:
                 stream_stats_payload[k] = stream_data.get(k) if stream_data.get(k) is not None else False
-        if "audio_stream_present" not in stream_data:
-            # Omitted (not measured by this caller) must not clear a stored value.
-            stream_stats_payload.pop("audio_stream_present", None)
+        _apply_audio_presence(stream_stats_payload, stream_data)
         
         if not stream_stats_payload:
             logger.debug(f"No data to update for stream {stream_id}. Skipping.")

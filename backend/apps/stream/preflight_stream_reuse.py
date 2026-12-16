@@ -126,6 +126,10 @@ def complete_measurement(source, profile, is_good):
     except (ValueError, TypeError):
         return False
     checking = profile.get("stream_checking") or {}
+    # Unknown audio is not a failure, but it cannot prove that a required
+    # track exists. Check both the original probe and the latest stored stats.
+    if checking.get("require_audio_track") is True and facts.get("audio_stream_present") is not True:
+        return False
     for kind in ("blank", "freeze"):
         if checking.get(kind + "_check_enabled") and (
             not facts.get(kind + "_probe_ran") or facts.get("visual_probe_completed") is not True
@@ -177,7 +181,15 @@ class PreflightStreamReuse:
             if not context["not_before"] <= now < context["expires_at"]:
                 return None
             event_key = fingerprint({"context": context, "uuid": channel.get("uuid")})
-            policy_key = fingerprint({"profile": profile, "analysis": analysis_config})
+            # Saving an older profile can materialize the new default-off field.
+            # Keep its existing evidence valid without mutating the profile.
+            policy_profile = profile
+            checking = profile.get("stream_checking") or {}
+            if checking.get("require_audio_track") is False:
+                policy_profile = {**profile, "stream_checking": {
+                    key: value for key, value in checking.items() if key != "require_audio_track"
+                }}
+            policy_key = fingerprint({"profile": policy_profile, "analysis": analysis_config})
             sources = {str(item["id"]): source_fingerprint(item, accounts) for item in streams}
             with _STATE_LOCK:
                 entries = self._load()

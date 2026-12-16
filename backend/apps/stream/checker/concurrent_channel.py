@@ -1,7 +1,6 @@
 """Concurrent channel responsibilities for the shared StreamCheckerService instance."""
 
 import logging
-import json
 import threading
 from copy import deepcopy
 from datetime import datetime
@@ -904,15 +903,7 @@ class CheckerConcurrentChannelMixin:
                     stream_id = stream['id']
                     # Reconstruct a minimal 'analyzed' object from stored stats
                     # This allows standard scoring and sorting logic to work
-                    stream_stats = stream.get('stream_stats')
-                    if stream_stats is None:
-                        stream_stats = {}
-                    elif isinstance(stream_stats, str):
-                        try:
-                            stream_stats = json.loads(stream_stats)
-                        except:
-                            stream_stats = {}
-
+                    stream_stats = self._load_stream_stats_blob(stream)
                     extracted_cached_stats = extract_stream_stats(stream)
                     current_cached_bitrate = extracted_cached_stats.get(
                         'bitrate_kbps'
@@ -934,7 +925,7 @@ class CheckerConcurrentChannelMixin:
                         'resolution': stream_stats.get('resolution', 'N/A'),
                         'fps': stream_stats.get('source_fps', 0),
                         'startup_time_ms': stream_stats.get('startup_time_ms'),
-                        'video_codec': stream_stats.get('video_codec', 'N/A'),
+                        'video_codec': extracted_cached_stats['video_codec'],
                         'audio_codec': stream_stats.get('audio_codec', 'N/A'),
                         'audio_stream_present': stream_stats.get('audio_stream_present'),
                         'hdr_format': stream_stats.get('hdr_format'),

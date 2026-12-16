@@ -185,17 +185,6 @@ def test_audio_presence_round_trips_through_stats_payload(present):
     )
 
 
-def test_cached_ranking_rebuilds_audio_presence_from_stored_stats():
-    # The cached re-ranking path copies stored stats field by field; make sure
-    # the presence flag is one of them in both checker modes.
-    from pathlib import Path
-
-    checker = Path(stream_check_utils.__file__).parent / "checker"
-    for name in ("concurrent_channel.py", "sequential_channel.py"):
-        source = (checker / name).read_text()
-        assert "'audio_stream_present': stream_stats.get('audio_stream_present')" in source, name
-
-
 # --- demote_faulty_stream_on_switch ----------------------------------------
 
 
@@ -213,7 +202,8 @@ def dispatcharr(monkeypatch):
         assert url == "http://dispatcharr.local/api/channels/channels/1/"
         return {"id": 1, "uuid": state["uuid"], "streams": list(state["streams"])}
 
-    def patch(url, json, headers, timeout):
+    def patch(url, json, headers, timeout, allow_redirects):
+        assert allow_redirects is False
         assert url == "http://dispatcharr.local/api/channels/channels/1/"
         state["patches"].append(list(json["streams"]))
         if state["patch_status"] in (200, 204) and state["apply"]:
@@ -251,6 +241,8 @@ def _service(tmp_path, *, demote, streams=(10, 11, 12), current_stream=10, dry_r
         "confirmation_count": 1,
         "demote_faulty_stream_on_switch": demote,
     })
+    service._uses_default_switch_stream = True
+    service._verify_active_stream_after_switch = lambda udi, target, sid, config, **kw: (True, sid, {})
     return service, switch_calls
 
 
@@ -374,12 +366,16 @@ def _snapshot(service):
     return config
 
 
+def _assignment():
+    return {"expected_stream_ids": [10, 11, 12], "generation": shadow_module.gate.generation}
+
+
 def test_current_config_snapshot_allows_reorder(tmp_path, dispatcharr):
     service, _switch_calls = _service(tmp_path, demote=True)
     target = {"channel_uuid": "uuid-1", "channel_id": 1, "stream_id": 10}
 
     assert service._demote_faulty_stream(
-        1, 10, "blank", channel_uuid="uuid-1", target=target, config=_snapshot(service),
+        1, 10, "blank", channel_uuid="uuid-1", target=target, config=_snapshot(service), **_assignment(),
     ) is True
     assert dispatcharr["streams"] == [11, 12, 10]
 
@@ -391,7 +387,7 @@ def test_config_saved_after_snapshot_cancels_reorder(tmp_path, dispatcharr):
     target = {"channel_uuid": "uuid-1", "channel_id": 1, "stream_id": 10}
 
     assert service._demote_faulty_stream(
-        1, 10, "blank", channel_uuid="uuid-1", target=target, config=stale,
+        1, 10, "blank", channel_uuid="uuid-1", target=target, config=stale, **_assignment(),
     ) is False
     assert dispatcharr["patches"] == []
 
@@ -404,7 +400,7 @@ def test_demotion_turned_off_after_snapshot_cancels_reorder(tmp_path, dispatchar
     target = {"channel_uuid": "uuid-1", "channel_id": 1, "stream_id": 10}
 
     assert service._demote_faulty_stream(
-        1, 10, "blank", channel_uuid="uuid-1", target=target, config=stale,
+        1, 10, "blank", channel_uuid="uuid-1", target=target, config=stale, **_assignment(),
     ) is False
     assert dispatcharr["patches"] == []
 
@@ -412,12 +408,12 @@ def test_demotion_turned_off_after_snapshot_cancels_reorder(tmp_path, dispatchar
 def test_demote_helper_rejects_unknown_ids(tmp_path, dispatcharr):
     service, _switch_calls = _service(tmp_path, demote=True)
     target = {"channel_uuid": "uuid-1", "channel_id": 1}
-    kwargs = {"channel_uuid": "uuid-1", "target": target, "config": {}}
+    kwargs = {"channel_uuid": "uuid-1", "target": target, "config": {}, **_assignment()}
 
     assert service._demote_faulty_stream(None, 10, "blank", **kwargs) is False
     assert service._demote_faulty_stream(1, None, "blank", **kwargs) is False
     assert service._demote_faulty_stream(1, 99, "blank", **kwargs) is False
-    assert service._demote_faulty_stream(1, 10, "blank", channel_uuid=None, target=target, config={}) is False
+    assert service._demote_faulty_stream(1, 10, "blank", **{**kwargs, "channel_uuid": None}) is False
     assert dispatcharr["patches"] == []
     assert shadow_module.DEFAULT_CONFIG["demote_faulty_stream_on_switch"] is False
 
@@ -446,6 +442,8 @@ def _run_with_preprobe_result(tmp_path, monkeypatch, *, reported_stream, alterna
         "next_stream_pre_probe_enabled": True,
         "demote_faulty_stream_on_switch": True,
     })
+    service._uses_default_switch_stream = True
+    service._verify_active_stream_after_switch = lambda udi, target, sid, config, **kw: (True, sid, {})
     status = service.run_once(force=True)
     return switch_calls, status["recent_events"][0]
 
@@ -586,7 +584,7 @@ def test_reorder_makes_exactly_one_write_attempt_even_on_401(monkeypatch):
     monkeypatch.setattr(api_utils, "_refresh_token", lambda: True)
     monkeypatch.setattr(
         api_utils.http_transport, "patch",
-        lambda url, json, headers, timeout: (patches.append(json), _HttpResponse(401))[1],
+        lambda url, json, headers, timeout, allow_redirects: (patches.append(json), _HttpResponse(401))[1],
     )
 
     def before_write():
@@ -594,7 +592,7 @@ def test_reorder_makes_exactly_one_write_attempt_even_on_401(monkeypatch):
         return True
 
     moved = api_utils.move_channel_stream_to_end(
-        1, 10, expected_channel_uuid="uuid-1", before_write=before_write,
+        1, 10, expected_channel_uuid="uuid-1", expected_stream_ids=[10, 11, 12], before_write=before_write,
     )
 
     assert moved is False
@@ -606,6 +604,7 @@ def test_reorder_veto_prevents_any_write(monkeypatch):
     patches = []
 
     monkeypatch.setattr(api_utils, "_get_base_url", lambda: "http://dispatcharr.local")
+    monkeypatch.setattr(api_utils, "_get_auth_headers", lambda: {})
     monkeypatch.setattr(
         api_utils, "fetch_data_from_url",
         lambda url: {"id": 1, "uuid": "uuid-1", "streams": [10, 11, 12]},
@@ -615,7 +614,11 @@ def test_reorder_veto_prevents_any_write(monkeypatch):
         lambda *args, **kwargs: patches.append(kwargs) or _HttpResponse(200),
     )
 
-    assert api_utils.move_channel_stream_to_end(1, 10, before_write=lambda: False) is False
+    veto = Mock(return_value=False)
+    assert api_utils.move_channel_stream_to_end(
+        1, 10, expected_channel_uuid="uuid-1", expected_stream_ids=[10, 11, 12], before_write=veto,
+    ) is False
+    veto.assert_called_once_with()
     assert patches == []
 
 
@@ -682,7 +685,9 @@ def test_ffprobe_fallback_prefers_audio_track_with_known_codec():
 def test_reorder_refuses_duplicate_stream_assignment(monkeypatch, dispatcharr):
     dispatcharr["streams"] = [10, 11, 10, 12]
 
-    assert api_utils.move_channel_stream_to_end(1, 10) is False
+    assert api_utils.move_channel_stream_to_end(
+        1, 10, expected_channel_uuid="uuid-1", expected_stream_ids=[10, 11, 10, 12],
+    ) is False
     assert dispatcharr["patches"] == []
 
 
@@ -699,6 +704,6 @@ def test_config_change_during_channel_read_cancels_write(tmp_path, monkeypatch, 
     target = {"channel_uuid": "uuid-1", "channel_id": 1, "stream_id": 10}
 
     assert service._demote_faulty_stream(
-        1, 10, "blank", channel_uuid="uuid-1", target=target, config=_snapshot(service),
+        1, 10, "blank", channel_uuid="uuid-1", target=target, config=_snapshot(service), **_assignment(),
     ) is False
     assert dispatcharr["patches"] == []

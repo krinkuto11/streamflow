@@ -183,8 +183,8 @@ class _BoundedProbeStderr:
                 if len(self._pending) > self._MAX_LINE:
                     # Keep the end, where FFmpeg's stats/event marker appears.
                     self._pending = self._pending[-self._MAX_LINE:]
-                    if self.visual:
-                        self.incomplete = True
+                    # The dropped prefix can contain a Stream #...: Audio: header.
+                    self.incomplete = True
                 return
             line = self._pending[:delimiter.start()]
             self._pending = self._pending[delimiter.end():]
@@ -1487,7 +1487,10 @@ def _ffprobe_media_fallback(
         logger.warning(f"  [ffprobe fallback] Invalid JSON: {exc}")
         return None
 
-    streams = payload.get('streams') or []
+    streams = payload.get('streams') if isinstance(payload, dict) else None
+    if not isinstance(streams, list) or not all(isinstance(s, dict) for s in streams):
+        logger.warning("  [ffprobe fallback] Invalid stream list")
+        return None
     video = next(
         (
             stream for stream in streams
@@ -1502,6 +1505,16 @@ def _ffprobe_media_fallback(
         return None
 
     audio_streams = [stream for stream in streams if stream.get('codec_type') == 'audio']
+    # ffprobe -v error can return partial metadata with exit code zero.
+    # An untyped stream could be audio even when no codec was recognized.
+    audio_present = None
+    if audio_streams:
+        audio_present = True
+    elif not (result.stderr or '').strip() and all(
+        stream.get('codec_type') in ('video', 'subtitle', 'data', 'attachment')
+        for stream in streams
+    ):
+        audio_present = False
     audio = next(
         (
             stream for stream in audio_streams
@@ -1539,7 +1552,7 @@ def _ffprobe_media_fallback(
     return {
         'video_codec': video_codec,
         'audio_codec': audio_codec,
-        'audio_stream_present': bool(audio_streams),
+        'audio_stream_present': audio_present,
         'resolution': f"{width}x{height}",
         'fps': fps,
         'bitrate_kbps': bitrate_kbps,
@@ -1850,6 +1863,7 @@ def get_stream_info_and_bitrate(
     Returns:
         Dictionary containing:
         - video_codec, audio_codec, resolution, fps, bitrate_kbps
+        - audio_stream_present: True if listed, False if absent, None if inconclusive
         - hdr_format, pixel_format, audio_sample_rate, audio_channels
         - channel_layout, audio_bitrate, status, elapsed_time
         - blank_probe_ran, blank_detected, blank_duration_secs, blank_ratio
@@ -2215,9 +2229,15 @@ def get_stream_info_and_bitrate(
             result_data['audio_stream_present'] = True
         elif (
             input_video_seen
+            and (not in_input_section or media_progress_times)
             and result.returncode == 0
             and not result_data['ffmpeg_error_detected']
             and getattr(result, 'stderr_capture_incomplete', False) is not True
+            and not re.search(
+                r'Stream #[^\r\n]*: Unknown:|Could not find codec parameters for stream|'
+                r'Packet corrupt|error while decoding|Invalid data found when processing input',
+                output, re.IGNORECASE,
+            )
         ):
             result_data['audio_stream_present'] = False
 
@@ -3037,6 +3057,8 @@ def analyze_stream(
         total_attempts = retries + 1
         for attempt in range(total_attempts):
             if attempt > 0:
+                # A cancelled or failed retry must not persist the previous verdict.
+                result['audio_stream_present'] = None
                 if logger.isEnabledFor(logging.DEBUG):
                     logger.info(
                         f"  Retry attempt {attempt} of {retries} "
@@ -3245,6 +3267,8 @@ def analyze_stream(
                     # Give it another attempt rather than accepting the result.
                     elapsed  = result_data.get('elapsed_time', ffmpeg_duration)
                     completed, result['probe_completion_basis'] = probe_window_completion(result)
+                    if not completed and result['audio_stream_present'] is False:
+                        result['audio_stream_present'] = None
                     missing_bitrate = result.get('bitrate_kbps') is None
                     if completed and missing_bitrate and not retry_missing_bitrate:
                         logger.info(
