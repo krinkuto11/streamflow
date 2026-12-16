@@ -267,6 +267,19 @@ def test_capacity_skip_and_cached_removal_do_not_mutate_tracker_or_count(channel
 
 
 @pytest.mark.integration
+def test_provider_cache_cannot_replay_another_profiles_silence_report(channel):
+    channel.settings.update(silent_audio_confirmations=1, silent_audio_action="demote")
+    confirmed = channel.run()
+    skipped = {**confirmed.sent[1], "cached": True, "provider_limit_skipped": True}
+    for profile in ("optional", "tv"):
+        channel.settings["silent_audio_noise_db"] = -35
+        result = channel.run(targets=(1,), profile=profile, first=skipped)
+        assert result.order == [1, 2]
+        assert not (set(result.rows[1]) & set(SILENT_AUDIO_STATS_FIELDS))
+        assert "quality_reason_detail" not in result.rows[1]
+
+
+@pytest.mark.integration
 def test_live_progress_and_deferred_bitrate_retry_cannot_confirm_twice(channel):
     def scheduler(**kwargs):
         if "progress_callback" not in kwargs:

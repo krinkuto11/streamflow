@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional
 from apps.core.log_sanitizer import audit_ref as _audit_ref, stream_context
 from apps.stream.preflight_inspection import build_inspection
 from apps.stream.quality_report_fields import VISUAL_PROBE_REPORT_FIELDS
-from apps.stream.silence_policy import SILENT_AUDIO_REPORT_FIELDS, SilencePolicy
+from apps.stream.silence_policy import SILENT_AUDIO_REPORT_FIELDS, SILENT_AUDIO_STATS_FIELDS, SilencePolicy
 from apps.core.operation_timing import STREAM_OPERATION_TIMINGS
 from apps.core.stream_stats_utils import extract_stream_stats, format_stream_stats_for_display
 from apps.core.logging_config import log_function_call, log_function_return, log_state_change
@@ -800,6 +800,11 @@ class CheckerConcurrentChannelMixin:
                             silence_failure = silence_policy.evaluate(
                                 analyzed, source, self._load_stream_stats_blob(source), cached=True,
                             )
+                        else:
+                            # Capacity skips can carry the full stored stats of
+                            # a different profile, including old probe fields.
+                            for field in SILENT_AUDIO_STATS_FIELDS:
+                                analyzed.pop(field, None)
                         self._classify_cached_for_ranking(
                             analyzed, channel_id, _threshold_config, silence_failure=silence_failure,
                         )
