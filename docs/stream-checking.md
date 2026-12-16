@@ -108,10 +108,45 @@ Streams From Channel**. With **Allow Automatic Revive** enabled, a fresh
 check can restore their rank once audio returns. If removal is enabled,
 flagged streams follow the same removal policy as other failed streams.
 
-Blank detection is folded into the same ffmpeg process as the quality probe.
-It adds a second ffmpeg output from the already-open input instead of starting
-ffprobe or a second provider connection, so single-stream provider limits are
-respected.
+Blank and freeze detection use a separate visual probe. They can run
+independently of the audio checks.
+
+### Silent audio
+
+Open **Settings → Profiles → Edit profile → Stream Checking → Detect silent
+audio**. This option is off by default. Start with **Report Only** and review
+the **Silent audio** column in **Changelog** before changing the action.
+Quiet programmes and long pauses can be intentional.
+
+The normal FFmpeg quality probe decodes every audio track from the same
+input. This costs CPU. Silence detection normally opens no extra provider
+connection. If the optional filter fails to start, StreamFlow can retry the
+ordinary check without it. The audio result then remains unknown.
+
+| Profile setting | Default | Effect |
+|---|---|---|
+| Noise threshold (dB) | −50 | Samples below this level count as quiet. Range −90 to −20. |
+| Minimum silence (seconds) | 10 | Count only continuous quiet intervals at least this long. Range 1 to 120. |
+| Silent share (%) | 90 | Each track must reach this fraction of the probe window. Range 1 to 100. |
+| Confirmations | 2 | Consecutive fresh checks needed to act. Range 1 to 10. |
+| Action on confirmed silence | Report Only | Record results, move a stream down or remove it from this channel. |
+
+The reported duration and share come from the least silent track. One
+audible track can prevent a match. Missing audio, incomplete decoding or
+a window shorter than **Minimum silence** cannot confirm silence. A fresh
+inconclusive or audible measurement resets the count. Changing the profile,
+source URL or silence policy starts a new count. Cached scores and retries
+within one check cannot add confirmations. Use a fresh check to confirm
+recovery. Automatic Teamarr preflight skips measurement reuse while this
+option is active.
+
+**Report Only** leaves the ordinary score and membership rules in charge.
+**Demote** puts confirmed streams behind healthy streams, subject to existing
+stream limits. **Remove** is an explicit removal rule even if **Remove Dead
+Streams From Channel** is off. To allow recovery after removal, enable
+**Allow Automatic Revive** and make sure matching can find the source again.
+With the removal policy active, recovery requires a fresh measurement that
+clears the silence condition. A missing track does not prove recovery.
 
 ---
 

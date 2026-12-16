@@ -7,11 +7,29 @@ from datetime import datetime
 from typing import Dict, List, Optional
 from apps.core.log_sanitizer import stream_ref
 from apps.stream.quality_report_fields import VISUAL_PROBE_REPORT_FIELDS
+from apps.stream.silence_policy import SILENT_AUDIO_REPORT_FIELDS
 from apps.stream.preflight_inspection import public_inspection
 from apps.core.stream_stats_utils import extract_stream_stats, format_stream_stats_for_display, calculate_channel_averages
 from .refresh_scope import _resolve_single_channel_m3u_refresh_scope
 
 logger = logging.getLogger("apps.stream.stream_checker_service")
+
+
+def _include_removed_silent_streams(details, checked):
+    """Keep the decision when Remove or a stream limit dropped the stream."""
+    removed = {
+        row["stream_id"]: row for row in checked
+        if row.get("silent_audio_confirmed") is True
+        and row.get("silent_audio_action") in ("demote", "remove")
+        and row.get("quality_reason_detail") == "silent_audio"
+        and row.get("stream_id") is not None
+    }
+    if removed:
+        for index, detail in enumerate(details):
+            current = removed.pop(detail["stream_id"], None)
+            if current is not None:
+                details[index] = current
+        details.extend(removed.values())
 
 
 class CheckerSingleChannelMixin:
@@ -1078,6 +1096,12 @@ class CheckerSingleChannelMixin:
                 for field in VISUAL_PROBE_REPORT_FIELDS:
                     if field in visual_source:
                         stream_detail[field] = visual_source.get(field)
+                # The audio probe runs independently of the visual probe. Never
+                # attribute an older Dispatcharr measurement to a new result.
+                if analyzed:
+                    for field in SILENT_AUDIO_REPORT_FIELDS:
+                        if field in analyzed:
+                            stream_detail[field] = analyzed[field]
                 self._copy_bitrate_recheck_report_fields(stream_detail, analyzed)
 
                 # Loop detection: prefer in-memory analyzed dict (authoritative, always
@@ -1150,6 +1174,11 @@ class CheckerSingleChannelMixin:
                         stream_detail['quality_reason_detail'] = quality_reason_detail
 
                 check_stats['stream_details'].append(stream_detail)
+
+            if checking_enabled:
+                _include_removed_silent_streams(
+                    check_stats['stream_details'], check_result.get('checked_streams') or []
+                )
 
             abort_result = self._abort_channel_check_if_requested(
                 channel_id,

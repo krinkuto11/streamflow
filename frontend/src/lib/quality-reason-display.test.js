@@ -305,3 +305,14 @@ describe('no_audio_track quality reason', () => {
     })
   })
 })
+
+describe('silent audio quality reason', () => {
+  it('distinguishes confirmed failures from missing tracks and report-only detections', () => {
+    expect(getQualityReasonDisplay({ quality_reason_detail: 'silent_audio' })).toMatchObject({
+      code: 'silent_audio', text: 'Silent audio on all tracks',
+    })
+    expect(getQualityReasonDisplay({
+      quality_reason_detail: 'none', silent_audio_detected: true, silent_audio_action: 'report_only',
+    })).toBeNull()
+  })
+})

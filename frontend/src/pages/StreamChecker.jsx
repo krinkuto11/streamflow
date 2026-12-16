@@ -1,6 +1,7 @@
 import { StreamScore } from '@/components/StreamScore.jsx'
+import { SilentAudioResult } from '@/components/SilentAudioResult.jsx'
 import { NetworkText, useNetworkText } from '@/components/NetworkPrivacy.jsx'
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useReducer, useRef } from 'react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
 import { Button } from '@/components/ui/button.jsx'
 import { Badge } from '@/components/ui/badge.jsx'
@@ -24,6 +25,7 @@ import { getExternalStaleDiagnosticsDisplay } from '@/lib/external-stale-diagnos
 import { getQueueEtaDisplay } from '@/lib/queue-eta-display.js'
 import { getCurrentProgressDisplay } from '@/lib/stream-checker-progress-display.js'
 import { loadStreamCheckerPoll } from '@/lib/stream-checker-poll.js'
+import { streamCheckerConfigReducer } from '@/lib/stream-checker-config.js'
 import { selectParallelCheckProgress } from '@/lib/parallel-check-progress.js'
 import { getHardwareAnalysisPathDisplay, getHardwareOperatorNote, getHardwareRuntimeDeviceLabel } from '@/lib/hardware-status-display.js'
 import {
@@ -66,12 +68,13 @@ export default function StreamChecker() {
   const [selectedCheckChannel, setSelectedCheckChannel] = useState(null)
   const parallelChecks = status?.parallel_checks || []
   const progress = selectParallelCheckProgress(parallelChecks, ordinaryProgress, selectedCheckChannel)
-  const [config, setConfig] = useState(null)
+  const [{ config, draft }, dispatchConfig] = useReducer(streamCheckerConfigReducer, { config: null, draft: null })
   const [hardwareStatus, setHardwareStatus] = useState(null)
   const [loading, setLoading] = useState(true)
   const [actionLoading, setActionLoading] = useState('')
-  const [configEditing, setConfigEditing] = useState(false)
-  const [editedConfig, setEditedConfig] = useState(null)
+  const configEditing = draft !== null
+  const editedConfig = draft ?? config
+  const cancelConfigEdit = () => dispatchConfig({ type: 'cancel' })
   const [deadStreams, setDeadStreams] = useState([])
   const [deadStreamsLoading, setDeadStreamsLoading] = useState(false)
   const [deadStreamsPagination, setDeadStreamsPagination] = useState({
@@ -114,9 +117,7 @@ export default function StreamChecker() {
       }
       if (progressResult.status === 'fulfilled') setProgress(progressResult.value.data)
       if (configResult?.status === 'fulfilled') {
-        const nextConfig = configResult.value.data
-        setConfig(nextConfig)
-        setEditedConfig(previous => previous ?? nextConfig)
+        dispatchConfig({ type: 'loaded', config: configResult.value.data })
       }
       if (hardwareResult?.status === 'fulfilled') setHardwareStatus(hardwareResult.value.data)
       if (!queueStartInitialized && configResult?.status === 'fulfilled' && configResult.value.data?.queue) {
@@ -159,11 +160,7 @@ export default function StreamChecker() {
   }
 
   const mergeQueueStartConfig = (queueUpdate) => {
-    const merge = (current) => current
-      ? { ...current, queue: { ...(current.queue || {}), ...queueUpdate } }
-      : current
-    setConfig(merge)
-    setEditedConfig(merge)
+    dispatchConfig({ type: 'queueSaved', queue: queueUpdate })
   }
 
   const persistQueueStart = async (nextMode, nextChannelId = queueStartChannelId) => {
@@ -247,15 +244,16 @@ export default function StreamChecker() {
   const handleSaveConfig = async () => {
     try {
       setActionLoading('save-config')
-      await streamCheckerAPI.updateConfig(editedConfig)
+      const { data } = await streamCheckerAPI.updateConfig(editedConfig)
+      const savedConfig = data.config ?? editedConfig
+      dispatchConfig({ type: 'saved', config: savedConfig })
       toast({
         title: "Success",
         description: "Configuration saved successfully"
       })
-      setConfigEditing(false)
-      setQueueStartMode(editedConfig?.queue?.start_mode || 'first')
-      if (editedConfig?.queue?.start_channel_id !== null && editedConfig?.queue?.start_channel_id !== undefined) {
-        setQueueStartChannelId(String(editedConfig.queue.start_channel_id))
+      setQueueStartMode(savedConfig.queue?.start_mode || 'first')
+      if (savedConfig.queue?.start_channel_id != null) {
+        setQueueStartChannelId(String(savedConfig.queue.start_channel_id))
       }
       await loadData()
     } catch (err) {
@@ -270,32 +268,7 @@ export default function StreamChecker() {
   }
 
   const updateConfigValue = (path, value) => {
-    setEditedConfig(prevConfig => {
-      const newConfig = JSON.parse(JSON.stringify(prevConfig)) // Deep clone
-      const keys = path.split('.')
-
-      // Validate keys to prevent prototype pollution
-      const safeKeys = keys.filter(key =>
-        key !== '__proto__' &&
-        key !== 'constructor' &&
-        key !== 'prototype'
-      )
-
-      if (safeKeys.length === 0) {
-        return prevConfig // Return unchanged if all keys were filtered
-      }
-
-      let current = newConfig
-      for (let i = 0; i < safeKeys.length - 1; i++) {
-        const key = safeKeys[i]
-        if (!current[key] || typeof current[key] !== 'object' || Array.isArray(current[key])) {
-          current[key] = {}
-        }
-        current = current[key]
-      }
-      current[safeKeys[safeKeys.length - 1]] = value
-      return newConfig
-    })
+    dispatchConfig({ type: 'change', path, value })
   }
 
   const loadDeadStreams = async (page = deadStreamsPagination.page) => {
@@ -992,6 +965,7 @@ export default function StreamChecker() {
                                     <NetworkText>{qualityReason.text}</NetworkText>
                                   </div>
                                 )}
+                                {!isActive && stream.status !== 'rechecking_bitrate' && <SilentAudioResult stream={stream} />}
                               </td>
                               <td className="px-3 py-1.5 align-middle">
                                 <div className="text-xs text-muted-foreground max-w-[150px] truncate" title={privateText(stream.m3u_account)}>
@@ -1119,7 +1093,8 @@ export default function StreamChecker() {
           <Button
             variant="outline"
             size="sm"
-            onClick={() => setConfigEditing(!configEditing)}
+            onClick={configEditing ? cancelConfigEdit : () => dispatchConfig({ type: 'edit' })}
+            disabled={!config || actionLoading === 'save-config'}
             className="self-start sm:shrink-0"
           >
             <Settings className="mr-2 h-4 w-4" />
@@ -1838,10 +1813,8 @@ export default function StreamChecker() {
                 <div className="flex justify-end gap-2 pt-4">
                   <Button
                     variant="outline"
-                    onClick={() => {
-                      setEditedConfig(config)
-                      setConfigEditing(false)
-                    }}
+                    onClick={cancelConfigEdit}
+                    disabled={actionLoading === 'save-config'}
                   >
                     Cancel
                   </Button>

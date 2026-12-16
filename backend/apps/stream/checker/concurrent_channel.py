@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 from apps.core.log_sanitizer import audit_ref as _audit_ref, stream_context
 from apps.stream.preflight_inspection import build_inspection
 from apps.stream.quality_report_fields import VISUAL_PROBE_REPORT_FIELDS
+from apps.stream.silence_policy import SILENT_AUDIO_REPORT_FIELDS, SILENT_AUDIO_STATS_FIELDS, SilencePolicy
 from apps.core.operation_timing import STREAM_OPERATION_TIMINGS
 from apps.core.stream_stats_utils import extract_stream_stats, format_stream_stats_for_display
 from apps.core.logging_config import log_function_call, log_function_return, log_state_change
@@ -111,6 +112,7 @@ class CheckerConcurrentChannelMixin:
         loop_check_enabled = False
         blank_check_enabled = False
         freeze_check_enabled = False
+        silence_policy = None
         loop_penalty = 0.0
         priority_m3u_ids = []
         priority_mode = 'absolute'
@@ -189,6 +191,10 @@ class CheckerConcurrentChannelMixin:
                 # _is_stream_dead() call uses the correct profile — including
                 # when a forced_profile_id was selected via the picker.
                 _threshold_config = self._build_threshold_config_from_profile(profile_stream_checking)
+                if profile_stream_checking.get('silent_audio_check_enabled') is True:
+                    policy = SilencePolicy(profile.get('id') or forced_profile_id, profile_stream_checking)
+                    if policy.config['silent_audio_check_enabled']:
+                        silence_policy = policy
                 logger.debug(f"Threshold config for channel {channel_id}: {_threshold_config}")
 
                 # Also check if checking is enabled at all for this profile
@@ -563,6 +569,7 @@ class CheckerConcurrentChannelMixin:
             analyzed_streams = []
             results = []
             dead_stream_ids = set()  # Use set for O(1) lookups
+            silent_removal_ids = set()
             revived_stream_ids = []
             preempted_stream_ids = set()
             total_streams = len(streams_to_check)
@@ -593,6 +600,18 @@ class CheckerConcurrentChannelMixin:
                 if s.get('id') is not None
             }
 
+            def preview_silence(sample, stream_status, result):
+                """Compute live progress without advancing the final measurement."""
+                source = streams_by_id.get(sample.get('stream_id'))
+                if not source or sample.get('cached') or sample.get('status') == 'cached':
+                    return result
+                preview = dict(sample)
+                failure = silence_policy.evaluate(preview, source, self._load_stream_stats_blob(source))
+                for field in SILENT_AUDIO_REPORT_FIELDS:
+                    if field in preview:
+                        stream_status[field] = preview[field]
+                return failure if failure and not result[0] else result
+
             profile_slot_account_ids = sorted({
                 account_id
                 for account_id in (self._get_stream_m3u_account_id(s) for s in streams_to_check)
@@ -613,6 +632,7 @@ class CheckerConcurrentChannelMixin:
                 profile_progress_context=profile_progress_context,
                 profile_slot_account_ids=profile_slot_account_ids,
                 scoring_weights=scoring_weights,
+                preview_silence=preview_silence if silence_policy else None,
                 stream_status_publish_lock=stream_status_publish_lock,
                 stream_status_revision=stream_status_revision,
                 stream_statuses=stream_statuses,
@@ -697,6 +717,7 @@ class CheckerConcurrentChannelMixin:
                         freeze_check_min_duration=analysis_params.get('freeze_check_min_duration', 5.0),
                         freeze_check_noise_threshold=analysis_params.get('freeze_check_noise_threshold', 0.001),
                         freeze_check_ratio_threshold=analysis_params.get('freeze_check_ratio_threshold', 0.80),
+                        **({'silence_config': silence_policy.config} if silence_policy else {}),
                         hardware_acceleration=analysis_params.get('hardware_acceleration'),
                         defer_missing_bitrate_retry=bitrate_recheck_enabled,
                         retry_missing_bitrate=bitrate_recheck_enabled,
@@ -722,6 +743,7 @@ class CheckerConcurrentChannelMixin:
                     profile_progress_context=profile_progress_context,
                     publish_stream_status_progress=publish_stream_status_progress,
                     scoring_weights=scoring_weights,
+                    preview_silence=preview_silence if silence_policy else None,
                     smart_scheduler=smart_scheduler,
                     stream_statuses=stream_statuses,
                     stream_statuses_lock=stream_statuses_lock,
@@ -756,6 +778,8 @@ class CheckerConcurrentChannelMixin:
                 batch_stats_list = []
 
                 for analyzed in results:
+                    stream_id = analyzed.get('stream_id')
+                    source = streams_by_id.get(stream_id)
                     if analyzed.get('provider_limit_skipped'):
                         if analyzed.get('reason_detail') == 'viewer_preempted':
                             preempted_stream_ids.add(analyzed.get('stream_id'))
@@ -770,7 +794,20 @@ class CheckerConcurrentChannelMixin:
                                 f"{stream_context(stream_id=analyzed.get('stream_id'), stream_url=analyzed.get('stream_url'), channel_id=channel_id)}"
                             )
                             continue
-                        self._classify_cached_for_ranking(analyzed, channel_id, _threshold_config)
+                    if analyzed.get('cached') or analyzed.get('status') == 'cached':
+                        silence_failure = None
+                        if silence_policy and source:
+                            silence_failure = silence_policy.evaluate(
+                                analyzed, source, self._load_stream_stats_blob(source), cached=True,
+                            )
+                        else:
+                            # Capacity skips can carry the full stored stats of
+                            # a different profile, including old probe fields.
+                            for field in SILENT_AUDIO_STATS_FIELDS:
+                                analyzed.pop(field, None)
+                        self._classify_cached_for_ranking(
+                            analyzed, channel_id, _threshold_config, silence_failure=silence_failure,
+                        )
                         score = self._calculate_stream_score(analyzed, priority_m3u_ids, priority_mode, scoring_weights)
                         analyzed['score'] = score
                         analyzed['channel_id'] = channel_id
@@ -780,17 +817,39 @@ class CheckerConcurrentChannelMixin:
 
                     # Check if stream is dead using pre-resolved threshold config
                     # so forced_profile_id selections are honoured.
-                    self._apply_previous_bitrate_fallback(
-                        analyzed,
-                        streams_by_id.get(analyzed.get('stream_id')),
-                    )
+                    self._apply_previous_bitrate_fallback(analyzed, source)
                     dead_result = self._is_stream_dead(analyzed, channel_id, threshold_config=_threshold_config)
-                    self._apply_quality_classification(analyzed, dead_result)
                     is_dead, dead_reason = dead_result
-                    stream_id = analyzed.get('stream_id')
+                    previous_stats = None
+                    if silence_policy and source:
+                        previous_stats = self._load_stream_stats_blob(source)
+                        silence_failure = silence_policy.evaluate(analyzed, source, previous_stats)
+                        if silence_failure:
+                            # Demotion is a ranking failure only. Independent
+                            # failures still follow the normal dead-stream policy.
+                            if silence_policy.action == 'remove':
+                                silent_removal_ids.add(stream_id)
+                                if not is_dead:
+                                    is_dead, dead_reason = True, 'silent_audio'
+                            if not dead_result[0]:
+                                dead_result = silence_failure
+                    self._apply_quality_classification(analyzed, dead_result)
                     stream_url = analyzed.get('stream_url', '')
                     stream_name = analyzed.get('stream_name', 'Unknown')
                     was_dead = self.dead_streams_tracker.is_dead(stream_url)
+                    if (was_dead and previous_stats and stream_id not in silent_removal_ids
+                            and silence_policy.requires_recovery(analyzed, previous_stats, allow_revive)
+                            and self.dead_streams_tracker.get_dead_reason(stream_url) == 'silent_audio'):
+                        # Matching can reassign a previously removed stream.
+                        # A missing track has its own diagnostic but does not
+                        # prove recovery or clear the existing exclusion.
+                        silent_removal_ids.add(stream_id)
+                        if not is_dead or dead_reason == 'low_quality':
+                            is_dead, dead_reason = True, 'silent_audio'
+                        analyzed['failed_quality_check'] = True
+                        inspection_reasons[stream_id] = (
+                            'silent_audio_recovery_pending' if allow_revive else 'revival_disabled'
+                        )
 
                     # Prepare stats for batch update after classification so
                     # quality reason fields are persisted with the probe stats.
@@ -959,7 +1018,12 @@ class CheckerConcurrentChannelMixin:
 
                     # Check cached measurements against today's profile without
                     # updating the tracker or treating them as freshly probed.
-                    self._classify_cached_for_ranking(cached_analyzed, channel_id, _threshold_config)
+                    silence_failure = silence_policy.evaluate(
+                        cached_analyzed, stream, stream_stats, cached=True,
+                    ) if silence_policy else None
+                    self._classify_cached_for_ranking(
+                        cached_analyzed, channel_id, _threshold_config, silence_failure=silence_failure,
+                    )
                     score = self._calculate_stream_score(cached_analyzed, priority_m3u_ids, priority_mode, scoring_weights)
                     cached_analyzed['score'] = score
                     cached_analyzed_streams.append(cached_analyzed)
@@ -1056,7 +1120,11 @@ class CheckerConcurrentChannelMixin:
                 analyzed['sort_key'] = self._generate_stream_sort_key(analyzed, priority_m3u_ids, priority_mode)
 
             fallback_ids = {row.get('stream_id') for row in analyzed_streams if row.get('failed_quality_check')}
-            analyzed_streams.sort(key=lambda row: (bool(row.get('failed_quality_check')), row['sort_key']))
+            analyzed_streams.sort(key=lambda row: (
+                row.get('quality_reason_detail') == 'silent_audio',
+                bool(row.get('failed_quality_check')),
+                row['sort_key'],
+            ))
 
             reuse_candidates = list(analyzed_streams) if reuse_check is not None else []
             # Retain all evaluated candidates for preflight diagnostics before filtering.
@@ -1065,26 +1133,46 @@ class CheckerConcurrentChannelMixin:
                 included_ids = {item.get('stream_id') for item in inspection_candidates}
                 inspection_candidates.extend(item for item in results if item.get('stream_id') not in included_ids)
 
+            # Only confirmed, tracked silence removals bypass the general
+            # dead-stream toggle. Never enable it for other failures.
+            silent_removal_ids.intersection_update(dead_stream_ids)
+            removed_stream_ids = dead_stream_ids if dead_stream_removal_enabled else silent_removal_ids
+            silence_outcomes = {}
+            if silence_policy and silence_policy.action != 'report_only':
+                # An offline stream due for removal must not consume the last
+                # slot ahead of a demoted, still playable fallback.
+                silence_outcomes = {
+                    row['stream_id']: row for row in analyzed_streams
+                    if row.get('quality_reason_detail') == 'silent_audio' or row['stream_id'] in removed_stream_ids
+                }
+                if removed_stream_ids:
+                    analyzed_streams = [row for row in analyzed_streams if row['stream_id'] not in removed_stream_ids]
+
             # Apply profile limits to the full ranked candidate list before any
             # global truncation can discard streams from other providers.
             analyzed_streams = self._select_profile_streams(
                 analyzed_streams, streams, current_stream_ids,
                 protected_active_stream_ids, stream_limit, provider_stream_limit,
-                dead_stream_ids if dead_stream_removal_enabled else set(),
+                removed_stream_ids,
                 fallback_stream_ids=fallback_ids,
             )
 
             report_analyzed_streams = list(analyzed_streams)
+            if silence_outcomes:
+                # Include the decision even when a profile limit dropped the
+                # demoted stream or Remove unassigned it.
+                for row in analyzed_streams:
+                    silence_outcomes.pop(row['stream_id'], None)
+                report_analyzed_streams.extend(silence_outcomes.values())
 
             # Remove dead streams from the channel (if enabled in config)
             # Dead streams are checked during all channel checks (normal and global)
             # If they're still dead, they're removed; if revived, they remain
-            if dead_stream_ids:
-                if dead_stream_removal_enabled:
-                    logger.warning(f"🔴 Removing {len(dead_stream_ids)} dead streams from channel {channel_name}")
-                    analyzed_streams = [s for s in analyzed_streams if s.get('stream_id') not in dead_stream_ids]
-                else:
-                    logger.info(f"⚠️ Found {len(dead_stream_ids)} dead streams in channel {channel_name}, but removal is disabled in config")
+            if removed_stream_ids:
+                logger.warning(f"🔴 Removing {len(removed_stream_ids)} dead streams from channel {channel_name}")
+                analyzed_streams = [s for s in analyzed_streams if s.get('stream_id') not in removed_stream_ids]
+            elif dead_stream_ids:
+                logger.info(f"⚠️ Found {len(dead_stream_ids)} dead streams in channel {channel_name}, but removal is disabled in config")
 
             if revived_stream_ids:
                 logger.info(f"{len(revived_stream_ids)} streams were revived in channel {channel_name}")
@@ -1292,7 +1380,7 @@ class CheckerConcurrentChannelMixin:
                         stream_stat['quality_reason_detail'] = analyzed.get('quality_reason_detail')
                         stream_stat['quality_reason_context'] = analyzed.get('quality_reason_context')
 
-                    for field in VISUAL_PROBE_REPORT_FIELDS:
+                    for field in (*VISUAL_PROBE_REPORT_FIELDS, *SILENT_AUDIO_REPORT_FIELDS):
                         if field in analyzed:
                             stream_stat[field] = analyzed.get(field)
                     self._copy_bitrate_recheck_report_fields(stream_stat, analyzed)
@@ -1383,11 +1471,7 @@ class CheckerConcurrentChannelMixin:
             # This prevents dead stream IDs from being saved in checked_stream_ids
             # which would cause them to be skipped by 2-hour immunity even after revival
             # Note: Using list comprehension instead of set operations to preserve order
-            # Only exclude dead streams if removal is enabled
-            if dead_stream_removal_enabled:
-                final_stream_ids = [sid for sid in current_stream_ids if sid not in dead_stream_ids]
-            else:
-                final_stream_ids = current_stream_ids  # Keep all streams if removal is disabled
+            final_stream_ids = [sid for sid in current_stream_ids if sid not in removed_stream_ids]
             if preempted_stream_ids:
                 final_stream_ids = [sid for sid in final_stream_ids if sid not in preempted_stream_ids]
             if protected_active_stream_ids:
@@ -1397,7 +1481,7 @@ class CheckerConcurrentChannelMixin:
                     if (
                         sid in protected_active_stream_ids
                         or (
-                            (not dead_stream_removal_enabled or sid not in dead_stream_ids)
+                            sid not in removed_stream_ids
                             and sid not in preempted_stream_ids
                         )
                     )

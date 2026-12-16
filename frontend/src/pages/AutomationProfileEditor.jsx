@@ -1,4 +1,6 @@
 import { ProfileScoreOptions } from '@/components/ProfileScoreOptions.jsx'
+import { SilentAudioSettings } from '@/components/SilentAudioSettings.jsx'
+import { prepareSilentAudioSettings, silentAudioDefaults } from '@/lib/silent-audio.js'
 import { useState, useEffect } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
@@ -41,6 +43,7 @@ const DEFAULT_PROFILE = {
         blank_check_enabled: false,
         freeze_check_enabled: false,
         require_audio_track: false,
+        ...silentAudioDefaults,
         stream_limit: 0,
         provider_stream_limit: 0,
         minimum_probe_completion_percent: 80,
@@ -199,13 +202,20 @@ export default function AutomationProfileEditor() {
             })
             return
         }
+        const { settings, error } = prepareSilentAudioSettings(profile.stream_checking)
+        if (error) {
+            setActiveStep('stream_checking')
+            toast({ title: "Check silent audio settings", description: error, variant: "destructive" })
+            return
+        }
+        const payload = { ...profile, stream_checking: settings }
         try {
             setSaving(true)
             if (profileId === 'new') {
-                await automationAPI.createProfile(profile)
+                await automationAPI.createProfile(payload)
                 toast({ title: "Success", description: "Profile created successfully" })
             } else {
-                await automationAPI.updateProfile(profileId, profile)
+                await automationAPI.updateProfile(profileId, payload)
                 toast({ title: "Success", description: "Profile updated successfully" })
             }
             navigate('/settings')
@@ -572,6 +582,11 @@ export default function AutomationProfileEditor() {
                                                     </p>
                                                 </div>
                                             </div>
+
+                                            <SilentAudioSettings
+                                                settings={profile.stream_checking}
+                                                onChange={(key, value) => updateProfile(`stream_checking.${key}`, value)}
+                                            />
 
                                             <div className="space-y-2">
                                                 <Label htmlFor="s_limit">Stream Limit per Channel</Label>

@@ -149,7 +149,9 @@ class DeadStreamsTracker:
         tracker entries. Global playlist refreshes intentionally omit it so
         entries for streams missing from the full refreshed playlist are cleaned.
 
-        Only 'offline' and 'unstable' entries are eligible for cleanup.
+        A channel snapshot can omit a source deliberately removed for silence.
+        Keep the exclusion until an audio check proves recovery or a global
+        refresh confirms that the source has disappeared from the playlist.
         'low_quality' streams are intentionally absent from the channel because
         they were culled by the profile's quality thresholds — the URL still
         exists in the M3U source.  Clearing their tracker entry would cause the
@@ -168,6 +170,8 @@ class DeadStreamsTracker:
             for url, stream_info in dead_streams.items():
                 if url not in current_stream_urls:
                     reason = stream_info.get('reason', 'unknown')
+                    if reason == 'silent_audio' and channel_id is not None:
+                        continue
                     if reason == 'low_quality':
                         # Stream was removed by the checker for failing quality
                         # thresholds, not because the provider dropped it.

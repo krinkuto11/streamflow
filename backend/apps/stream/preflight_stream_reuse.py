@@ -183,11 +183,17 @@ class PreflightStreamReuse:
             event_key = fingerprint({"context": context, "uuid": channel.get("uuid")})
             # Saving an older profile can materialize the new default-off field.
             # Keep its existing evidence valid without mutating the profile.
-            policy_profile = profile
             checking = profile.get("stream_checking") or {}
+            if checking.get("silent_audio_check_enabled"):
+                # Each confirmation needs decoded samples from a fresh check.
+                return None
+            ignored = {key for key in checking if key.startswith("silent_audio_")}
             if checking.get("require_audio_track") is False:
+                ignored.add("require_audio_track")
+            policy_profile = profile
+            if ignored:
                 policy_profile = {**profile, "stream_checking": {
-                    key: value for key, value in checking.items() if key != "require_audio_track"
+                    key: value for key, value in checking.items() if key not in ignored
                 }}
             policy_key = fingerprint({"profile": policy_profile, "analysis": analysis_config})
             sources = {str(item["id"]): source_fingerprint(item, accounts) for item in streams}

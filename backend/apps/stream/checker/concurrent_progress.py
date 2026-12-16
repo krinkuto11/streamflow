@@ -41,6 +41,7 @@ def create_concurrent_progress(
     streams_by_id,
     total_streams,
     update_run_progress,
+    preview_silence=None,
 ):
     """Bind callbacks to existing run values; no copied state or additional locks."""
     self = service
@@ -209,6 +210,8 @@ def create_concurrent_progress(
                         channel_id,
                         threshold_config=_threshold_config,
                     )
+                    if preview_silence:
+                        dead_result = preview_silence(result, stream_status, dead_result)
                     self._apply_quality_classification(result, dead_result)
                     temp_score = self._calculate_stream_score(
                         result, priority_m3u_ids, priority_mode, scoring_weights,
