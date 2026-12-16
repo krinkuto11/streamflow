@@ -292,3 +292,16 @@ describe('Dispatcharr provider profile permissions', () => {
     expect(display.title).toContain(code)
   })
 })
+
+describe('no_audio_track quality reason', () => {
+  it('labels video-only streams with the measured video codec', () => {
+    expect(getQualityReasonDisplay({
+      quality_reason_detail: 'no_audio_track',
+      quality_reason_context: { video_codec: 'h264' },
+    })).toEqual({
+      code: 'no_audio_track',
+      text: 'No audio track detected: video only (h264)',
+      title: 'no_audio_track: video only (h264)',
+    })
+  })
+})

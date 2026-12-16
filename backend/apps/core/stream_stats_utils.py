@@ -503,6 +503,8 @@ def is_stream_dead(stream_data: Dict[str, Any], config: Dict[str, Any] = None) -
     - Resolution is '0x0' or contains 0 in width or height (Reason: 'offline')
     - Bitrate is explicitly 0 (Reason: 'offline'); missing bitrate is unknown
     - Falls below configured minimum thresholds (Reason: 'low_quality')
+    - Has video but no audio track while require_audio_track is enabled
+      (Reason: 'low_quality')
     
     Args:
         stream_data: Stream data dictionary (can contain stream_stats or direct fields)
@@ -515,6 +517,8 @@ def is_stream_dead(stream_data: Dict[str, Any], config: Dict[str, Any] = None) -
                   (default: True for backwards compatibility)
                 - treat_freeze_as_dead: Whether detected frozen pictures count as dead
                   (default: True for backwards compatibility)
+                - require_audio_track: Whether a stream with video but no audio
+                  track counts as low quality (default: False)
         
     Returns:
         Tuple of (bool, str): (is_dead, reason)
@@ -701,4 +705,41 @@ def is_stream_dead(stream_data: Dict[str, Any], config: Dict[str, Any] = None) -
                     {'actual': score, 'threshold': min_score},
                 )
     
+    # Optional: a stream that decodes video but carries no audio track is
+    # classed as low quality. Players that open such a stream usually set up
+    # no audio output and stay silent even after a later switch to a stream
+    # that has audio, so it should not sit at the top of the channel.
+    if config and _coerce_bool(config.get('require_audio_track', False)):
+        if _has_video_without_audio(stream_data, stats, stream_stats):
+            return DeadStreamResult(
+                True,
+                'low_quality',
+                'no_audio_track',
+                {'video_codec': stats.get('video_codec')},
+            )
+
     return DeadStreamResult(False, 'none')
+
+
+_MISSING_CODEC_VALUES = {'', 'n/a', 'none', 'null', 'unknown'}
+
+
+def _has_video_without_audio(
+    stream_data: Dict[str, Any],
+    stats: Dict[str, Any],
+    raw_stats: Optional[Dict[str, Any]],
+) -> bool:
+    """True only when a measurement found video and explicitly found no audio.
+
+    Relies on the probe's explicit ``audio_stream_present`` flag, never on a
+    missing or unrecognised codec name: older stats without the flag, failed
+    probes and partial data are all treated as unknown.
+    """
+    if 'audio_stream_present' in stream_data:
+        present = stream_data.get('audio_stream_present')
+    else:
+        present = (raw_stats or {}).get('audio_stream_present')
+    if present is not False:
+        return False
+    video = str(stats.get('video_codec') or '').strip().lower()
+    return video not in _MISSING_CODEC_VALUES

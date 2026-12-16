@@ -573,6 +573,18 @@ export default function ShadowBlankMonitor() {
                 />
               </div>
 
+              <div className="flex min-w-0 items-center justify-between gap-3 rounded-md border p-3 md:col-span-2">
+                <div className="min-w-0 flex-1">
+                  <Label htmlFor="demote_faulty_stream_on_switch" className="text-sm font-medium">Move Faulty Stream Down</Label>
+                  <p className="text-xs text-muted-foreground">After a verified switch, move the previous stream to the end of the channel in Dispatcharr. Other streams keep their order. Dry Run leaves the channel unchanged.</p>
+                </div>
+                <Switch
+                  id="demote_faulty_stream_on_switch"
+                  checked={Boolean(editedConfig.demote_faulty_stream_on_switch)}
+                  onCheckedChange={(value) => updateConfigValue('demote_faulty_stream_on_switch', value)}
+                />
+              </div>
+
               <div className="rounded-md border p-3 md:col-span-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <Label className="text-sm font-medium">Continuous Monitoring</Label>

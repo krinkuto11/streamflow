@@ -40,6 +40,7 @@ const DEFAULT_PROFILE = {
         loop_check_enabled: false,
         blank_check_enabled: false,
         freeze_check_enabled: false,
+        require_audio_track: false,
         stream_limit: 0,
         provider_stream_limit: 0,
         minimum_probe_completion_percent: 80,
@@ -553,6 +554,22 @@ export default function AutomationProfileEditor() {
                                                 <div className="space-y-0.5">
                                                     <Label htmlFor="freeze_check_enabled" className="cursor-pointer font-medium">Check streams for frozen pictures</Label>
                                                     <p className="text-[10px] text-muted-foreground">Detected stuck-picture streams are marked dead and follow this profile&apos;s dead stream removal setting.</p>
+                                                </div>
+                                            </div>
+                                            <div className="flex items-center space-x-3 bg-muted/50 p-3 rounded-md">
+                                                <Switch
+                                                    id="require_audio_track"
+                                                    checked={profile.stream_checking.require_audio_track ?? false}
+                                                    onCheckedChange={(checked) => updateProfile('stream_checking.require_audio_track', checked)}
+                                                />
+                                                <div className="space-y-0.5">
+                                                    <Label htmlFor="require_audio_track" className="cursor-pointer font-medium">Require an audio track</Label>
+                                                    <p className="text-[10px] text-muted-foreground">
+                                                        {profile.stream_checking.remove_dead_streams
+                                                            ? 'Remove video streams that have no audio track from the channel.'
+                                                            : 'Move video streams that have no audio track to the end of the channel.'}
+                                                        {' '}A silent track still counts as audio. Inconclusive probes do not trigger this rule.
+                                                    </p>
                                                 </div>
                                             </div>
 

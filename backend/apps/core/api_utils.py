@@ -254,18 +254,33 @@ def get_channel_assignment_lock(channel_id: int) -> threading.RLock:
         return lock
 
 
-def _fetch_authoritative_channel_stream_ids(channel_id: int) -> Optional[List[int]]:
+def _fetch_authoritative_channel_stream_ids(
+    channel_id: int, *, expected_channel_uuid: Optional[str] = None, refresh_cache: bool = True,
+) -> Optional[List[int]]:
     """Read the full ordered assignment directly from Dispatcharr, including UDI misses."""
     url = f"{_get_base_url()}/api/channels/channels/{channel_id}/"
     channel = fetch_data_from_url(url)
     if not isinstance(channel, dict) or not isinstance(channel.get('streams'), list):
         logger.error("Could not read authoritative assignment for channel %s", channel_id)
         return None
+    if expected_channel_uuid is not None:
+        # A reorder must not write or cache a different channel or silently
+        # coerce malformed Dispatcharr IDs (e.g. True or 1.5) into integers.
+        if (
+            channel.get("uuid") != expected_channel_uuid
+            or channel.get("id") != channel_id
+            or any(type(sid) is not int or sid <= 0 for sid in (channel["id"], *channel["streams"]))
+            or len(set(channel["streams"])) != len(channel["streams"])
+        ):
+            logger.warning("Unexpected channel identity or assignment for channel %s", channel_id)
+            return None
     try:
         stream_ids = [int(stream_id) for stream_id in channel['streams']]
     except (TypeError, ValueError):
         logger.error("Invalid authoritative assignment for channel %s", channel_id)
         return None
+    if not refresh_cache:
+        return stream_ids
     try:
         cached_channel = dict(channel)
         cached_channel['streams'] = stream_ids
@@ -275,13 +290,20 @@ def _fetch_authoritative_channel_stream_ids(channel_id: int) -> Optional[List[in
     return stream_ids
 
 
-def _verify_channel_assignment_after_patch(channel_id: int, expected_ids: List[int]) -> bool:
+def _verify_channel_assignment_after_patch(
+    channel_id: int, expected_ids: List[int], *, expected_channel_uuid: Optional[str] = None,
+) -> bool:
     """Confirm that Dispatcharr applied the exact ordered list before reporting success."""
     actual_ids = None
     for attempt in range(2):
         if attempt:
             time.sleep(0.2)
-        actual_ids = _fetch_authoritative_channel_stream_ids(channel_id)
+        if expected_channel_uuid is None:
+            actual_ids = _fetch_authoritative_channel_stream_ids(channel_id)
+        else:
+            actual_ids = _fetch_authoritative_channel_stream_ids(
+                channel_id, expected_channel_uuid=expected_channel_uuid,
+            )
         if actual_ids == expected_ids:
             return True
     logger.error(
@@ -323,6 +345,62 @@ def _verify_missing_stream_ids(
         logger.error("Invalid Dispatcharr stream ID response for channel %s", channel_id)
         return None
     return verified_ids
+
+
+def move_channel_stream_to_end(
+    channel_id: int,
+    stream_id: int,
+    *,
+    expected_channel_uuid: str,
+    expected_stream_ids: List[int],
+    before_write: Optional[Callable[[], bool]] = None,
+) -> bool:
+    """Move one stream to the end of a channel without changing membership.
+
+    Compare the order from switch time with a fresh Dispatcharr read. Skip
+    changes made during verification instead of undoing another writer's work.
+    Dispatcharr has no conditional write, so an external edit in the remaining
+    interval between this read and the PATCH can still race the reorder.
+    """
+    if not expected_channel_uuid or any(type(sid) is not int or sid <= 0 for sid in (channel_id, stream_id)):
+        return False
+    with get_channel_assignment_lock(channel_id):
+        url = f"{_get_base_url()}/api/channels/channels/{channel_id}/"
+        current = _fetch_authoritative_channel_stream_ids(
+            channel_id, expected_channel_uuid=expected_channel_uuid, refresh_cache=False,
+        )
+        if current is None or current != expected_stream_ids:
+            return False
+        if len(current) < 2 or stream_id not in current or current[-1] == stream_id:
+            return False
+        desired = [sid for sid in current if sid != stream_id] + [stream_id]
+        # Exactly one PATCH attempt: no auth replay or transient retry, so the
+        # before_write check always immediately precedes the only write.
+        try:
+            headers = _get_auth_headers()
+            if before_write is not None and not before_write():
+                return False
+            with CONTROL_PLANE_TIMINGS.measure("dispatcharr_write"):
+                response = http_transport.patch(
+                    url,
+                    json={"streams": desired},
+                    headers=headers,
+                    allow_redirects=False,
+                    timeout=30,
+                )
+        except Exception as exc:
+            logger.warning("Could not reorder channel %s: %s", channel_id, exc)
+            return False
+        if response is None or response.status_code not in (200, 204):
+            logger.warning(
+                "Could not reorder channel %s: status %s",
+                channel_id,
+                getattr(response, "status_code", None),
+            )
+            return False
+        return _verify_channel_assignment_after_patch(
+            channel_id, desired, expected_channel_uuid=expected_channel_uuid,
+        )
 
 
 def update_channel_streams(

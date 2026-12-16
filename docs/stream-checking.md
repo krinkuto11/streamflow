@@ -89,6 +89,24 @@ same Stream Checking step under `Check streams for blank screens`.
 | `min_fps`        | Skip streams below this FPS                                 |
 | `min_bitrate`    | Skip streams below this bitrate (kbps)                      |
 | `blank_check_enabled` | Mark streams dead when most of the probe window is blank |
+| `require_audio_track` | Mark streams low quality when the probe finds video but no audio track (off by default) |
+
+In **Settings → Profiles**, edit a profile, enable the **Stream Checking**
+step and select **Require an audio track**. Run a fresh check for streams
+measured before this option was available.
+
+The rule uses `audio_stream_present` from FFmpeg or the ffprobe fallback.
+A silent track or a track with an unrecognised codec counts as present.
+The rule only flags video when a complete measurement confirms the absence
+of an audio track. Audio-only streams, inconclusive probes and older stats
+without this field do not fail this rule. Cached ranking uses the recorded
+result with the currently selected profile. Teamarr preflight requires
+positive evidence of audio before reusing a successful check for this profile.
+
+To keep flagged streams at the end of the channel, turn off **Remove Dead
+Streams From Channel**. With **Allow Automatic Revive** enabled, a fresh
+check can restore their rank once audio returns. If removal is enabled,
+flagged streams follow the same removal policy as other failed streams.
 
 Blank detection is folded into the same ffmpeg process as the quality probe.
 It adds a second ffmpeg output from the already-open input instead of starting

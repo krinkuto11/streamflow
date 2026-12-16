@@ -230,6 +230,15 @@ export const operatorHelpDetailTopics = [
         risk: 'Disabling it skips stream analysis and leaves quality state unchanged.',
       },
       {
+        name: 'Require an audio track',
+        controlType: 'Visible UI setting',
+        defaultValue: 'Off',
+        location: 'Settings -> Profiles -> Edit profile -> Stream Checking (enable the step) -> Require an audio track',
+        effect: 'Marks video streams as low quality when a complete probe confirms there is no audio track. A silent track counts as present. Audio-only streams and inconclusive results do not fail this rule.',
+        useWhen: 'Enable for channels where the player needs an audio track when playback starts. Run a fresh check for streams measured before this option was available.',
+        risk: 'Turn off Remove Dead Streams From Channel to keep failed streams at the end of the list. Enable Allow Automatic Revive so a new measurement can restore their rank.',
+      },
+      {
         name: 'Minimum Probe Completion (%)',
         controlType: 'Visible UI setting',
         defaultValue: '80%',
@@ -826,6 +835,15 @@ export const operatorHelpDetailTopics = [
         effect: 'Checks the replacement stream for media faults before switching the viewer to it.',
         useWhen: 'Enable for guarded live switching, especially for Silent Audio, no-audio, freeze, offline-image, and loop decisions.',
         risk: 'Turning it off can switch from one bad stream to another; loop-triggered live switches are blocked without it.',
+      },
+      {
+        name: 'Move Faulty Stream Down',
+        controlType: 'Visible UI setting',
+        defaultValue: 'Off',
+        location: 'Shadow Monitor -> Configuration card -> Move Faulty Stream Down',
+        effect: 'After a verified switch, moves the previous stream to the end of the channel in Dispatcharr. Other streams keep their relative order.',
+        useWhen: 'Enable when new viewers keep landing on the same faulty stream because only the current session is switched.',
+        risk: 'This changes the saved order until the next sort. Dry Run, an unconfirmed switch, or a changed stream list prevent the write. Avoid editing the same channel concurrently in Dispatcharr.',
       },
       {
         name: 'Configuration revision guard',

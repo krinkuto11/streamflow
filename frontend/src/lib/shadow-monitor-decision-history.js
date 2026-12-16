@@ -288,6 +288,12 @@ export const getShadowEventDetailParts = (event = {}) => {
     parts.push(`target ${details.target_stream_ref}`)
   }
 
+  if (details.origin_stream_demoted === true) {
+    parts.push('faulty stream moved to end')
+  } else if (details.origin_stream_demoted === false) {
+    parts.push('faulty stream not moved')
+  }
+
   if (details.cooldown_seconds !== undefined) {
     const cooldown = formatSeconds(details.cooldown_seconds)
     if (cooldown) parts.push(`cooldown ${cooldown}`)

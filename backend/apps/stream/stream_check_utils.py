@@ -183,8 +183,8 @@ class _BoundedProbeStderr:
                 if len(self._pending) > self._MAX_LINE:
                     # Keep the end, where FFmpeg's stats/event marker appears.
                     self._pending = self._pending[-self._MAX_LINE:]
-                    if self.visual:
-                        self.incomplete = True
+                    # The dropped prefix can contain a Stream #...: Audio: header.
+                    self.incomplete = True
                 return
             line = self._pending[:delimiter.start()]
             self._pending = self._pending[delimiter.end():]
@@ -1487,7 +1487,10 @@ def _ffprobe_media_fallback(
         logger.warning(f"  [ffprobe fallback] Invalid JSON: {exc}")
         return None
 
-    streams = payload.get('streams') or []
+    streams = payload.get('streams') if isinstance(payload, dict) else None
+    if not isinstance(streams, list) or not all(isinstance(s, dict) for s in streams):
+        logger.warning("  [ffprobe fallback] Invalid stream list")
+        return None
     video = next(
         (
             stream for stream in streams
@@ -1501,7 +1504,24 @@ def _ffprobe_media_fallback(
         logger.warning("  [ffprobe fallback] No valid video stream found")
         return None
 
-    audio = next((stream for stream in streams if stream.get('codec_type') == 'audio'), None)
+    audio_streams = [stream for stream in streams if stream.get('codec_type') == 'audio']
+    # ffprobe -v error can return partial metadata with exit code zero.
+    # An untyped stream could be audio even when no codec was recognized.
+    audio_present = None
+    if audio_streams:
+        audio_present = True
+    elif not (result.stderr or '').strip() and all(
+        stream.get('codec_type') in ('video', 'subtitle', 'data', 'attachment')
+        for stream in streams
+    ):
+        audio_present = False
+    audio = next(
+        (
+            stream for stream in audio_streams
+            if _sanitize_codec_name(stream.get('codec_name')) != 'N/A'
+        ),
+        audio_streams[0] if audio_streams else None,
+    )
     width = _safe_int(video.get('width')) or 0
     height = _safe_int(video.get('height')) or 0
     video_codec = _sanitize_codec_name(video.get('codec_name'))
@@ -1532,6 +1552,7 @@ def _ffprobe_media_fallback(
     return {
         'video_codec': video_codec,
         'audio_codec': audio_codec,
+        'audio_stream_present': audio_present,
         'resolution': f"{width}x{height}",
         'fps': fps,
         'bitrate_kbps': bitrate_kbps,
@@ -1842,6 +1863,7 @@ def get_stream_info_and_bitrate(
     Returns:
         Dictionary containing:
         - video_codec, audio_codec, resolution, fps, bitrate_kbps
+        - audio_stream_present: True if listed, False if absent, None if inconclusive
         - hdr_format, pixel_format, audio_sample_rate, audio_channels
         - channel_layout, audio_bitrate, status, elapsed_time
         - blank_probe_ran, blank_detected, blank_duration_secs, blank_ratio
@@ -1935,7 +1957,8 @@ def get_stream_info_and_bitrate(
     actual_timeout = _stream_analysis_timeout(timeout, duration, stream_startup_buffer)
 
     result_data = {
-        'video_codec': 'N/A', 'audio_codec': 'N/A', 'resolution': '0x0',
+        'video_codec': 'N/A', 'audio_codec': 'N/A', 'audio_stream_present': None,
+        'resolution': '0x0',
         'fps': 0, 'bitrate_kbps': None, 'hdr_format': None,
         'pixel_format': None, 'audio_sample_rate': None,
         'audio_channels': None, 'channel_layout': None,
@@ -2023,6 +2046,11 @@ def get_stream_info_and_bitrate(
         # Track Input vs Output sections so we only parse input stream codecs,
         # not decoded output formats (e.g. pcm_s16le instead of aac)
         in_input_section = False
+        # Whether the input header listed any video / audio stream. Used to
+        # record audio presence explicitly instead of inferring it from a
+        # missing codec name.
+        input_video_seen = False
+        input_audio_seen = False
 
         for line in output.splitlines():
             progress_time = _parse_ffmpeg_progress_time(line)
@@ -2043,6 +2071,7 @@ def get_stream_info_and_bitrate(
 
             # ── Video stream info (codec, resolution, header FPS, HDR) ───────
             if in_input_section and 'Stream #' in line and 'Video:' in line:
+                input_video_seen = True
                 try:
                     video_codec = _extract_codec_from_line(line, 'Video')
                     if video_codec:
@@ -2101,6 +2130,7 @@ def get_stream_info_and_bitrate(
 
             # ── Audio stream info ─────────────────────────────────────────────
             if in_input_section and 'Stream #' in line and 'Audio:' in line:
+                input_audio_seen = True
                 try:
                     audio_codec = _extract_codec_from_line(line, 'Audio')
                     if audio_codec:
@@ -2190,6 +2220,26 @@ def get_stream_info_and_bitrate(
 
                 except (ValueError, AttributeError):
                     pass
+
+        # Audio presence is only known when ffmpeg printed the input streams.
+        # "No audio seen" is only trusted from a clean, complete run: a
+        # truncated stderr capture can drop later stream lines, and a probe
+        # that failed while opening may not have listed every stream yet.
+        if input_audio_seen:
+            result_data['audio_stream_present'] = True
+        elif (
+            input_video_seen
+            and (not in_input_section or media_progress_times)
+            and result.returncode == 0
+            and not result_data['ffmpeg_error_detected']
+            and getattr(result, 'stderr_capture_incomplete', False) is not True
+            and not re.search(
+                r'Stream #[^\r\n]*: Unknown:|Could not find codec parameters for stream|'
+                r'Packet corrupt|error while decoding|Invalid data found when processing input',
+                output, re.IGNORECASE,
+            )
+        ):
+            result_data['audio_stream_present'] = False
 
         # ── Post-loop: commit final (most stable) bitrate reading ─────────────
         if progress_bitrate is not None:
@@ -2947,6 +2997,7 @@ def analyze_stream(
         'timestamp': datetime.now().isoformat(),
         'video_codec': 'N/A',
         'audio_codec': 'N/A',
+        'audio_stream_present': None,
         'resolution': '0x0',
         'fps': 0,
         'bitrate_kbps': None,
@@ -3006,6 +3057,8 @@ def analyze_stream(
         total_attempts = retries + 1
         for attempt in range(total_attempts):
             if attempt > 0:
+                # A cancelled or failed retry must not persist the previous verdict.
+                result['audio_stream_present'] = None
                 if logger.isEnabledFor(logging.DEBUG):
                     logger.info(
                         f"  Retry attempt {attempt} of {retries} "
@@ -3067,6 +3120,7 @@ def analyze_stream(
                     'timestamp': datetime.now().isoformat(),
                     'video_codec': result_data['video_codec'],
                     'audio_codec': result_data['audio_codec'],
+                    'audio_stream_present': result_data.get('audio_stream_present'),
                     'resolution': result_data['resolution'],
                     'fps': result_data['fps'],
                     'bitrate_kbps': result_data['bitrate_kbps'],
@@ -3213,6 +3267,8 @@ def analyze_stream(
                     # Give it another attempt rather than accepting the result.
                     elapsed  = result_data.get('elapsed_time', ffmpeg_duration)
                     completed, result['probe_completion_basis'] = probe_window_completion(result)
+                    if not completed and result['audio_stream_present'] is False:
+                        result['audio_stream_present'] = None
                     missing_bitrate = result.get('bitrate_kbps') is None
                     if completed and missing_bitrate and not retry_missing_bitrate:
                         logger.info(

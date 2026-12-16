@@ -25,6 +25,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional
 from apps.config.dispatcharr_config import get_dispatcharr_config
 from apps.core.api_utils import change_channel_stream
 from apps.core.atomic_json import atomic_write_json, load_json_with_backup
+from apps.core.dispatcharr_gate import gate
 from apps.core.exceptions import ConflictError, ValidationError
 from apps.core.logging_config import setup_logging
 from apps.core.secret_sources import external_secret_source, read_external_secret
@@ -180,6 +181,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "continuous_probe_interval_seconds": 120,
     "next_stream_pre_probe_enabled": False,
     "next_stream_pre_probe_duration_seconds": 8,
+    "demote_faulty_stream_on_switch": False,
     "confirmation_count": 2,
     "channel_cooldown_seconds": 300,
     "viewer_left_grace_seconds": 5,
@@ -331,6 +333,13 @@ def _ref(kind: str, value: Any) -> str:
     return f"{kind}-{digest}"
 
 
+def _coerce_strict_bool(value: Any) -> bool:
+    """Parse a boolean setting; strings like "false" or "0" are False."""
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return value is True or (type(value) is int and value == 1)
+
+
 def _coerce_int(value: Any, default: int, bounds: tuple[int, int]) -> int:
     try:
         parsed = int(value)
@@ -446,6 +455,7 @@ def normalize_config(payload: Optional[Dict[str, Any]], current: Optional[Dict[s
     config["loop_detection_enabled"] = bool(config.get("loop_detection_enabled"))
     config["persistent_watcher_enabled"] = bool(config.get("persistent_watcher_enabled"))
     config["next_stream_pre_probe_enabled"] = bool(config.get("next_stream_pre_probe_enabled"))
+    config["demote_faulty_stream_on_switch"] = _coerce_strict_bool(config.get("demote_faulty_stream_on_switch"))
     config["watch_mode"] = DEFAULT_CONFIG["watch_mode"]
     # The shadow monitor protects active viewers through Dispatcharr's local
     # channel proxy. It should not pause just because quality checks are active.
@@ -1213,6 +1223,7 @@ class ShadowBlankMonitorService:
                 "silent_audio_detection_enabled": bool(self._config.get("silent_audio_detection_enabled")),
                 "offline_image_detection_enabled": bool(self._config.get("offline_image_detection_enabled")),
                 "next_stream_pre_probe_enabled": bool(self._config.get("next_stream_pre_probe_enabled")),
+                "demote_faulty_stream_on_switch": bool(self._config.get("demote_faulty_stream_on_switch")),
                 "loop_detection_enabled": bool(self._config.get("loop_detection_enabled")),
                 "loop_probe_duration_seconds": int(self._config.get("loop_probe_duration_seconds") or 0),
                 "loop_switch_requires_pre_probe": LOOP_SWITCH_REQUIRES_PRE_PROBE,
@@ -2602,7 +2613,8 @@ class ShadowBlankMonitorService:
             self._handle_viewer_left_or_grace(channel_uuid, target, config, fresh_status)
             return
 
-        fresh_stream_id = self._extract_stream_id(fresh_status) or target.get("stream_id")
+        reported_stream_id = self._extract_stream_id(fresh_status)
+        fresh_stream_id = reported_stream_id or target.get("stream_id")
         guard_details = self._watcher_recovery_guard_details(
             channel_uuid,
             target,
@@ -2782,6 +2794,26 @@ class ShadowBlankMonitorService:
         switch_details["origin_stream_ref"] = switch_event_target["stream_ref"]
 
         switch_details["switch_channel_ref"] = _ref("channel", channel_uuid)
+        # Verification may take tens of seconds. Keep the order seen at the
+        # switch so the later channel read can detect concurrent edits.
+        assignment = None
+        generation = gate.generation
+        demote = (
+            config.get("demote_faulty_stream_on_switch")
+            and origin_stream_source != "dispatcharr_proxy_status_stale_unresolved"
+        )
+        if demote and reported_stream_id is not None:
+            try:
+                channel = udi.get_channel_by_id(switch_event_target["channel_id"])
+                if (
+                    channel
+                    and channel.get("id") == switch_event_target["channel_id"]
+                    and channel.get("uuid") == channel_uuid
+                ):
+                    assignment = list(channel.get("streams") or [])
+            except Exception:
+                # Missing metadata must not prevent recovery of live playback.
+                logger.warning("Cannot snapshot stream order for %s", switch_details["switch_channel_ref"])
         # Dispatcharr's change_stream route is UUID-based even though proxy
         # status also carries StreamFlow's numeric channel id.
         switch_channel_id = channel_uuid or target.get("channel_id")
@@ -2824,6 +2856,26 @@ class ShadowBlankMonitorService:
             verification_details = dict(verification_details)
             verification_details.pop("accepted", None)
             switch_details.update(verification_details)
+        if success and demote:
+            # Proxy output can recover without a confirmed change to the
+            # requested ID. That is a playback success, but not proof that
+            # the origin stream is no longer the active source.
+            switch_details["origin_stream_demoted"] = bool(
+                observed_stream_id == alternative
+                and assignment
+                and alternative in assignment
+                and alternative != event_origin_stream_id
+                and self._demote_faulty_stream(
+                    switch_event_target.get("channel_id"),
+                    event_origin_stream_id,
+                    reason,
+                    channel_uuid=channel_uuid,
+                    target=target,
+                    config=config,
+                    expected_stream_ids=assignment,
+                    generation=generation,
+                )
+            )
         self._record_event(
             "switch_success" if success else "switch_failed",
             switch_event_target,
@@ -2832,6 +2884,84 @@ class ShadowBlankMonitorService:
                 "post_switch_verification": bool(success),
             },
         )
+
+    def _demote_faulty_stream(
+        self,
+        channel_id: Any,
+        stream_id: Any,
+        reason: str,
+        *,
+        channel_uuid: Any,
+        target: Dict[str, Any],
+        config: Dict[str, Any],
+        expected_stream_ids: List[int],
+        generation: int,
+    ) -> bool:
+        """Move the stream the monitor switched away from to the end of the channel.
+
+        The next tune of the channel then no longer starts on the faulty
+        stream. The stream is never removed, so a later quality check can
+        promote it again once it recovers. The configuration, scope and
+        cancellation are re-checked immediately before the write, and the write
+        is refused if Dispatcharr's channel is not the one that was switched
+        (UUID check). Returns True when Dispatcharr confirms the new order.
+        """
+        if not channel_uuid or any(type(sid) is not int or sid <= 0 for sid in (channel_id, stream_id)):
+            return False
+
+        def still_allowed() -> bool:
+            with self._config_mutation_lock:
+                with self._lock:
+                    snapshot_is_current = self._config_snapshot_is_current_locked(config)
+                    allowed, _reason = self._target_allowed_by_config_locked(
+                        channel_uuid,
+                        target,
+                        self._config,
+                    )
+                    still_enabled = bool(self._config.get("demote_faulty_stream_on_switch"))
+                    dry_run = bool(self._config.get("dry_run"))
+                    cancelled = self._probe_cancelled(config)
+                    same_channel = (
+                        target.get("channel_id") == channel_id
+                        and target.get("channel_uuid") == channel_uuid
+                    )
+            return bool(
+                snapshot_is_current and allowed and still_enabled and not dry_run and not cancelled
+                and same_channel and generation == gate.generation
+            )
+
+        try:
+            from apps.core.api_utils import move_channel_stream_to_end
+
+            if not still_allowed():
+                return False
+            # Dispatcharr I/O runs outside the monitor's locks so a slow
+            # Dispatcharr cannot hold up switches on other channels, config
+            # saves or shutdown. The config is checked again right before the
+            # write.
+            demoted = bool(move_channel_stream_to_end(
+                channel_id,
+                stream_id,
+                expected_channel_uuid=channel_uuid,
+                expected_stream_ids=expected_stream_ids,
+                before_write=still_allowed,
+            ))
+            if demoted:
+                logger.info(
+                    "Shadow monitor moved faulty %s to the end of %s after %s",
+                    _ref("stream", stream_id),
+                    _ref("channel", channel_id),
+                    reason,
+                )
+            return demoted
+        except Exception as exc:
+            logger.warning(
+                "Shadow monitor could not demote faulty %s on %s: %s",
+                _ref("stream", stream_id),
+                _ref("channel", channel_id),
+                exc,
+            )
+            return False
 
     def _switch_stream_with_config_fence(
         self,
@@ -6050,9 +6180,14 @@ class ShadowBlankMonitorService:
             value = current.get("id") or current.get("stream_id")
         elif value is None:
             value = current
+        # A malformed status must not identify an unrelated stream by
+        # truncating a float or treating a boolean as ID 1.
+        if type(value) is not int and not (isinstance(value, str) and value.isdecimal()):
+            return None
         try:
-            return int(value) if value is not None else None
-        except (TypeError, ValueError):
+            stream_id = int(value)
+            return stream_id if stream_id > 0 else None
+        except ValueError:
             return None
 
     @staticmethod

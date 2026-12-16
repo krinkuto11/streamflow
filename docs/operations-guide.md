@@ -207,6 +207,19 @@ Single-stream channels cannot be switched to another stream. Shadow Monitor
 should record that decision clearly instead of retrying a switch that cannot
 succeed.
 
+**Shadow Monitor → Configuration → Move Faulty Stream Down**
+(`demote_faulty_stream_on_switch`) is off by default. After a verified switch,
+it moves the previous stream to the end of the channel in Dispatcharr. Other
+streams keep their relative order. The next quality check can rank them again.
+Check **Decision History** for the outcome (`origin_stream_demoted`).
+
+Dry Run leaves the order unchanged. StreamFlow skips the write when it cannot
+confirm the original and replacement streams, the channel identity or the
+current configuration. It also checks the stream list against the one seen
+at switch time. Avoid editing the same channel concurrently. Dispatcharr
+does not support conditional writes, so an edit between the last read and
+the update could still be overwritten.
+
 ## Teamarr Event Preflight
 
 Teamarr event preflight is optional and disabled by default. It polls Teamarr

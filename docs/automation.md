@@ -101,6 +101,7 @@ Playlist Updating** for the affected profile.
 | `min_bitrate`       | Discard streams below this bitrate (kbps)                             |
 | `require_hdr`       | `"any"` / `"hdr"` / `"sdr"`                                           |
 | `blank_check_enabled` | Run blank-screen detection during the quality probe                 |
+| `require_audio_track` | Mark streams low quality when the probe finds video but no audio track (default `false`) |
 | `m3u_priority`      | Ordered list of M3U account IDs; earlier IDs have higher playlist rank |
 | `m3u_priority_mode` | Stream ordering mode: `"absolute"`, `"same_resolution"`, `"playlist_score"`, `"score_playlist"`, `"equal"`, or `"quality"` |
 | `grace_period`      | If `true`, skip recently-checked streams within the grace window      |
