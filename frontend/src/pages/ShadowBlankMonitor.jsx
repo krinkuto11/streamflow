@@ -576,7 +576,7 @@ export default function ShadowBlankMonitor() {
               <div className="flex min-w-0 items-center justify-between gap-3 rounded-md border p-3 md:col-span-2">
                 <div className="min-w-0 flex-1">
                   <Label htmlFor="demote_faulty_stream_on_switch" className="text-sm font-medium">Move Faulty Stream Down</Label>
-                  <p className="text-xs text-muted-foreground">After a successful switch, move the faulty stream to the end of the channel so the next tune does not start on it. Other streams keep their order; nothing is removed.</p>
+                  <p className="text-xs text-muted-foreground">After a verified switch, move the previous stream to the end of the channel in Dispatcharr. Other streams keep their order. Dry Run leaves the channel unchanged.</p>
                 </div>
                 <Switch
                   id="demote_faulty_stream_on_switch"

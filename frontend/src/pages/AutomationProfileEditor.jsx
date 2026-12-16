@@ -564,7 +564,12 @@ export default function AutomationProfileEditor() {
                                                 />
                                                 <div className="space-y-0.5">
                                                     <Label htmlFor="require_audio_track" className="cursor-pointer font-medium">Require an audio track</Label>
-                                                    <p className="text-[10px] text-muted-foreground">Streams with video but no audio track are marked low quality and follow this profile&apos;s dead stream removal setting.</p>
+                                                    <p className="text-[10px] text-muted-foreground">
+                                                        {profile.stream_checking.remove_dead_streams
+                                                            ? 'Remove video streams that have no audio track from the channel.'
+                                                            : 'Move video streams that have no audio track to the end of the channel.'}
+                                                        {' '}A silent track still counts as audio. Inconclusive probes do not trigger this rule.
+                                                    </p>
                                                 </div>
                                             </div>
 

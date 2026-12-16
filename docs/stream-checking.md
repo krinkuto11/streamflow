@@ -91,17 +91,22 @@ same Stream Checking step under `Check streams for blank screens`.
 | `blank_check_enabled` | Mark streams dead when most of the probe window is blank |
 | `require_audio_track` | Mark streams low quality when the probe finds video but no audio track (off by default) |
 
-`require_audio_track` (`Stream Checking` step, `Require an audio track`) uses
-the probe's explicit `audio_stream_present` result: it is `true` when ffmpeg
-(or the ffprobe fallback) lists any audio stream, even one whose codec name is
-not recognised, and `false` only when the probe listed video streams but no
-audio. The result is stored in the stream's stats, so cached re-ranking uses it
-too. Audio-only streams, failed probes and older stats without the field are
-treated as unknown and never flagged. Flagged streams follow the profile's dead
-stream setting: with `remove_dead_streams` off they are kept and sorted last,
-and `allow_revive` brings them back once a later check finds audio. Players that
-start on a video-only stream often stay silent even after switching to a stream
-that has audio, so this keeps such streams from being tuned first.
+In **Settings → Profiles**, edit a profile, enable the **Stream Checking**
+step and select **Require an audio track**. Run a fresh check for streams
+measured before this option was available.
+
+The rule uses `audio_stream_present` from FFmpeg or the ffprobe fallback.
+A silent track or a track with an unrecognised codec counts as present.
+The rule only flags video when a complete measurement confirms the absence
+of an audio track. Audio-only streams, inconclusive probes and older stats
+without this field do not fail this rule. Cached ranking uses the recorded
+result with the currently selected profile. Teamarr preflight requires
+positive evidence of audio before reusing a successful check for this profile.
+
+To keep flagged streams at the end of the channel, turn off **Remove Dead
+Streams From Channel**. With **Allow Automatic Revive** enabled, a fresh
+check can restore their rank once audio returns. If removal is enabled,
+flagged streams follow the same removal policy as other failed streams.
 
 Blank detection is folded into the same ffmpeg process as the quality probe.
 It adds a second ffmpeg output from the already-open input instead of starting
