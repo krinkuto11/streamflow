@@ -114,7 +114,11 @@ class TestOpenStreamQuarantine(unittest.TestCase):
     def test_ffmpeg_slow_speed_still_quarantines(self):
         """Guard is scoped to openstream: ffmpeg sessions keep the old behavior."""
         self._make_session('ffmpeg')
-        self.service._evaluate_session_streams('sess1')
+        # Assert the removal request without leaving a Dispatcharr worker
+        # accessing the test database after the fixture closes it.
+        with patch.object(self.service, '_remove_stream_from_dispatcharr') as remove:
+            self.service._evaluate_session_streams('sess1')
+        remove.assert_called_once_with('sess1', 101, 'slow-speed')
         self.service.session_manager.quarantine_stream.assert_called_once()
 
     def test_openstream_skips_screenshots(self):
