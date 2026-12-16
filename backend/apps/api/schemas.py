@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from apps.core.exceptions import ValidationError
+from apps.stream.silence_settings import normalize_silence_settings
 
 
 def _ensure_dict(payload: Any, *, message: str) -> Dict[str, Any]:
@@ -96,6 +97,7 @@ def _normalize_profile_payload(data: Dict[str, Any]) -> Dict[str, Any]:
         "freeze_check_enabled",
         "treat_freeze_as_dead",
         "require_audio_track",
+        "silent_audio_check_enabled",
     ):
         if bool_field not in normalized_stream_checking:
             continue
@@ -103,6 +105,14 @@ def _normalize_profile_payload(data: Dict[str, Any]) -> Dict[str, Any]:
             normalized_stream_checking[bool_field],
             field_name=f"stream_checking.{bool_field}",
         )
+
+    try:
+        silence = normalize_silence_settings(normalized_stream_checking, strict=True)
+    except ValueError as exc:
+        raise ValidationError(f"stream_checking.{exc}") from None
+    # Preserve omitted keys in legacy profiles and partial updates.
+    for key in silence.keys() & normalized_stream_checking.keys():
+        normalized_stream_checking[key] = silence[key]
 
     if "max_loop_duration" in normalized_stream_checking:
         raw_value = normalized_stream_checking["max_loop_duration"]
