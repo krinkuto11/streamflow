@@ -2684,9 +2684,6 @@ def _probe_stream_for_loops(
         target=_drain_stderr, daemon=True,
         name=f"LoopProbe-Stderr[{stream_tag}]",
     )
-    stderr_reader.start()
-
-    detector      = SidecarLoopDetector(proc.stdout, stream_id=None)
     frames_done   = [0]
     loop_detected = False
     loop_duration = None
@@ -2766,63 +2763,52 @@ def _probe_stream_for_loops(
         target=_reader, daemon=True,
         name=f"LoopProbe-Reader[{stream_tag}]"
     )
-    reader.start()
-
-    abort_watcher_stop = threading.Event()
-    abort_watcher_thread: Optional[threading.Thread] = None
-
-    if callable(should_abort):
-        def _abort_watcher() -> None:
-            while not abort_watcher_stop.wait(0.5):
-                try:
-                    if not should_abort():
-                        continue
-                except Exception as abort_exc:
-                    logger.warning(f"[loop-probe:{stream_tag}] Abort callback failed: {abort_exc}")
-                    return
-                logger.info(f"[loop-probe:{stream_tag}] Abort requested; terminating probe")
+    # One owner handles cancellation and wait. A stalled input may ignore
+    # SIGTERM, so an abort must not wait out the entire probe duration.
+    detector = None
+    reaped = False
+    try:
+        detector = SidecarLoopDetector(proc.stdout, stream_id=None)
+        stderr_reader.start()
+        reader.start()
+        deadline = time.monotonic() + clamped + 20
+        while True:
+            if should_abort and _preemption_requested(should_abort):
+                logger.info("[loop-probe:%s] Abort requested", stream_tag)
                 try:
                     proc.terminate()
-                except Exception as terminate_exc:
-                    logger.warning(f"[loop-probe:{stream_tag}] Abort terminate failed: {terminate_exc}")
-                    try:
-                        proc.kill()
-                    except Exception:
-                        pass
-                return
-
-        abort_watcher_thread = threading.Thread(
-            target=_abort_watcher,
-            daemon=True,
-            name=f"LoopProbe-AbortWatcher[{stream_tag}]",
-        )
-        abort_watcher_thread.start()
-
-        try:
-            if should_abort():
-                logger.info(f"[loop-probe:{stream_tag}] Abort requested before wait; terminating probe")
-                proc.terminate()
-        except Exception as abort_exc:
-            logger.warning(f"[loop-probe:{stream_tag}] Abort callback failed: {abort_exc}")
-            should_abort = None
-
-    # Wait for FFmpeg; hard-kill if it overshoots
-    try:
-        proc.wait(timeout=clamped + 20)
-    except subprocess.TimeoutExpired:
-        logger.warning(
-            f"[loop-probe:{stream_tag}] FFmpeg exceeded {clamped + 20}s — killing"
-        )
-        proc.kill()
-        proc.wait()
-
-    abort_watcher_stop.set()
-    if abort_watcher_thread is not None:
-        abort_watcher_thread.join(timeout=1)
-
-    detector.is_closed = True
-    reader.join(timeout=10)
-    stderr_reader.join(timeout=2)
+                    proc.wait(timeout=PROBE_PREEMPT_PROCESS_GRACE_SECONDS)
+                    reaped = True
+                except (subprocess.TimeoutExpired, OSError):
+                    pass  # Force cleanup below, even when termination failed.
+                return False, None, 0
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                logger.warning("[loop-probe:%s] FFmpeg exceeded probe timeout", stream_tag)
+                break
+            try:
+                proc.wait(timeout=min(remaining, 0.5) if should_abort else remaining)
+                reaped = True
+                break
+            except subprocess.TimeoutExpired:
+                if not should_abort:
+                    logger.warning("[loop-probe:%s] FFmpeg exceeded probe timeout", stream_tag)
+                    break
+    finally:
+        if not reaped:
+            try:
+                proc.kill()
+                proc.wait(timeout=PROBE_PREEMPT_PROCESS_GRACE_SECONDS)
+            except (subprocess.TimeoutExpired, OSError):
+                logger.error("[loop-probe:%s] FFmpeg did not exit after kill", stream_tag)
+        if detector is not None:
+            detector.is_closed = True
+        if reader.is_alive():
+            reader.join(timeout=10)
+        if stderr_reader.is_alive():
+            stderr_reader.join(timeout=2)
+        proc.stdout.close()
+        proc.stderr.close()
 
     n = frames_done[0]
 

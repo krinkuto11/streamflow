@@ -18,6 +18,12 @@ The system employs an efficient "Main + Sidecar" architecture for each monitored
 - **Main Monitor (`backend/apps/stream/ffmpeg_stream_monitor.py`)**: Captures high-level telemetry like bitrate, FPS, and speed. It uses health monitoring outputs to detect buffering or terminal failures.
 - **Sidecar Detectors**: Specialized processes spawned alongside the main monitor to perform computationally intensive tasks without blocking the telemetry loop.
 
+The loop detector needs a live primary monitor and a valid local UDP port.
+Quarantining a stream or restarting its monitor stops both FFmpeg processes.
+Stopping a session or the monitoring service also releases its detectors.
+If FFmpeg ignores the initial termination request, StreamFlow kills it and
+waits for the process to exit before releasing the pipes.
+
 ### Sidecar Mechanism Workflow
 ```mermaid
 graph TD
