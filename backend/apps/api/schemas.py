@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from apps.core.exceptions import ValidationError
+from apps.stream.audio_codec_scoring import normalize_scoring_weights
 from apps.stream.silence_settings import normalize_silence_settings
 
 
@@ -80,6 +81,13 @@ def _ensure_non_empty_list(value: Any, *, field_name: str) -> List[Any]:
 
 
 def _normalize_profile_payload(data: Dict[str, Any]) -> Dict[str, Any]:
+    if "scoring_weights" in data:
+        try:
+            weights = normalize_scoring_weights(data["scoring_weights"], strict=True)
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from None
+        data = {**data, "scoring_weights": weights}
+
     stream_checking = data.get("stream_checking")
     if stream_checking is None:
         return data

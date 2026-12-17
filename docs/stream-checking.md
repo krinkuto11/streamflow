@@ -57,22 +57,59 @@ Quality Check (expand) -> Analyzed Streams -> Reason`.
 
 ## Scoring
 
-Streams are scored 0–100 using weighted dimensions. Configure the weights at
-`Settings -> Profiles tab -> Edit profile -> Stream Checking -> Stream Quality
-Scoring`; `scoring_weights` is the corresponding profile configuration object.
+StreamFlow adds the points from each weighted dimension. Configure the
+weights at `Settings -> Profiles tab -> Edit profile -> Stream Checking -> Stream Quality Scoring`.
+The corresponding profile object is `scoring_weights`.
 
-| Dimension  | Default weight |
-| ---------- | -------------- |
-| Bitrate    | 35%            |
-| Resolution | 30%            |
-| FPS        | 15%            |
-| Codec      | 10%            |
-| HDR        | 10%            |
+| Dimension | New profile in the editor | API fallback for a missing weight |
+| --------- | ------------------------- | --------------------------------- |
+| Bitrate | 0.40 | 0.35 |
+| Resolution | 0.35 | 0.30 |
+| FPS | 0.15 | 0.15 |
+| Video codec | 0.10 | 0.10 |
+| HDR | 0.10 | 0.10 |
+| Audio codec | 0 | 0 |
 
-**M3U source priority** is applied on top of the quality score. Priority values are 0–100 (higher = more preferred). Two modes:
+Profiles without a `scoring_weights` object use the global scoring settings.
 
-- `absolute` — higher-priority source streams always rank above lower-priority streams regardless of quality score
-- `equal` — quality score only, M3U account is ignored for ordering
+### Audio codec bonuses
+
+Under `Settings -> Profiles tab -> Edit profile -> Stream Checking -> Stream Quality Scoring -> Audio codec bonuses`,
+set a value from 0 to 1 for each preferred format. All start at zero.
+For example, set E-AC-3 to `0.05` and AC-3 to `0.02`. A stream with a base
+score of 0.80 then earns 0.85 with E-AC-3 or 0.82 with AC-3 before any
+playback stability or startup adjustments. Bonuses can raise a score above 1.
+**Reset bonuses** clears only the audio preferences.
+
+The existing input probe selects the first audio track marked as default,
+otherwise the first track with an identified codec, otherwise the first audio
+track. A detected track with an unlisted or unknown codec uses **Other / unknown codec**.
+A missing track earns no bonus. The **Require an audio track** rule and
+confirmed silence actions still apply. A failed quality check always scores zero.
+
+Cached checks use the stored codec and current bonuses. Run a fresh check for
+older multi-track results to update the selected track. Codec scoring opens no
+extra connection. Expand the score in Stream Checker, the Changelog or Teamarr
+preflight details to see the contribution when bonuses are enabled.
+
+The profile API stores nonzero values in `scoring_weights.audio_codecs`.
+Supported keys are `eac3`, `ac3`, `aac`, `aac_latm`, `mp2`, `mp3`, `ac4`,
+`mpegh_3d_audio`, `dts`, `truehd`, `opus`, `vorbis`, `flac`, `alac`, `pcm`
+(all `pcm_*` formats), `wma` (all WMA variants) and `other`.
+
+### Stream ordering
+
+Codec points affect the score. The selected ordering determines when it
+breaks a tie. Each mode compares the following fields from left to right.
+
+| Profile mode | Sort fields in order |
+| ------------ | -------------------- |
+| `absolute` | Playlist priority, resolution tier, score |
+| `same_resolution` | Resolution tier, playlist priority, score |
+| `playlist_score` | Playlist priority, score |
+| `score_playlist` | Score, playlist priority |
+| `equal` | Resolution tier, score |
+| `quality` | Score |
 
 ---
 

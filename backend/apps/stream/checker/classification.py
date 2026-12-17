@@ -3,6 +3,7 @@
 import logging
 import math
 from typing import Any, Dict, List, Optional, Set, Tuple
+from apps.stream.audio_codec_scoring import audio_codec_points
 from apps.core.log_sanitizer import audit_ref as _audit_ref
 from apps.automation.automation_config_manager import get_automation_config_manager
 from apps.core.stream_stats_utils import calculate_channel_averages, is_stream_dead as utils_is_stream_dead
@@ -497,6 +498,9 @@ class CheckerClassificationMixin:
             'codec': codec_score * weights.get('codec', 0.10),
             'hdr': hdr_score * weights.get('hdr', 0.10),
         }
+        audio_weights = profile.get('audio_codecs')
+        if isinstance(audio_weights, dict) and audio_weights:
+            contributions['audio'] = audio_codec_points(stream_data, audio_weights)
         total = sum(contributions.values())
         score = self._apply_playback_stability_score(total, stream_data, scoring_weights)
         latency = stream_data.get('startup_time_ms')

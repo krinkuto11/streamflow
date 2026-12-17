@@ -228,6 +228,7 @@ def create_concurrent_progress(
                         {},
                     ) or {}
 
+                    stream_status['audio_codec'] = result.get('audio_codec', 'N/A')
                     if is_dead:
                         stream_status['status'] = (
                             dead_reason

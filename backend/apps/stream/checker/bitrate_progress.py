@@ -197,6 +197,7 @@ def create_bitrate_progress(
             is_dead, dead_reason = dead_result
             dead_reason_detail = getattr(dead_result, 'reason_detail', dead_reason)
             dead_reason_context = getattr(dead_result, 'details', {}) or {}
+            stream_status['audio_codec'] = initial.get('audio_codec', 'N/A')
             if is_dead:
                 stream_status['score'] = 0.0
                 stream_status['status'] = (

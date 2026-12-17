@@ -189,7 +189,7 @@ function ChannelItem({ item, groupType, groupIndex, itemIndex, summaryLabel }) {
                     <TableHead>Resolution</TableHead>
                     <TableHead>Framerate</TableHead>
                     <TableHead>Bitrate</TableHead>
-                    <TableHead>Codec</TableHead>
+                    <TableHead>Video / Audio</TableHead>
                     <TableHead>Reason</TableHead>
                     {hasSilentAudio && <TableHead>Silent audio</TableHead>}
                     {hasVisualProbe && <TableHead>Visual Probe</TableHead>}
@@ -222,7 +222,7 @@ function ChannelItem({ item, groupType, groupIndex, itemIndex, summaryLabel }) {
                         </TableCell>
                         <TableCell>{streamDetail.fps || 'N/A'}</TableCell>
                         <TableCell>{streamDetail.bitrate || 'N/A'}</TableCell>
-                        <TableCell>{streamDetail.video_codec || 'N/A'}</TableCell>
+                        <TableCell>{streamDetail.video_codec || 'N/A'} / {streamDetail.audio_codec || 'N/A'}</TableCell>
                         <TableCell className="max-w-[220px] text-xs">
                           <QualityReasonValue stream={streamDetail} />
                         </TableCell>
@@ -240,7 +240,7 @@ function ChannelItem({ item, groupType, groupIndex, itemIndex, summaryLabel }) {
                           </TableCell>
                         )}
                         {hasScore && (
-                          <TableCell><StreamScore score={streamDetail.score} breakdown={streamDetail.score_breakdown} /></TableCell>
+                          <TableCell><StreamScore score={streamDetail.score} breakdown={streamDetail.score_breakdown} audioCodec={streamDetail.audio_codec} /></TableCell>
                         )}
                         {hasLoopProbe && (
                           <TableCell>
@@ -510,7 +510,7 @@ function StepContent({ step }) {
                       <TableHead className="h-7 text-[10px] uppercase font-bold text-muted-foreground">Resolution</TableHead>
                       <TableHead className="h-7 text-[10px] uppercase font-bold text-muted-foreground">Rate</TableHead>
                       <TableHead className="h-7 text-[10px] uppercase font-bold text-muted-foreground">Bitrate</TableHead>
-                      <TableHead className="h-7 text-[10px] uppercase font-bold text-muted-foreground">Codec</TableHead>
+                      <TableHead className="h-7 text-[10px] uppercase font-bold text-muted-foreground">Video / Audio</TableHead>
                       <TableHead className="h-7 text-[10px] uppercase font-bold text-muted-foreground">Reason</TableHead>
                       {hasSilentAudio && (
                         <TableHead className="h-7 text-[10px] uppercase font-bold text-muted-foreground">Silent audio</TableHead>
@@ -551,7 +551,7 @@ function StepContent({ step }) {
                           {s.bitrate || '-'}
                         </TableCell>
                         <TableCell className="py-1 text-muted-foreground">
-                          {s.video_codec || '-'}
+                          {s.video_codec || '-'} / {s.audio_codec || '-'}
                         </TableCell>
                         <TableCell className="py-1 max-w-[220px] text-xs">
                           <QualityReasonValue stream={s} />
@@ -570,7 +570,7 @@ function StepContent({ step }) {
                           </TableCell>
                         )}
                         <TableCell className="py-1 text-right font-mono text-xs">
-                          <StreamScore score={s.score} breakdown={s.score_breakdown} />
+                          <StreamScore score={s.score} breakdown={s.score_breakdown} audioCodec={s.audio_codec} />
                         </TableCell>
                         {details.checked_streams.some(s => s.loop_probe_ran) && (
                           <TableCell className="py-1 text-right">
