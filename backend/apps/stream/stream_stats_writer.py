@@ -28,6 +28,11 @@ def _apply_audio_presence(payload: Dict[str, Any], stream_data: Dict[str, Any]) 
         return
     present = stream_data["audio_stream_present"]
     payload["audio_stream_present"] = present
+    if "audio_codec" in stream_data:
+        # A newly selected track can have incomplete metadata. Clear fields
+        # filtered above so older codec bonuses and channel counts cannot leak.
+        for key in _AUDIO_FIELDS:
+            payload.setdefault(key, None)
     if present is False:
         # Dispatcharr merges stats. Clear obsolete audio attributes even when
         # the generic N/A and None filters removed them from the new probe.

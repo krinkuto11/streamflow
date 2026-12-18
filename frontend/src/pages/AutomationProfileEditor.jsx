@@ -15,6 +15,7 @@ import { Separator } from '@/components/ui/separator.jsx'
 import { Checkbox } from '@/components/ui/checkbox.jsx'
 import { Loader2, ArrowLeft, Save, AlertCircle, ArrowUp, ArrowDown, Check, GripVertical } from 'lucide-react'
 import { automationAPI, m3uAPI, playbackStabilityAPI } from '@/services/api.js'
+import { AudioCodecScoring } from '@/components/AudioCodecScoring.jsx'
 import { PlaybackStabilityScoring } from '@/components/PlaybackStability.jsx'
 import { useToast } from '@/hooks/use-toast.js'
 import { cn } from '@/lib/utils'
@@ -801,7 +802,7 @@ export default function AutomationProfileEditor() {
                                                 />
                                             </div>
                                             <div className="space-y-2">
-                                                <Label htmlFor="weight_codec" className="text-xs">Codec Weight</Label>
+                                                <Label htmlFor="weight_codec" className="text-xs">Video Codec Weight</Label>
                                                 <Input
                                                     id="weight_codec"
                                                     type="number"
@@ -841,6 +842,8 @@ export default function AutomationProfileEditor() {
                                                 <p className="text-[10px] text-muted-foreground">Score penalty for looping streams (0 = disabled, min -0.25)</p>
                                             </div>
                                         </div>
+                                        <AudioCodecScoring values={profile.scoring_weights.audio_codecs}
+                                            onChange={value => updateProfile('scoring_weights.audio_codecs', value)} />
                                         <PlaybackStabilityScoring weights={profile.scoring_weights}
                                             recordingEnabled={playbackRecording} loadError={playbackSettingsError}
                                             onChange={(key, value) => updateProfile(`scoring_weights.${key}`, value)} />

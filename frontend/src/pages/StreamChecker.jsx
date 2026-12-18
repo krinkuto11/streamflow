@@ -1025,7 +1025,7 @@ export default function StreamChecker() {
                               <td className="px-3 py-1.5 align-middle text-right text-xs text-muted-foreground whitespace-nowrap">
                                 {showMeasuredSpecs ? (
                                   <div className="flex flex-col items-end gap-0.5">
-                                    <span>{stream.video_codec || 'N/A'} • <span className="text-foreground">{stream.fps || 0} fps </span></span>
+                                    <span>{stream.video_codec || 'N/A'} / {stream.audio_codec || 'N/A'} • <span className="text-foreground">{stream.fps || 0} fps </span></span>
                                     {(stream.resolution || stream.bitrate) && (
                                       <span className="text-[10px] text-muted-foreground/80">
                                         {stream.resolution || 'Unknown'} {stream.bitrate ? `• ${Math.round(stream.bitrate)} kbps` : ''}
@@ -1038,7 +1038,7 @@ export default function StreamChecker() {
                                 ) : '-'}
                               </td>
                               <td className="px-3 py-1.5 align-middle text-right text-xs font-mono">
-                                {(['completed', 'incomplete_bitrate', 'loop_detected'].includes(stream.status)) ? <StreamScore score={stream.score} breakdown={stream.score_breakdown} /> : '-'}
+                                {(['completed', 'incomplete_bitrate', 'loop_detected'].includes(stream.status)) ? <StreamScore score={stream.score} breakdown={stream.score_breakdown} audioCodec={stream.audio_codec} /> : '-'}
                               </td>
                             </tr>
                           )

@@ -1028,6 +1028,8 @@ class CheckerSingleChannelMixin:
                     'resolution': stream_stats.get('resolution', '0x0'),
                     'fps': stream_stats.get('source_fps', 0),
                     'video_codec': stream_stats.get('video_codec', 'N/A'),
+                    'audio_codec': stream_stats.get('audio_codec', 'N/A'),
+                    'audio_stream_present': stream_stats.get('audio_stream_present'),
                     'bitrate_kbps': stream_stats.get('ffmpeg_output_bitrate', 0),
                     'blank_probe_ran': stream_stats.get('blank_probe_ran', False),
                     'blank_detected': stream_stats.get('blank_detected', False),
@@ -1043,7 +1045,11 @@ class CheckerSingleChannelMixin:
                 if analyzed and analyzed.get('score') is not None:
                     score = analyzed.get('score')
                 else:
-                    score = self._calculate_stream_score(score_data)
+                    weights = (profile or {}).get('scoring_weights') or {}
+                    if weights.get('audio_codecs'):
+                        score = self._calculate_stream_score(score_data, scoring_weights=weights)
+                    else:
+                        score = self._calculate_stream_score(score_data)
 
                 # M3U account: use the name already resolved during the check
                 if analyzed and analyzed.get('m3u_account'):
@@ -1061,9 +1067,10 @@ class CheckerSingleChannelMixin:
                     'resolution': formatted_stats['resolution'],
                     'bitrate': formatted_stats['bitrate'],
                     'video_codec': formatted_stats['video_codec'],
+                    'audio_codec': formatted_stats['audio_codec'],
                     'fps': formatted_stats['fps'],
                     'score': score,
-                    'score_breakdown': (analyzed or score_data).get('score_breakdown'),
+                    'score_breakdown': ((analyzed or {}).get('score_breakdown') or score_data.get('score_breakdown')),
                     'm3u_account': m3u_account_name,
                     'hdr_format': extracted_stats.get('hdr_format')
                 }

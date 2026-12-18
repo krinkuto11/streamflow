@@ -1431,6 +1431,11 @@ def _safe_int(value: Any) -> Optional[int]:
         return None
 
 
+def _audio_track_rank(codec: str, is_default: bool) -> int:
+    """Prefer a default track, then a recognized codec. Keep ties in input order."""
+    return 2 if is_default else int(codec != 'N/A')
+
+
 def _ffprobe_media_fallback(
     url: str,
     *,
@@ -1453,7 +1458,7 @@ def _ffprobe_media_fallback(
         (
             'stream=codec_name,codec_type,width,height,avg_frame_rate,'
             'r_frame_rate,bit_rate,pix_fmt,color_space,color_primaries,'
-            'color_transfer,profile,sample_rate,channels,channel_layout:'
+            'color_transfer,profile,sample_rate,channels,channel_layout:stream_disposition=default:'
             'format=bit_rate'
         ),
         '-of', 'json',
@@ -1523,13 +1528,10 @@ def _ffprobe_media_fallback(
         for stream in streams
     ):
         audio_present = False
-    audio = next(
-        (
-            stream for stream in audio_streams
-            if _sanitize_codec_name(stream.get('codec_name')) != 'N/A'
-        ),
-        audio_streams[0] if audio_streams else None,
-    )
+    audio = max(audio_streams, default=None, key=lambda track: _audio_track_rank(
+        _sanitize_codec_name(track.get('codec_name')),
+        isinstance(track.get('disposition'), dict) and track['disposition'].get('default') in (1, '1'),
+    ))
     width = _safe_int(video.get('width')) or 0
     height = _safe_int(video.get('height')) or 0
     video_codec = _sanitize_codec_name(video.get('codec_name'))
@@ -2080,6 +2082,7 @@ def get_stream_info_and_bitrate(
         # missing codec name.
         input_video_seen = False
         input_audio_seen = False
+        selected_audio_rank = -1
 
         for line in output.splitlines():
             progress_time = _parse_ffmpeg_progress_time(line)
@@ -2161,12 +2164,16 @@ def get_stream_info_and_bitrate(
             if in_input_section and 'Stream #' in line and 'Audio:' in line:
                 input_audio_seen = True
                 try:
-                    audio_codec = _extract_codec_from_line(line, 'Audio')
-                    if audio_codec:
-                        audio_codec = _sanitize_codec_name(audio_codec)
-                        if audio_codec != 'N/A':
-                            result_data['audio_codec'] = audio_codec
-                            logger.debug(f"  Audio codec: {result_data['audio_codec']}")
+                    codec_line = line.replace('(default)', '')
+                    audio_codec = _sanitize_codec_name(_extract_codec_from_line(codec_line, 'Audio'))
+                    rank = _audio_track_rank(audio_codec, '(default)' in line)
+                    if rank <= selected_audio_rank:
+                        continue
+                    selected_audio_rank = rank
+                    # Never mix one track's codec with another track's layout.
+                    result_data.update(audio_codec=audio_codec, audio_sample_rate=None,
+                                       audio_channels=None, channel_layout=None, audio_bitrate=None)
+                    logger.debug("  Audio codec: %s", audio_codec)
 
                     sample_rate_match = re.search(r'(\d+)\s*Hz', line)
                     if sample_rate_match:

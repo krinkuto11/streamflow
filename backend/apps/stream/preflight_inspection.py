@@ -27,7 +27,7 @@ def _finite_number(value):
 def _public_score_breakdown(raw, mode):
     if not isinstance(raw, dict) or not isinstance(raw.get('contributions'), dict):
         return None
-    components = {key: raw['contributions'][key] for key in ('bitrate', 'resolution', 'fps', 'codec', 'hdr')
+    components = {key: raw['contributions'][key] for key in ('bitrate', 'resolution', 'fps', 'codec', 'hdr', 'audio')
                   if _finite_number(raw['contributions'].get(key))}
     if not components:
         return None

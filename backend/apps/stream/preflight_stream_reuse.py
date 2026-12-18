@@ -195,6 +195,15 @@ class PreflightStreamReuse:
                 policy_profile = {**profile, "stream_checking": {
                     key: value for key, value in checking.items() if key not in ignored
                 }}
+            # Codec bonuses use the saved measurement without changing how it
+            # was collected. Rank with today's weights even when reusing it.
+            weights = policy_profile.get("scoring_weights")
+            if isinstance(weights, dict):
+                policy_profile = dict(policy_profile)
+                policy_profile.pop("scoring_weights")
+                remaining = {key: value for key, value in weights.items() if key != "audio_codecs"}
+                if remaining:
+                    policy_profile["scoring_weights"] = remaining
             policy_key = fingerprint({"profile": policy_profile, "analysis": analysis_config})
             sources = {str(item["id"]): source_fingerprint(item, accounts) for item in streams}
             with _STATE_LOCK:
