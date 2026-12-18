@@ -122,7 +122,8 @@ def get_m3u_accounts_response(
         payload = {"accounts": accounts, "global_priority_mode": "disabled"}
         if for_profile:
             from apps.stream.provider_checks import current_provider_choices
-            choices, scope = current_provider_choices()
+            from apps.udi.fetcher import UDIFetcher
+            choices, scope = current_provider_choices(UDIFetcher)
             payload["provider_accounts"] = choices
             payload["provider_scope"] = scope
         return jsonify(payload)

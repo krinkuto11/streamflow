@@ -147,10 +147,11 @@ def test_live_choices_must_match_endpoint_before_and_after_fetch(monkeypatch):
         {"id": 1, "name": "First", "is_active": True, "password": "omitted"},
         {"id": 2, "name": "Second", "is_active": False},
     ]
-    monkeypatch.setattr("apps.udi.fetcher.UDIFetcher", lambda: fetcher)
+    factory = Mock(return_value=fetcher)
     monkeypatch.setattr(provider_checks, "dispatcharr_scope", Mock(side_effect=[current, current, current, SCOPE]))
-    assert provider_checks.current_provider_choices() == ([{"id": 1, "name": "First"}], current)
-    assert provider_checks.current_provider_choices() == ([], "")
+    assert provider_checks.current_provider_choices(factory) == ([{"id": 1, "name": "First"}], current)
+    assert provider_checks.current_provider_choices(factory) == ([], "")
+    assert fetcher.fetch_m3u_accounts.call_count == 2
 
 
 def test_basic_preflight_can_reuse_without_parent_detectors(evidence):

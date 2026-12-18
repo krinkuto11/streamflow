@@ -36,15 +36,13 @@ def dispatcharr_scope():
     return _scope(_get_base_url())
 
 
-def current_provider_choices():
+def current_provider_choices(fetcher_factory):
     """Never bind cached names from an earlier connection to the current endpoint."""
-    from apps.udi.fetcher import UDIFetcher
-
     scope = dispatcharr_scope()
     if not scope:
         return [], ""
     try:
-        fetcher = UDIFetcher()
+        fetcher = fetcher_factory()
         if _scope(fetcher.base_url) != scope:
             return [], ""
         accounts = fetcher.fetch_m3u_accounts()
