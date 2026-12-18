@@ -1,6 +1,7 @@
 """Opt-in, report-only audio checks sharing a single Quality Check input."""
 
 import json
+import re
 import shutil
 import subprocess
 from unittest.mock import patch
@@ -190,13 +191,14 @@ def test_only_completed_analysis_propagates_warnings(elapsed):
 
 @pytest.mark.skipif(not shutil.which('ffmpeg'), reason='Requires FFmpeg')
 @pytest.mark.parametrize(('audio', 'warnings', 'stereo_tracks'), [
-    (['0|0.02*sin(2*PI*440*t)'], ['left_silent'], 1),
-    (['0.02*sin(2*PI*440*t)|0'], ['right_silent'], 1),
+    (['0|0.1*sin(2*PI*440*t)'], ['left_silent'], 1),
+    (['0.1*sin(2*PI*440*t)|0'], ['right_silent'], 1),
+    (['0|0.015*sin(2*PI*440*t)'], ['left_silent', 'quiet'], 1),
     (['0|0'], ['quiet'], 1),
     (['0.001*sin(2*PI*440*t)'], ['quiet'], 0),
     (['0.85*sin(2*PI*440*t)'], ['loud'], 0),
     (['0|0|0.2*sin(2*PI*440*t)|0|0|0'], [], 0),
-    (['0|0.02*sin(2*PI*440*t)', '0'], ['left_silent'], 1),
+    (['0|0.1*sin(2*PI*440*t)', '0'], ['left_silent'], 1),
 ])
 def test_real_ffmpeg_stereo_levels_loudness_and_unchanged_transport(audio, warnings, stereo_tracks):
     ffmpeg = ['ffmpeg', '-hide_banner', '-nostdin']
@@ -216,9 +218,16 @@ def test_real_ffmpeg_stereo_levels_loudness_and_unchanged_transport(audio, warni
     result = detector.measure(measured.stderr.decode(), audio_present=True, incomplete=False)
     report = result['audio_health']
     assert report['reason'] == 'none', measured.stderr.decode()
+    # Lossy AAC can overshoot full scale with some FFmpeg builds. Test the
+    # flag against the independently measured peak, keeping the loud check.
+    if warnings == ['loud']:
+        peaks = re.findall(r'Peak level dB: (-?[0-9.]+)', measured.stderr.decode())
+        assert peaks
+        if max(map(float, peaks)) >= 0:
+            warnings = [*warnings, 'full_scale']
     assert report['warnings'] == warnings
     assert report['stereo_tracks'] == stereo_tracks
-    assert result['silent_audio_detected'] is ('quiet' in warnings)
+    assert result['silent_audio_detected'] is (warnings == ['quiet'])
     if audio == ['0|0']:
         assert report['mean_dbfs'] is report['peak_dbfs'] is report['integrated_lufs'] is None
     else:
