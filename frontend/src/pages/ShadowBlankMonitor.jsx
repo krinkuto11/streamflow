@@ -511,7 +511,7 @@ export default function ShadowBlankMonitor() {
         </Card>
       </div>
 
-      <div className="grid min-w-0 gap-4 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]">
+      <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]">
         <Card className="w-[calc(100vw-3rem)] min-w-0 max-w-full overflow-hidden sm:w-full">
           <CardHeader>
             <CardTitle>Configuration</CardTitle>
@@ -830,11 +830,11 @@ export default function ShadowBlankMonitor() {
           </CardContent>
         </Card>
 
-        <div className="space-y-4">
+        <div className="min-w-0 space-y-4">
           <Card>
             <CardHeader>
               <CardTitle>Watched Now</CardTitle>
-              <CardDescription>Channels with active non-watcher clients</CardDescription>
+              <CardDescription>Channels selected for monitoring in the last scan</CardDescription>
             </CardHeader>
             <CardContent>
               {watchedChannels.length === 0 ? (
@@ -873,12 +873,12 @@ export default function ShadowBlankMonitor() {
                     const nextProbeAt = channel.next_probe_at
                     return (
                       <div key={channel.channel_ref} className="rounded-md border p-3">
-                        <div className="flex items-center justify-between gap-3">
+                        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                           <div className="min-w-0">
                             <p className="truncate text-sm font-medium">{channel.channel_name || channel.channel_ref}</p>
                             <p className="mt-1 truncate font-mono text-xs text-muted-foreground">{channel.channel_ref}</p>
                           </div>
-                          <div className="flex shrink-0 flex-wrap justify-end gap-2">
+                          <div className="flex flex-wrap gap-2 sm:shrink-0 sm:justify-end">
                             <Badge variant="outline">{formatViewerClientCount(channel.real_client_count)}</Badge>
                             {(channel.watcher_client_count || 0) > 0 && (
                               <Badge variant="secondary">{formatWatcherClientCount(channel.watcher_client_count)}</Badge>
