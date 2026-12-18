@@ -1,4 +1,5 @@
 import { ProfileScoreOptions } from '@/components/ProfileScoreOptions.jsx'
+import { ProviderOverrides } from '@/components/ProviderOverrides.jsx'
 import { SilentAudioSettings } from '@/components/SilentAudioSettings.jsx'
 import { AudioHealthSettings } from '@/components/AudioHealthSettings.jsx'
 import { prepareSilentAudioSettings, silentAudioDefaults } from '@/lib/silent-audio.js'
@@ -45,6 +46,7 @@ const DEFAULT_PROFILE = {
         blank_check_enabled: false,
         freeze_check_enabled: false,
         require_audio_track: false,
+        provider_overrides: {},
         ...silentAudioDefaults,
         stream_limit: 0,
         provider_stream_limit: 0,
@@ -89,6 +91,9 @@ export default function AutomationProfileEditor() {
     const [saving, setSaving] = useState(false)
     const [profile, setProfile] = useState(null)
     const [m3uAccounts, setM3uAccounts] = useState([])
+    const [providerAccounts, setProviderAccounts] = useState([])
+    const [providerScope, setProviderScope] = useState(null)
+    const [providerDraft, setProviderDraft] = useState(null)
     const [activeStep, setActiveStep] = useState('m3u_update')
     const [playbackRecording, setPlaybackRecording] = useState(false)
     const [playbackSettingsError, setPlaybackSettingsError] = useState(false)
@@ -111,8 +116,11 @@ export default function AutomationProfileEditor() {
         try {
             setLoading(true)
             // Fetch M3U accounts for the selection list
-            const m3uResponse = await m3uAPI.getAccounts()
+            const m3uResponse = await m3uAPI.getAccounts({ params: { provider_checks: 1 } })
             setM3uAccounts(m3uResponse.data.accounts || [])
+            setProviderAccounts(m3uResponse.data.provider_accounts || [])
+            setProviderScope(m3uResponse.data.provider_scope)
+            setProviderDraft(null)
 
             if (profileId === 'new') {
                 setProfile({ ...DEFAULT_PROFILE })
@@ -195,7 +203,19 @@ export default function AutomationProfileEditor() {
         })
     }
 
+    const hasPendingProviderChanges = () => {
+        if (!providerDraft?.dirty) return false
+        setActiveStep('stream_checking')
+        toast({
+            title: "Pending provider overrides",
+            description: "In Provider Overrides, choose Apply to selection or Cancel before continuing.",
+            variant: "destructive",
+        })
+        return true
+    }
+
     const handleSave = async () => {
+        if (hasPendingProviderChanges()) return
         if (!profile.name) {
             toast({
                 title: "Validation Error",
@@ -252,6 +272,7 @@ export default function AutomationProfileEditor() {
     }
 
     const handleStepEnabledChange = (checked) => {
+        if (activeStep === 'stream_checking' && !checked && hasPendingProviderChanges()) return
         if (activeStep === 'm3u_update' && checked) {
             setProfile(prev => ({
                 ...prev,
@@ -338,6 +359,7 @@ export default function AutomationProfileEditor() {
                         return (
                             <div key={step.id} className="flex flex-col items-center">
                                 <button
+                                    id={`configure-${step.id}`}
                                     aria-label={`Configure ${step.label}`}
                                     aria-pressed={active}
                                     onClick={() => setActiveStep(step.id)}
@@ -351,17 +373,17 @@ export default function AutomationProfileEditor() {
                                 >
                                     {enabled ? <Check className="h-5 w-5" /> : <span className="text-sm font-bold">{index + 1}</span>}
                                 </button>
-                                <div className="mt-3 text-center">
-                                    <p className={cn(
-                                        "text-sm font-medium transition-colors",
+                                <label htmlFor={`configure-${step.id}`} className="mt-3 cursor-pointer text-center">
+                                    <span className={cn(
+                                        "block text-sm font-medium transition-colors",
                                         active ? "text-primary" : "text-muted-foreground"
                                     )}>
                                         {step.label}
-                                    </p>
-                                    <p className="text-[10px] text-muted-foreground uppercase tracking-wider hidden md:block">
+                                    </span>
+                                    <span className="text-[10px] text-muted-foreground uppercase tracking-wider hidden md:block">
                                         {step.sublabel}
-                                    </p>
-                                </div>
+                                    </span>
+                                </label>
                             </div>
                         )
                     })}
@@ -592,6 +614,15 @@ export default function AutomationProfileEditor() {
                                             <AudioHealthSettings
                                                 settings={profile.stream_checking}
                                                 onChange={(key, value) => updateProfile(`stream_checking.${key}`, value)}
+                                            />
+
+                                            <ProviderOverrides
+                                                accounts={providerAccounts}
+                                                scope={providerScope}
+                                                overrides={profile.stream_checking.provider_overrides}
+                                                draft={providerDraft}
+                                                onDraftChange={setProviderDraft}
+                                                onChange={value => updateProfile('stream_checking.provider_overrides', value)}
                                             />
 
                                             <div className="space-y-2">

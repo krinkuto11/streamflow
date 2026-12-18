@@ -42,6 +42,7 @@ def create_concurrent_progress(
     total_streams,
     update_run_progress,
     preview_silence=None,
+    plans=None,
 ):
     """Bind callbacks to existing run values; no copied state or additional locks."""
     self = service
@@ -174,7 +175,13 @@ def create_concurrent_progress(
             completed_count[0] = completed
             if stream_id in stream_statuses:
                 stream_status = dict(stream_statuses[stream_id])
+                if 'provider_check' in result:
+                    stream_status['provider_check'] = dict(result['provider_check'])
                 if result.get('provider_limit_skipped'):
+                    if 'provider_wait_s' in result and 'provider_check' in stream_status:
+                        stream_status['provider_check'] = {
+                            **stream_status['provider_check'], 'wait_s': result['provider_wait_s'],
+                        }
                     reason_detail = result.get('reason_detail')
                     skipped_reason = result.get('skipped_reason') or reason_detail
                     stream_status['status'] = (
@@ -208,7 +215,7 @@ def create_concurrent_progress(
                     dead_result = self._is_stream_dead(
                         result,
                         channel_id,
-                        threshold_config=_threshold_config,
+                        threshold_config=plans[stream_id].thresholds if plans else _threshold_config,
                     )
                     if preview_silence:
                         dead_result = preview_silence(result, stream_status, dead_result)

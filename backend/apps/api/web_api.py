@@ -1333,6 +1333,7 @@ def get_m3u_accounts_endpoint():
     return get_m3u_accounts_response(
         get_m3u_accounts=get_m3u_accounts,
         has_custom_streams=has_custom_streams,
+        for_profile=request.args.get("provider_checks") == "1",
     )
 
 

@@ -1,3 +1,4 @@
+import { ProviderCheckResult } from '@/components/ProviderCheckResult.jsx'
 import { StreamScore } from '@/components/StreamScore.jsx'
 import { NetworkText } from '@/components/NetworkPrivacy.jsx'
 import { useEffect, useState } from 'react'
@@ -61,6 +62,7 @@ export function PreflightStreamDetails({ event }) {
                     <p className="break-words font-medium"><NetworkText>{stream.stream_name || `Stream ${stream.stream_id ?? 'unknown'}`}</NetworkText></p>
                     <p className="break-words text-xs text-muted-foreground">{stream.provider_name || (stream.provider_id ? `Provider ${stream.provider_id}` : 'Provider unavailable')} · ID {stream.stream_id ?? 'unknown'}</p>
                     <div className="flex flex-wrap gap-1"><Badge variant={status.variant}>{status.label}</Badge><Badge variant="outline">{preflightAction(stream)}</Badge></div>
+                    <ProviderCheckResult stream={stream} />
                     {stream.reason && <p className="break-words text-xs text-muted-foreground"><NetworkText>{stream.reason.replaceAll('_', ' ')}</NetworkText></p>}
                     {stream.measurement_source !== 'current_check' && <p className="text-xs text-muted-foreground">{stream.measurement_source === 'previous_measurement' ? 'Previous measurement · not rechecked' : 'No current measurement'}</p>}
                     {preflightMeasurementTime(stream.measurement_checked_at) && <p className="text-xs text-muted-foreground">Previous successful check: {preflightMeasurementTime(stream.measurement_checked_at)}</p>}

@@ -2978,9 +2978,8 @@ class SmartStreamScheduler:
                         if acquired_profile or account_id is not None:
                             runtime_params['preempt_check'] = preempt_check
 
-                        STREAM_OPERATION_TIMINGS.record(
-                            'provider_wait', time.monotonic() - wait_started,
-                        )
+                        provider_wait = time.monotonic() - wait_started
+                        STREAM_OPERATION_TIMINGS.record('provider_wait', provider_wait)
                         wait_recorded = True
                         with STREAM_OPERATION_TIMINGS.measure('analysis'):
                             result = check_function(
@@ -2990,6 +2989,8 @@ class SmartStreamScheduler:
                                 **runtime_params
                             )
                         if isinstance(result, dict):
+                            if "provider_check" in result:
+                                result["provider_check"]["wait_s"] = round(provider_wait, 3)
                             # Credential-rewritten URLs are probe-only. Persisted,
                             # returned, and callback-visible results must retain
                             # the canonical raw URL associated with the stream.
@@ -3016,7 +3017,10 @@ class SmartStreamScheduler:
                         return result
                     finally:
                         if not wait_recorded:
-                            STREAM_OPERATION_TIMINGS.record('provider_wait', time.monotonic() - wait_started)
+                            provider_wait = time.monotonic() - wait_started
+                            STREAM_OPERATION_TIMINGS.record('provider_wait', provider_wait)
+                            if isinstance(result, dict) and result.get('provider_limit_skipped'):
+                                result['provider_wait_s'] = round(provider_wait, 3)
                         finalize_completion()
 
                 # Submit to executor
