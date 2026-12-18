@@ -365,16 +365,7 @@ class CheckerConcurrentChannelMixin:
 
             def reusable_measurement(source):
                 plan = plans[source.get('id') or source.get('stream_id')]
-                stats = self._load_stream_stats_blob(source) if 'stream_stats' in source else source
-                if plan.thresholds.get('require_audio_track') and stats.get('audio_stream_present') is not True:
-                    return False
-                for kind in ('blank', 'freeze'):
-                    if plan.params[kind + '_check_enabled'] and (
-                        not stats.get(kind + '_probe_ran') or stats.get('visual_probe_completed') is not True
-                    ):
-                        return False
-                return (not plan.policy and plan.matches(stats)
-                        and not self._is_stream_dead(source, channel_id, plan.thresholds)[0])
+                return not self._is_stream_dead(source, channel_id, plan.thresholds)[0]
 
             reuse_check = None
             if run_mode == 'teamarr_preflight' and preflight_context is not None:
@@ -385,7 +376,7 @@ class CheckerConcurrentChannelMixin:
                     preflight_context, channel=channel_data, streams=streams,
                     profile=profile, analysis_config=self.config.get('stream_analysis', {}),
                     accounts=reuse_accounts,
-                    is_good=reusable_measurement,
+                    is_good=reusable_measurement, plans=plans,
                     is_dead=lambda stream: self._preflight_source_is_dead(stream, udi, reuse_accounts),
                 )
                 if reuse_check is not None:
@@ -630,11 +621,12 @@ class CheckerConcurrentChannelMixin:
                     return result
                 if 'audio_health' in sample:
                     stream_status['audio_health'] = sample['audio_health']
-                silence_policy = plans[source['id']].policy
+                plan = plans[source['id']]
+                silence_policy = plan.policy
                 if not silence_policy:
                     return result
                 preview = dict(sample)
-                failure = silence_policy.evaluate(preview, source, self._load_stream_stats_blob(source))
+                failure = silence_policy.evaluate(preview, source, plan.evidence(self._load_stream_stats_blob(source)))
                 for field in SILENT_AUDIO_REPORT_FIELDS:
                     if field in preview:
                         stream_status[field] = preview[field]
@@ -840,7 +832,7 @@ class CheckerConcurrentChannelMixin:
                         silence_failure = None
                         if silence_policy and source:
                             silence_failure = silence_policy.evaluate(
-                                analyzed, source, self._load_stream_stats_blob(source), cached=True,
+                                analyzed, source, plan.evidence(self._load_stream_stats_blob(source)), cached=True,
                             )
                         else:
                             # Capacity skips can carry the full stored stats of
@@ -864,7 +856,7 @@ class CheckerConcurrentChannelMixin:
                     is_dead, dead_reason = dead_result
                     previous_stats = None
                     if silence_policy and source:
-                        previous_stats = self._load_stream_stats_blob(source)
+                        previous_stats = plan.evidence(self._load_stream_stats_blob(source))
                         silence_failure = silence_policy.evaluate(analyzed, source, previous_stats)
                         if silence_failure:
                             # Demotion is a ranking failure only. Independent
@@ -1063,7 +1055,7 @@ class CheckerConcurrentChannelMixin:
                     plan = plans[stream_id]
                     silence_policy = plan.policy
                     silence_failure = silence_policy.evaluate(
-                        cached_analyzed, stream, stream_stats, cached=True,
+                        cached_analyzed, stream, plan.evidence(stream_stats), cached=True,
                     ) if silence_policy else None
                     self._classify_cached_for_ranking(
                         cached_analyzed, channel_id, plan.thresholds, silence_failure=silence_failure,

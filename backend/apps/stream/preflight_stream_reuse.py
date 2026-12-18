@@ -102,7 +102,7 @@ def source_fingerprint(stream, accounts):
     })
 
 
-def complete_measurement(source, profile, is_good):
+def complete_measurement(source, profile, is_good, plans=None):
     facts = stats_blob(source)
     if any(facts.get(key) for key in _FLAGS):
         return False
@@ -126,6 +126,11 @@ def complete_measurement(source, profile, is_good):
     except (ValueError, TypeError):
         return False
     checking = profile.get("stream_checking") or {}
+    if plans is not None:
+        plan = plans.get(source.get("id") or source.get("stream_id"))
+        if not plan or plan.policy or not plan.matches(facts):
+            return False
+        checking = {**plan.params, "require_audio_track": plan.thresholds.get("require_audio_track")}
     # Unknown audio is not a failure, but it cannot prove that a required
     # track exists. Check both the original probe and the latest stored stats.
     if checking.get("require_audio_track") is True and facts.get("audio_stream_present") is not True:
@@ -167,7 +172,7 @@ class PreflightStreamReuse:
                 continue
         return dict(sorted(valid.items(), key=lambda item: item[1]["measured_at"], reverse=True)[:MAX_ENTRIES])
 
-    def prepare(self, context, channel, streams, profile, analysis_config, accounts, is_good, is_dead):
+    def prepare(self, context, channel, streams, profile, analysis_config, accounts, is_good, is_dead, plans=None):
         try:
             now = self.clock()
             if not context or not profile or not isinstance(accounts, list):
@@ -184,10 +189,14 @@ class PreflightStreamReuse:
             # Saving an older profile can materialize the new default-off field.
             # Keep its existing evidence valid without mutating the profile.
             checking = profile.get("stream_checking") or {}
-            if checking.get("silent_audio_check_enabled"):
+            if checking.get("silent_audio_check_enabled") and (
+                plans is None or all(plan.policy for plan in plans.values())
+            ):
                 # Each confirmation needs decoded samples from a fresh check.
                 return None
             ignored = {key for key in checking if key.startswith("silent_audio_")}
+            if not checking.get("provider_overrides"):
+                ignored.add("provider_overrides")
             if not checking.get("audio_health_enabled"):
                 ignored.update(key for key in checking if key.startswith("audio_health_"))
             if checking.get("require_audio_track") is False:
@@ -218,18 +227,19 @@ class PreflightStreamReuse:
                     continue
                 if (entry.get("source") == sources[sid] and entry.get("policy") == policy_key
                         and 0 <= now - float(entry["measured_at"]) < context["max_age_seconds"]
-                        and complete_measurement(stream, profile, is_good)
+                        and complete_measurement(stream, profile, is_good, plans)
                         and entry.get("measurement") == measurement_fingerprint(stream)):
                     reused[stream["id"]] = entry["measured_at"]
             return ReuseCheck(self, context, event_key, policy_key, sources, streams,
-                              profile, is_good, reused, now)
+                              profile, is_good, reused, now, plans)
         except Exception:
             logger.warning("Preflight success evidence unavailable; checking streams normally")
             return None
 
 
 class ReuseCheck:
-    def __init__(self, store, context, event_key, policy_key, sources, streams, profile, is_good, reused, started_at):
+    def __init__(self, store, context, event_key, policy_key, sources, streams, profile, is_good, reused, started_at, plans=None):
+        self.plans = plans
         self.store, self.context, self.event_key, self.policy_key = store, context, event_key, policy_key
         self.sources, self.profile, self.is_good = sources, profile, is_good
         self.reused, self.started_at = reused, started_at
@@ -249,7 +259,7 @@ class ReuseCheck:
                     key = self.event_key + ":" + str(sid)
                     entries.pop(key, None)
                     source = self.sources.get(str(sid))
-                    if source and sid not in dead_ids and complete_measurement(item, self.profile, self.is_good):
+                    if source and sid not in dead_ids and complete_measurement(item, self.profile, self.is_good, self.plans):
                         entries[key] = {
                             "source": source, "policy": self.policy_key,
                             "measurement": measurement_fingerprint(item),

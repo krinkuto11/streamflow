@@ -2416,12 +2416,12 @@ class TeamarrPreflightService:
             },
         )
 
-    def prepare_stream_reuse(self, context, *, channel, streams, profile, analysis_config, accounts, is_good, is_dead):
+    def prepare_stream_reuse(self, context, *, channel, streams, profile, analysis_config, accounts, is_good, is_dead, plans=None):
         """Resolve evidence at execution time, after the checker refreshes sources."""
         if not self.get_config().get("skip_known_good_streams"):
             return None
         return self._stream_reuse.prepare(context, channel, streams, profile,
-                                          analysis_config, accounts, is_good, is_dead)
+                                          analysis_config, accounts, is_good, is_dead, plans=plans)
 
     def _run_check(self, key: str, event: Dict[str, Any], config: Dict[str, Any]) -> None:
         try:

@@ -178,6 +178,10 @@ def create_concurrent_progress(
                 if 'provider_check' in result:
                     stream_status['provider_check'] = dict(result['provider_check'])
                 if result.get('provider_limit_skipped'):
+                    if 'provider_wait_s' in result and 'provider_check' in stream_status:
+                        stream_status['provider_check'] = {
+                            **stream_status['provider_check'], 'wait_s': result['provider_wait_s'],
+                        }
                     reason_detail = result.get('reason_detail')
                     skipped_reason = result.get('skipped_reason') or reason_detail
                     stream_status['status'] = (

@@ -24,12 +24,39 @@ _BASIC = {
 }
 
 
+def _scope(url):
+    endpoint = str(url or "").strip().rstrip("/")
+    return hashlib.sha256(endpoint.encode()).hexdigest() if endpoint else ""
+
+
 def dispatcharr_scope():
     """Guard against applying the same account numbers on another endpoint."""
     from apps.core.auth import _get_base_url
 
-    url = str(_get_base_url() or "").strip().rstrip("/")
-    return hashlib.sha256(url.encode()).hexdigest() if url else ""
+    return _scope(_get_base_url())
+
+
+def current_provider_choices():
+    """Never bind cached names from an earlier connection to the current endpoint."""
+    from apps.udi.fetcher import UDIFetcher
+
+    scope = dispatcharr_scope()
+    if not scope:
+        return [], ""
+    try:
+        fetcher = UDIFetcher()
+        if _scope(fetcher.base_url) != scope:
+            return [], ""
+        accounts = fetcher.fetch_m3u_accounts()
+        if not accounts or dispatcharr_scope() != scope:
+            return [], ""
+        return [
+            {"id": a["id"], "name": a.get("name")} for a in accounts
+            if a.get("is_active") is True
+        ], scope
+    except Exception:
+        # The rest of the profile can still be edited during a Dispatcharr outage.
+        return [], ""
 
 
 def validate_overrides(value):
@@ -72,6 +99,9 @@ class ProbePlan:
         # Pre-upgrade default checks have no key. Never reuse them as an override.
         previous = stats.get("provider_check_fingerprint")
         return previous == self.fingerprint if previous else self.report["mode"] == "standard"
+
+    def evidence(self, stats):
+        return stats if self.matches(stats) else {}
 
     def run(self, analyze, kwargs, *, recheck=False):
         kwargs = dict(kwargs)

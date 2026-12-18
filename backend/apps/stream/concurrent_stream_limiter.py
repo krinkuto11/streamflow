@@ -3017,7 +3017,10 @@ class SmartStreamScheduler:
                         return result
                     finally:
                         if not wait_recorded:
-                            STREAM_OPERATION_TIMINGS.record('provider_wait', time.monotonic() - wait_started)
+                            provider_wait = time.monotonic() - wait_started
+                            STREAM_OPERATION_TIMINGS.record('provider_wait', provider_wait)
+                            if isinstance(result, dict) and result.get('provider_limit_skipped'):
+                                result['provider_wait_s'] = round(provider_wait, 3)
                         finalize_completion()
 
                 # Submit to executor

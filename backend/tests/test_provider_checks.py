@@ -8,6 +8,7 @@ from apps.api.schemas import _normalize_profile_payload, ValidationError
 from apps.stream import provider_checks, stream_checker_service
 from apps.stream.checker.bitrate import CheckerBitrateMixin
 from tests.test_audio_cached_ranking import cached_channel  # noqa: F401
+from tests.test_preflight_stream_reuse import evidence, measured  # noqa: F401
 from tests.test_silence_policy import channel, measurement, probe  # noqa: F401
 
 
@@ -136,3 +137,46 @@ def test_mixed_channel_uses_one_scheduler_and_independent_classification(channel
     assert result.rows[1]["status"] == "completed"
     assert result.rows[2]["quality_reason_detail"] == "no_audio_track"
     assert result.sent[1]["provider_check_fingerprint"] != result.sent[2]["provider_check_fingerprint"]
+
+
+def test_live_choices_must_match_endpoint_before_and_after_fetch(monkeypatch):
+    address = "https://example.invalid"
+    current = provider_checks._scope(address)
+    fetcher = Mock(base_url=address + "/")
+    fetcher.fetch_m3u_accounts.return_value = [
+        {"id": 1, "name": "First", "is_active": True, "password": "omitted"},
+        {"id": 2, "name": "Second", "is_active": False},
+    ]
+    monkeypatch.setattr("apps.udi.fetcher.UDIFetcher", lambda: fetcher)
+    monkeypatch.setattr(provider_checks, "dispatcharr_scope", Mock(side_effect=[current, current, current, SCOPE]))
+    assert provider_checks.current_provider_choices() == ([{"id": 1, "name": "First"}], current)
+    assert provider_checks.current_provider_choices() == ([], "")
+
+
+def test_basic_preflight_can_reuse_without_parent_detectors(evidence):
+    config = evidence["profile"]["stream_checking"]
+    config.update(silent_audio_check_enabled=True, require_audio_track=True, blank_check_enabled=True,
+                  freeze_check_enabled=True, provider_overrides=rules({"mode": "basic"}, "2"))
+    sources = evidence["streams"]
+    resolved = provider_checks.build_plans(sources, config, "tv", {}, {}, True)
+    signature = resolved[1].fingerprint
+    sources[0]["stream_stats"]["provider_check_fingerprint"] = signature
+    prepare = evidence["prepare"]
+    run = prepare(plans=resolved)
+    assert run.target_ids == [1]
+    run.finish([measured(provider_check_fingerprint=signature)], {1}, set())
+    assert prepare(plans=resolved).target_ids == []
+    sources[0]["stream_stats"]["provider_check_fingerprint"] = "stale"
+    assert prepare(plans=resolved).target_ids == [1]
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_audio_diagnostics_can_run_independently_of_silence(enabled):
+    custom = {"mode": "custom", "silent_audio_check_enabled": False, "audio_health_enabled": enabled}
+    plan = plans(custom)[1]
+    assert plan.policy is None
+    probe_call = Mock(return_value={})
+    plan.run(probe_call, {"silence_config": {"silent_audio_check_enabled": True}})
+    settings = probe_call.call_args.kwargs.get("silence_config", {})
+    assert not settings.get("silent_audio_check_enabled")
+    assert bool(settings.get("audio_health_enabled")) is enabled

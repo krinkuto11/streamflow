@@ -91,6 +91,7 @@ export default function AutomationProfileEditor() {
     const [saving, setSaving] = useState(false)
     const [profile, setProfile] = useState(null)
     const [m3uAccounts, setM3uAccounts] = useState([])
+    const [providerAccounts, setProviderAccounts] = useState([])
     const [providerScope, setProviderScope] = useState(null)
     const [providerDraft, setProviderDraft] = useState(null)
     const [activeStep, setActiveStep] = useState('m3u_update')
@@ -115,9 +116,10 @@ export default function AutomationProfileEditor() {
         try {
             setLoading(true)
             // Fetch M3U accounts for the selection list
-            const m3uResponse = await m3uAPI.getAccounts()
+            const m3uResponse = await m3uAPI.getAccounts({ params: { provider_checks: 1 } })
             setM3uAccounts(m3uResponse.data.accounts || [])
-            setProviderScope(m3uResponse.headers?.['x-dispatcharr-scope'])
+            setProviderAccounts(m3uResponse.data.provider_accounts || [])
+            setProviderScope(m3uResponse.data.provider_scope)
             setProviderDraft(null)
 
             if (profileId === 'new') {
@@ -615,7 +617,7 @@ export default function AutomationProfileEditor() {
                                             />
 
                                             <ProviderOverrides
-                                                accounts={m3uAccounts}
+                                                accounts={providerAccounts}
                                                 scope={providerScope}
                                                 overrides={profile.stream_checking.provider_overrides}
                                                 draft={providerDraft}
