@@ -34,7 +34,7 @@ describe('Playback Stability controls and evidence', () => {
       { ...source, stream_id: 2, provider_id: 7, provider_name: 'South', observed_seconds: 1200 },
     ]
     const html = renderToStaticMarkup(<PlaybackStabilityHistory status={{ enabled: true, streams }} />)
-    expect([...html.matchAll(/<button[^>]*>([^<]+)<svg/g)].map(match => match[1])).toEqual([
+    expect([...html.matchAll(/<th [^>]*><button[^>]*>([^<]+)/g)].map(match => match[1])).toEqual([
       'Stream source', 'Provider', 'Observed', 'Stalled', 'Failovers', 'Stability',
     ])
     expect(html).toMatch(/Sports HD<\/td><td[^>]*>North \(3\)<\/td><td>10 min/)

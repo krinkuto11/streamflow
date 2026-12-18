@@ -25,6 +25,24 @@ describe('conditional status revalidation', () => {
     expect(request(cache).headers['If-None-Match']).toBeUndefined()
   })
 
+  it('preserves cached and pending reads across history searches but invalidates on settings writes', () => {
+    const cache = new ConditionalStatusCache()
+    const data = { active: true }
+    cache.accept(response(request(cache), data))
+    const pending = request(cache)
+    const search = cache.prepare({ method: 'post', url: '/playback-stability/history' })
+    expect(search._statusCache).toBeUndefined()
+    cache.accept(response(search, { streams: [] }))
+    expect(cache.accept({ config: pending, status: 304 }).data).toBe(data)
+    expect(request(cache).headers['If-None-Match']).toBe('"one"')
+
+    const update = cache.prepare({ method: 'put', url: '/playback-stability/config' })
+    expect(request(cache).headers['If-None-Match']).toBeUndefined()
+    const duringUpdate = request(cache)
+    cache.accept(response(update, {}))
+    expect(cache.accept(response(duringUpdate, { old: true }))).toBeNull()
+  })
+
   it('supports older endpoints and separates auth contexts with bounded storage', () => {
     const cache = new ConditionalStatusCache(1)
     cache.accept(response(request(cache), { value: 1 }))

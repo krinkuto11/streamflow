@@ -12,8 +12,8 @@ The **Provider** column next to **Stream source** shows the current Dispatcharr 
 account name and ID, for example `North (3)`. If the name is unavailable, the table
 shows `Unknown (3)`. A dash means the source has no usable account ID.
 
-Search by stream name, provider name or account ID. For an exact account ID,
-include the parentheses, such as `(3)`. Search ignores case and covers the
+Search by stream name, provider name or account ID. Include the parentheses
+to distinguish `(3)` from `(30)`. Search ignores case and covers the
 entire retained history, including sources on other pages.
 
 Select a column heading to sort, then select it again to reverse the order.

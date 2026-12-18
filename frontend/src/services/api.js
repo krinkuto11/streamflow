@@ -28,8 +28,6 @@ api.interceptors.request.use(
 // Response interceptor for error handling
 api.interceptors.response.use(
   (response) => {
-    const method = (response.config?.method || 'get').toLowerCase();
-    if (!['get', 'head', 'options'].includes(method)) statusCache.clear();
     const accepted = statusCache.accept(response);
     if (accepted) return accepted;
     const headers = axios.AxiosHeaders.from(response.config.headers);
