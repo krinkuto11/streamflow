@@ -185,6 +185,33 @@ Streams From Channel** is off. To allow recovery after removal, enable
 With the removal policy active, recovery requires a fresh measurement that
 clears the silence condition. A missing track does not prove recovery.
 
+### Audio health
+
+Open **Settings → Profiles**, choose the pencil next to a profile and open
+**Stream Checking → Audio health**. This optional **Report Only** feature is
+off by default. It runs independently of **Detect silent audio** and
+**Require an audio track**. Warnings have no effect on ranking, silence
+confirmations or channel membership.
+
+| Check | Default when enabled | What to look for |
+|---|---|---|
+| One-sided stereo silence | On | One side stays at or below −50 dBFS for the entire sample and the other peaks above −40 dBFS. Only explicitly identified stereo pairs qualify. |
+| Mean and peak levels | On | The highest track mean (RMS) falls below −40 or rises above −9 dBFS, or a sample peak reaches 0 dBFS. A peak warning alone does not establish clipping. |
+| Integrated loudness (LUFS) | Off | Measure loudness over the sampled window using EBU R128. This costs extra CPU and gives no warning. A signal below the loudness gate has no LUFS value. |
+
+Review **Audio health** in **Changelog** or the stream row during a Quality
+Check. If there are multiple tracks, each level is the highest measured
+across tracks. A single stereo pair can trigger a left or right warning.
+Listen before making changes because pauses and intentional panning can
+affect short samples.
+
+The checks share the normal FFmpeg input and decode each audio track once,
+even with silence detection enabled. They need a complete sample of at least
+three seconds. Missing audio, uncertain layouts for the stereo check and
+incomplete measurements produce no corresponding warnings. A cached score
+does not supply a fresh report. A filter startup failure can trigger the
+ordinary probe retry without the optional audio filters.
+
 ---
 
 ## Parallel checking

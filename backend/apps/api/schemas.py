@@ -4,6 +4,7 @@ from typing import Any, Dict, List, Optional
 
 from apps.core.exceptions import ValidationError
 from apps.stream.audio_codec_scoring import normalize_scoring_weights
+from apps.stream.audio_health import DEFAULTS as AUDIO_HEALTH_DEFAULTS
 from apps.stream.silence_settings import normalize_silence_settings
 
 
@@ -106,6 +107,7 @@ def _normalize_profile_payload(data: Dict[str, Any]) -> Dict[str, Any]:
         "treat_freeze_as_dead",
         "require_audio_track",
         "silent_audio_check_enabled",
+        *AUDIO_HEALTH_DEFAULTS,
     ):
         if bool_field not in normalized_stream_checking:
             continue
