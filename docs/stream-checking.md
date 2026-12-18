@@ -6,6 +6,37 @@ Stream checking is the third step of the automation pipeline. It uses ffmpeg to 
 
 ---
 
+## Provider overrides
+
+Open **Settings ? Profiles ? Edit profile ? Stream Checking ? Provider Overrides**.
+Select one or more accounts, choose a mode, click **Apply to selection**, then
+**Save Changes**. All sources can share one profile and one schedule. The same
+rules apply to scheduled checks, manual channel checks and Teamarr preflight,
+even when a channel has streams from several accounts.
+
+- **Standard** removes the exception and uses the shared settings.
+- **Basic** samples 15 seconds for availability, resolution, frame rate, bitrate
+  and codecs. It skips black screens, frozen pictures, silence detection, audio health and the
+  audio track requirement. The shared bitrate recheck policy still applies.
+- **Custom** lets each switch inherit its current setting or turn on or off.
+  Leave the sample length, timeout and retry count empty to inherit them.
+  Choose CPU only or the configured accelerator for individual accounts.
+  A serial bitrate recheck uses the same duration, timeout and hardware choice
+  without repeating visual or audio analysis.
+
+Assignments follow Dispatcharr M3U account IDs. Renaming a provider keeps its
+settings. New accounts inherit Standard. Remove unavailable entries in the
+editor. A changed Dispatcharr endpoint disables existing assignments until
+you clear and reassign them. If you rebuild an instance at the same address,
+review the IDs before running the profile.
+
+Provider capacity, viewer priority and ranking rules still apply. Expand the
+check mode in **Stream Checker** progress or **Changelog** stream details for
+the target, measured media duration when available, skipped checks, retries,
+capacity wait and phase timings. Analysis time includes retries and overlapping
+work. The phase times do not add up to a total. A changed measurement invalidates
+the affected source's grace-period evidence. Older history has no timing badge.
+
 ## Quality checking
 
 Quality probes accept HTTP, HTTPS, RTMP, RTMPS, RTSP and RTSPS sources, including

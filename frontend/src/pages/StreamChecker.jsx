@@ -1,4 +1,5 @@
 import { StreamScore } from '@/components/StreamScore.jsx'
+import { ProviderCheckResult } from '@/components/ProviderCheckResult.jsx'
 import { SilentAudioResult } from '@/components/SilentAudioResult.jsx'
 import { AudioHealthResult } from '@/components/AudioHealthResult.jsx'
 import { NetworkText, useNetworkText } from '@/components/NetworkPrivacy.jsx'
@@ -966,6 +967,7 @@ export default function StreamChecker() {
                                     <NetworkText>{qualityReason.text}</NetworkText>
                                   </div>
                                 )}
+                                <ProviderCheckResult stream={stream} />
                                 {!isActive && stream.status !== 'rechecking_bitrate' && (
                                   <>
                                     <SilentAudioResult stream={stream} />
@@ -1026,7 +1028,7 @@ export default function StreamChecker() {
                                 )}
                               </td>
                               <td className="px-3 py-1.5 align-middle text-right">
-                                <StreamCountdown active={isActive} startedAt={stream.started_at} duration={progress.stream_duration} />
+                                <StreamCountdown active={isActive} startedAt={stream.started_at} duration={stream.provider_check?.duration_s ?? progress.stream_duration} />
                               </td>
                               <td className="px-3 py-1.5 align-middle text-right text-xs text-muted-foreground whitespace-nowrap">
                                 {showMeasuredSpecs ? (

@@ -247,9 +247,7 @@ class CheckerBitrateMixin:
         ] = None,
     ) -> List[Dict[str, Any]]:
         """Recheck missing bitrates one at a time after initial channel analysis."""
-        if not self._is_bitrate_recheck_enabled():
-            return results
-
+        default_enabled = self._is_bitrate_recheck_enabled()
         result_by_id = {
             str(result.get("stream_id")): result
             for result in results
@@ -261,6 +259,7 @@ class CheckerBitrateMixin:
             initial_status = str((initial or {}).get("status") or "").lower()
             if (
                 initial is not None
+                and initial.get("_allow_bitrate_recheck", default_enabled)
                 and not initial.get("provider_limit_skipped")
                 # Blank/freeze are successful basis probes with a later visual
                 # classification. They still require the deferred bitrate pass
@@ -306,6 +305,12 @@ class CheckerBitrateMixin:
                     _audit_ref("stream", initial.get("stream_id")),
                 )
                 break
+            if recheck and "provider_check" in initial and "provider_check" in recheck:
+                timing = recheck["provider_check"]
+                initial["provider_check"] = {
+                    **initial["provider_check"], "recheck_s": timing.get("analysis_s"),
+                    "recheck_wait_s": timing.get("wait_s"),
+                }
             outcome = self._merge_deferred_bitrate_recheck(initial, recheck)
             logger.info(
                 "Deferred bitrate recheck %s/%s finished for stream_ref=%s: %s",

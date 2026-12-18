@@ -1106,7 +1106,7 @@ class CheckerSingleChannelMixin:
                 # The audio probe runs independently of the visual probe. Never
                 # attribute an older Dispatcharr measurement to a new result.
                 if analyzed:
-                    for field in (*SILENT_AUDIO_REPORT_FIELDS, 'audio_health'):
+                    for field in (*SILENT_AUDIO_REPORT_FIELDS, 'audio_health', 'provider_check'):
                         if field in analyzed:
                             stream_detail[field] = analyzed[field]
                 self._copy_bitrate_recheck_report_fields(stream_detail, analyzed)

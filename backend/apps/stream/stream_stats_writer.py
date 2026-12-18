@@ -18,6 +18,8 @@ def _apply_audio_presence(payload: Dict[str, Any], stream_data: Dict[str, Any]) 
         for key in (*_AUDIO_FIELDS, "video_codec"):
             payload.pop(key, None)
         return
+    if "provider_check_fingerprint" in stream_data:
+        payload["provider_check_fingerprint"] = stream_data["provider_check_fingerprint"]
     if "silent_audio_probe_ran" in stream_data or "audio_stream_present" in stream_data:
         # Dispatcharr merges stats. A fresh probe without usable evidence
         # ends the previous streak, including when detection was turned off.

@@ -118,7 +118,10 @@ def get_m3u_accounts_response(
                 if account.get("name", "").lower() != "custom"
             ]
 
-        return jsonify({"accounts": accounts, "global_priority_mode": "disabled"})
+        from apps.stream.provider_checks import dispatcharr_scope
+        response = jsonify({"accounts": accounts, "global_priority_mode": "disabled"})
+        response.headers["X-Dispatcharr-Scope"] = dispatcharr_scope()
+        return response
     except Exception as exc:
         logger.error(f"Error fetching M3U accounts: {exc}")
         return jsonify({"error": "Internal Server Error"}), 500

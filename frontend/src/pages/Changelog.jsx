@@ -1,4 +1,5 @@
 import { StreamScore } from '@/components/StreamScore.jsx'
+import { ProviderCheckResult } from '@/components/ProviderCheckResult.jsx'
 import { SilentAudioResult } from '@/components/SilentAudioResult.jsx'
 import { AudioHealthResult } from '@/components/AudioHealthResult.jsx'
 import { hasSilentAudioResult } from '@/lib/silent-audio.js'
@@ -228,6 +229,7 @@ function ChannelItem({ item, groupType, groupIndex, itemIndex, summaryLabel }) {
                         <TableCell>{streamDetail.video_codec || 'N/A'} / {streamDetail.audio_codec || 'N/A'}</TableCell>
                         <TableCell className="max-w-[220px] text-xs">
                           <QualityReasonValue stream={streamDetail} />
+                          <ProviderCheckResult stream={streamDetail} />
                         </TableCell>
                         {hasSilentAudio && (
                           <TableCell><SilentAudioResult stream={streamDetail} fallback="-" /></TableCell>
@@ -565,6 +567,7 @@ function StepContent({ step }) {
                         </TableCell>
                         <TableCell className="py-1 max-w-[220px] text-xs">
                           <QualityReasonValue stream={s} />
+                          <ProviderCheckResult stream={s} />
                         </TableCell>
                         {hasSilentAudio && (
                           <TableCell className="py-1"><SilentAudioResult stream={s} fallback="-" /></TableCell>

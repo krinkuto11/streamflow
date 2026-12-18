@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Optional
 from apps.core.exceptions import ValidationError
 from apps.stream.audio_codec_scoring import normalize_scoring_weights
 from apps.stream.audio_health import DEFAULTS as AUDIO_HEALTH_DEFAULTS
+from apps.stream.provider_checks import validate_overrides
 from apps.stream.silence_settings import normalize_silence_settings
 
 
@@ -117,6 +118,7 @@ def _normalize_profile_payload(data: Dict[str, Any]) -> Dict[str, Any]:
         )
 
     try:
+        validate_overrides(normalized_stream_checking.get("provider_overrides", {}))
         silence = normalize_silence_settings(normalized_stream_checking, strict=True)
     except ValueError as exc:
         raise ValidationError(f"stream_checking.{exc}") from None
