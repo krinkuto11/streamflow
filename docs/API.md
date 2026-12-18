@@ -177,6 +177,15 @@ a redacted current configuration. `included_channel_ids` and
 `included_channel_uuids` provide an explicit monitor allowlist; both empty means
 all active viewer channels, and exclusions always take precedence.
 
+`max_concurrent_watchers` sets the number of channels Shadow Monitor can
+watch at once (1–10, default 2). Multiple viewers on a channel share a slot.
+`GET /api/shadow-blank-monitor/status` returns the saved limit, the admitted
+channels in `watched_channels`, and the last scan's
+`watcher_limit_skipped_count` and `watcher_limit_skipped_channels`.
+Each skipped entry contains `channel_id`, `channel_ref` and `channel_name`.
+Only eligible channels with real viewers count toward this warning.
+Channels outside Monitor Scope are reported separately in `excluded_active_channels`.
+
 ---
 
 ## Teamarr Preflight

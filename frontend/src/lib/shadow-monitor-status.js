@@ -1,3 +1,5 @@
+import { validShadowNumber, watcherLimitField } from './shadow-monitor-config-fields.js'
+
 export const getShadowMonitorDisplayState = ({
   status = {},
   config = {},
@@ -81,6 +83,9 @@ export const getShadowMonitorDisplayState = ({
 const hasOwn = (value, key) => Object.prototype.hasOwnProperty.call(value || {}, key)
 
 const statusServiceFields = [
+  [watcherLimitField.key, status => validShadowNumber(watcherLimitField, status?.max_concurrent_watchers)
+    ? status.max_concurrent_watchers
+    : undefined],
   ['enabled', status => hasOwn(status, 'enabled') ? Boolean(status.enabled) : undefined],
   ['dry_run', status => hasOwn(status, 'dry_run') ? Boolean(status.dry_run) : undefined],
   ['watch_mode', status => status?.watch_mode || undefined],

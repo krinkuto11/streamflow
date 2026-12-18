@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { NetworkText } from '@/components/NetworkPrivacy.jsx'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
 import { Button } from '@/components/ui/button.jsx'
 import { Badge } from '@/components/ui/badge.jsx'
@@ -17,6 +18,8 @@ import {
 } from '@/lib/viewer-activity-display.js'
 import {
   shadowMonitorNumberFields,
+  validShadowNumber,
+  watcherLimitField,
 } from '@/lib/shadow-monitor-config-fields.js'
 import {
   buildShadowMonitorConfigPayload,
@@ -78,6 +81,38 @@ const offlineImageWarningLabels = {
   missing_reference_hash: 'Offline image detection has no reference pHash.',
   invalid_reference_hash: 'One or more offline image pHashes are invalid.',
   no_valid_reference_hash: 'Offline image detection has no valid reference pHash.',
+}
+
+export function WatcherLimitWarning({ status }) {
+  const count = status?.watcher_limit_skipped_count
+  const limit = status?.max_concurrent_watchers
+  if (!status?.enabled || !status.running || status.configuration_required) return null
+  if (!Number.isInteger(count) || count < 1 || !validShadowNumber(watcherLimitField, limit)) return null
+
+  const names = (status.watcher_limit_skipped_channels || [])
+    .map(channel => channel.channel_name || channel.channel_ref)
+    .filter(Boolean)
+    .slice(0, 3)
+  return (
+    <div role="alert" className="flex items-start gap-3 rounded-md border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-900 dark:text-amber-100">
+      <AlertCircle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
+      <div className="min-w-0 space-y-1">
+        <p className="font-medium">Watcher limit reached</p>
+        <p>The last scan skipped {count} eligible {count === 1 ? 'channel' : 'channels'} at the saved limit of {limit}.</p>
+        {names.length > 0 && (
+          <p className="break-words font-medium">
+            <NetworkText interactive={false}>{names.join(' · ')}</NetworkText>
+            {count > names.length && ` and ${count - names.length} more`}
+          </p>
+        )}
+        {limit === watcherLimitField.max ? (
+          <p>The limit is at its maximum. Narrow Monitor Scope or wait for a slot to open.</p>
+        ) : (
+          <p>To monitor more channels, increase <a className="font-medium underline" href="#max_concurrent_watchers">Max concurrent watchers</a> in Configuration and select Save.</p>
+        )}
+      </div>
+    </div>
+  )
 }
 
 export default function ShadowBlankMonitor() {
@@ -320,6 +355,8 @@ export default function ShadowBlankMonitor() {
     loopSwitchGateSatisfied,
   } = displayState
   const canLearnOfflineImage = actionLoading === '' && watchedChannels.length > 0
+  const invalidNumbers = shadowMonitorNumberFields.filter(field =>
+    !validShadowNumber(field, editedConfig[field.key] ?? field.defaultValue))
   const watcherUserAgent = String(editedConfig.watcher_user_agent || '')
   const watcherUserAgentSelectValue = getWatcherUserAgentSelectValue(watcherUserAgent)
   const watcherUserAgentPreset = getWatcherUserAgentPreset(watcherUserAgent)
@@ -335,7 +372,7 @@ export default function ShadowBlankMonitor() {
         <div className="flex flex-wrap gap-2">
           <Button
             onClick={() => saveConfig()}
-            disabled={actionLoading !== ''}
+            disabled={actionLoading !== '' || invalidNumbers.length > 0}
           >
             {actionLoading === 'save' ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
             Save
@@ -391,6 +428,8 @@ export default function ShadowBlankMonitor() {
           </div>
         </div>
       ) : null}
+
+      <WatcherLimitWarning status={status} />
 
       {excludedActiveCount > 0 ? (
         <div className="flex items-start gap-3 rounded-md border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-900 dark:text-amber-100">
@@ -596,24 +635,32 @@ export default function ShadowBlankMonitor() {
               </div>
             </div>
 
-            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+            <div className="grid gap-4 md:grid-cols-2">
               {shadowMonitorNumberFields.map(field => (
-                <div key={field.key} className="space-y-2">
+                <div key={field.key} className="min-w-0 space-y-2">
                   <Label htmlFor={field.key}>{field.label}</Label>
                   <div className="flex items-center gap-2">
                     <Input
                       id={field.key}
+                      className="min-w-0 scroll-mt-24"
                       type="number"
                       min={field.min}
                       max={field.max}
-                      value={editedConfig[field.key] ?? ''}
-                      onChange={(event) => updateConfigValue(field.key, Number(event.target.value))}
+                      step={1}
+                      required
+                      aria-invalid={invalidNumbers.includes(field)}
+                      aria-describedby={field.key + '-hint'}
+                      value={editedConfig[field.key] ?? field.defaultValue}
+                      onChange={event => updateConfigValue(field.key, event.target.value === '' ? '' : event.target.valueAsNumber)}
                     />
                     <span className="w-16 shrink-0 text-xs text-muted-foreground">{field.suffix}</span>
                   </div>
-                  {field.help ? (
-                    <p className="text-xs text-muted-foreground">{field.help}</p>
-                  ) : null}
+                  <div id={field.key + '-hint'} className="space-y-1 text-xs">
+                    {invalidNumbers.includes(field) && (
+                      <p role="alert" className="text-destructive">Enter a whole number from {field.min} to {field.max}.</p>
+                    )}
+                    <p className="text-muted-foreground">{field.help}</p>
+                  </div>
                 </div>
               ))}
             </div>
@@ -683,7 +730,7 @@ export default function ShadowBlankMonitor() {
               <Button
                 variant="outline"
                 onClick={() => saveConfig({ watcher_api_key: '', clear_watcher_api_key: true })}
-                disabled={actionLoading !== '' || !hasKey}
+                disabled={actionLoading !== '' || !hasKey || invalidNumbers.length > 0}
               >
                 Clear Key
               </Button>
@@ -736,7 +783,7 @@ export default function ShadowBlankMonitor() {
             <div className="space-y-2">
               <p className="text-sm font-medium">Monitor Scope</p>
               <p className="text-xs text-muted-foreground">
-                Leave both include fields empty to follow every active viewer channel. When either field is set, Shadow monitors only matching channels; excludes still win.
+                Leave both include fields empty to make every active viewer channel eligible. Exclusions take precedence. The watcher limit still applies.
               </p>
             </div>
             <div className="grid gap-4 md:grid-cols-2">

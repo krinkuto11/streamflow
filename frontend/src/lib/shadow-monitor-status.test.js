@@ -6,6 +6,23 @@ import {
 } from './shadow-monitor-status.js'
 
 describe('shadow monitor display state', () => {
+  it('syncs the saved watcher limit while preserving unsaved edits across status polls', () => {
+    const config = { max_concurrent_watchers: 3 }
+    const status = { max_concurrent_watchers: 4 }
+    const clean = syncShadowMonitorConfigFromStatus({ config, editedConfig: config, status })
+    expect(clean.editedConfig.max_concurrent_watchers).toBe(4)
+    const dirty = syncShadowMonitorConfigFromStatus({
+      config,
+      editedConfig: { max_concurrent_watchers: 7 },
+      dirtyFields: ['max_concurrent_watchers'],
+      status,
+    })
+    expect(dirty.config.max_concurrent_watchers).toBe(4)
+    expect(dirty.editedConfig.max_concurrent_watchers).toBe(7)
+    expect(config.max_concurrent_watchers).toBe(3)
+    expect(syncShadowMonitorConfigFromStatus({ config, editedConfig: config, status: {} }).changedConfig).toBe(false)
+  })
+
   it('keeps unsaved form enablement separate from backend service state', () => {
     const state = getShadowMonitorDisplayState({
       status: { enabled: false, running: false },

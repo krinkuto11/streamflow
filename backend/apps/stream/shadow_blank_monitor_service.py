@@ -547,6 +547,7 @@ class ShadowBlankMonitorService:
         self._events: deque[Dict[str, Any]] = deque(maxlen=MAX_EVENTS)
         self._watched: Dict[str, Dict[str, Any]] = {}
         self._last_excluded_active_targets: List[Dict[str, Any]] = []
+        self._watcher_limit_skipped: List[Dict[str, Any]] = []
         self._watcher_absences: Dict[str, Dict[str, Any]] = {}
         self._viewer_absences: Dict[str, Dict[str, Any]] = {}
         self._viewer_left_finalized: Dict[str, Dict[str, Any]] = {}
@@ -609,6 +610,8 @@ class ShadowBlankMonitorService:
                 raise
         self._config = candidate
         self._config_revision = next_revision
+        # A previous scan cannot explain capacity under a different configuration.
+        self._watcher_limit_skipped = []
 
     def _save_config(self) -> None:
         """Persist the current config for compatibility with internal callers."""
@@ -772,6 +775,12 @@ class ShadowBlankMonitorService:
                 disallowed_cancel_events, watcher_sessions = (
                     self._detach_disallowed_targets_locked(candidate)
                 )
+                # The next scan rebuilds the selection. Don't report a count
+                # above the new limit while old workers wind down.
+                for key in list(self._watched)[candidate["max_concurrent_watchers"]:]:
+                    self._watched.pop(key)
+                    self._watcher_absences.pop(key, None)
+                    self._viewer_absences.pop(key, None)
                 cancel_events = list(dict.fromkeys(
                     cancel_events + disallowed_cancel_events
                 ))
@@ -1155,6 +1164,7 @@ class ShadowBlankMonitorService:
                 probe_cancel_events = list(self._probe_cancel_events.values())
                 self._service_stop_probe_events.update(probe_cancel_events)
                 self._watched = {}
+                self._watcher_limit_skipped = []
                 self._watcher_absences = {}
                 self._viewer_absences = {}
                 thread = self._thread
@@ -1237,6 +1247,9 @@ class ShadowBlankMonitorService:
                 "last_error": self._last_error,
                 "watched_count": len(watched_channels),
                 "watched_channels": watched_channels,
+                "max_concurrent_watchers": self._config["max_concurrent_watchers"],
+                "watcher_limit_skipped_count": len(self._watcher_limit_skipped),
+                "watcher_limit_skipped_channels": [dict(row) for row in self._watcher_limit_skipped],
                 "excluded_active_count": len(excluded_active_channels),
                 "excluded_active_channels": excluded_active_channels,
                 "cooldowns": cooldowns,
@@ -1306,10 +1319,16 @@ class ShadowBlankMonitorService:
                 config,
                 include_channel_ids=include_channel_ids,
                 include_channel_uuids=include_channel_uuids,
+                apply_watcher_limit=True,
+                single_pass=force,
             )
+            with self._lock:
+                if not self._config_snapshot_is_current_locked(config):
+                    return self.get_status()
             if not force and self._stop_event.is_set():
                 with self._lock:
                     self._watched = {}
+                    self._watcher_limit_skipped = []
                     self._last_excluded_active_targets = []
                     self._watcher_absences = {}
                     self._viewer_absences = {}
@@ -1318,14 +1337,17 @@ class ShadowBlankMonitorService:
                 self._sync_persistent_watchers(targets, config)
             self._probe_targets(
                 udi,
-                targets[: config["max_concurrent_watchers"]],
+                targets,
                 config,
                 single_pass=force,
                 allow_orphaned_watcher_reprobe=force and bool(include_channel_ids or include_channel_uuids),
             )
             self._last_error = None
         except Exception as exc:
-            self._last_error = SHADOW_MONITOR_SCAN_ERROR_MESSAGE
+            with self._lock:
+                if self._config_snapshot_is_current_locked(config):
+                    self._watcher_limit_skipped = []
+                    self._last_error = SHADOW_MONITOR_SCAN_ERROR_MESSAGE
             logger.error(f"Shadow blank monitor scan failed: {exc}", exc_info=True)
         finally:
             if restore_stop_event:
@@ -1334,6 +1356,31 @@ class ShadowBlankMonitorService:
                         self._stop_event.set()
         return self.get_status()
 
+    def _select_watcher_targets_locked(self, targets, config, *, single_pass):
+        """Allocate one slot per channel across continuous probes and persistent watchers."""
+        limit = config["max_concurrent_watchers"]
+        candidates = {t["channel_uuid"]: t for t in targets}
+        busy = self._active_probes.union(self._persistent_watchers)
+        # A probe from a previous scan may still be shutting down. Manual
+        # scans never retire persistent sessions, even outside the scan scope.
+        pinned = busy if single_pass else self._active_probes
+        reserved = pinned - candidates.keys()
+        available = max(0, limit - len(reserved))
+
+        # A running probe occupies its slot through viewer grace. For free
+        # slots prefer real viewers and avoid restarting a healthy watcher.
+        ordered = sorted(candidates.values(), key=lambda t: (
+            t["channel_uuid"] not in pinned,
+            not t.get("real_client_count"),
+            t["channel_uuid"] not in busy,
+        ))
+        self._watcher_limit_skipped = [
+            {key: t.get(key) for key in ("channel_id", "channel_ref", "channel_name")}
+            for t in ordered[available:]
+            if t.get("real_client_count") and not t.get("viewer_left_grace_active")
+        ]
+        return ordered[:available]
+
     def discover_active_targets(
         self,
         udi: Any,
@@ -1341,6 +1388,8 @@ class ShadowBlankMonitorService:
         *,
         include_channel_ids: Any = None,
         include_channel_uuids: Any = None,
+        apply_watcher_limit: bool = False,
+        single_pass: bool = False,
     ) -> List[Dict[str, Any]]:
         proxy_status = udi.get_proxy_status() or {}
         channels = udi.get_channels() if hasattr(udi, "get_channels") else []
@@ -1757,15 +1806,16 @@ class ShadowBlankMonitorService:
                     scope_config,
                 )[0]
             ]
-            watched = {
-                channel_uuid: target
-                for channel_uuid, target in watched.items()
-                if self._target_allowed_by_config_locked(
-                    channel_uuid,
-                    target,
-                    scope_config,
-                )[0]
-            }
+            if apply_watcher_limit:
+                if not self._config_snapshot_is_current_locked(config) or self._stop_event.is_set():
+                    return []
+                targets = self._select_watcher_targets_locked(
+                    targets, config, single_pass=single_pass,
+                )
+            else:
+                # Direct discovery callers request the complete eligible set.
+                self._watcher_limit_skipped = []
+            watched = {target["channel_uuid"]: dict(target) for target in targets}
             next_absences = {
                 channel_uuid: absence
                 for channel_uuid, absence in next_absences.items()
@@ -2001,7 +2051,9 @@ class ShadowBlankMonitorService:
                 self._record_event("quality_check_active", target, {})
                 continue
 
-            with self._lock:
+            # Serialize admission with the launch and registration of a
+            # persistent watcher, which temporarily releases the state lock.
+            with self._config_mutation_lock, self._lock:
                 if not self._config_snapshot_is_current_locked(config):
                     continue
                 allowed, _reason = self._target_allowed_by_config_locked(
@@ -2012,6 +2064,9 @@ class ShadowBlankMonitorService:
                 if not allowed:
                     continue
                 if channel_uuid in self._active_probes:
+                    continue
+                # A manual scan may overlap the worker after discovery.
+                if not self._watcher_slot_available_locked(channel_uuid):
                     continue
                 cancel_event = threading.Event()
                 self._active_probes.add(channel_uuid)
@@ -4395,6 +4450,10 @@ class ShadowBlankMonitorService:
             return count - 1
         return count
 
+    def _watcher_slot_available_locked(self, channel_uuid: str) -> bool:
+        busy = self._active_probes.union(self._persistent_watchers)
+        return channel_uuid in busy or len(busy) < self._config["max_concurrent_watchers"]
+
     def _start_persistent_watcher(
         self,
         channel_uuid: str,
@@ -4422,6 +4481,7 @@ class ShadowBlankMonitorService:
                     snapshot_is_current
                     and allowed
                     and self._persistent_watcher_expected(config)
+                    and self._watcher_slot_available_locked(channel_uuid)
                     and not self._stop_event.is_set()
                 )
             if not eligible:
@@ -4461,7 +4521,10 @@ class ShadowBlankMonitorService:
                     target,
                     self._config,
                 )
-                if not snapshot_is_current or not allowed or self._stop_event.is_set():
+                if (
+                    not snapshot_is_current or not allowed or self._stop_event.is_set()
+                    or not self._watcher_slot_available_locked(channel_uuid)
+                ):
                     registered = False
                 else:
                     self._persistent_watchers[channel_uuid] = session

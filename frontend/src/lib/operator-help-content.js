@@ -84,7 +84,8 @@ export const operatorHelpSections = [
       'Watcher probes follow the real viewer output format, including fMP4 and MPEGTS, instead of assuming one proxy format.',
       'Next Stream Pre-Probe validates the replacement candidate before a live switch and is required for loop-triggered switches.',
       'Loop Detection is default off and stays behind real-viewer, confirmation, cooldown, stale-stream, watcher-recovery, switch-budget, and pre-probe gates.',
-      'Timing, cooldown, and switch-budget values are internal Continuous safeguards; normal operators should tune only Viewer Grace and watcher identity.',
+      'Set Max concurrent watchers in Configuration to limit the number of eligible channels checked at once. Watcher limit reached shows how many channels the last scan skipped.',
+      'Timing, cooldown, and switch-budget values are internal Continuous safeguards. Use Viewer Grace to adjust release timing.',
     ],
     links: [
       { label: 'Detailed Guide', to: '/help/shadow-monitor' },
@@ -721,9 +722,10 @@ export const operatorHelpDetailTopics = [
     },
     steps: [
       'Shadow Monitor uses Continuous Monitoring as its only normal viewer-following behavior: it continuously tracks viewers and performs periodic low-impact media probes.',
-      'Leave Include Only Channel IDs and UUIDs empty for normal all-channel monitoring; a non-empty include scope limits both discovery and recovery to matching channels.',
+      'Leave Include Only Channel IDs and UUIDs empty to allow all active channels within the watcher limit. A non-empty include scope limits both discovery and recovery to matching channels.',
       'Use Exclude Channel IDs or UUIDs only for deliberate suppression; active excluded viewer channels appear as a warning instead of silently showing as unwatched.',
       'Watch Watched Now for real viewer and shadow watcher counts before changing detection options; healthy channels may show no permanent watcher between probes.',
+      'If Watcher limit reached appears, review the skipped channels. Adjust Max concurrent watchers in Configuration and select Save, or narrow Monitor Scope to prioritize specific channels.',
       'Use the Shadow status API to confirm viewer output format when diagnosing a switch, because that backend-only field records whether the probe matched an fMP4 or MPEGTS viewer session.',
       'If Save reports that a newer Shadow configuration was loaded, review the reloaded fields and save again; the revision guard deliberately refuses to overwrite a concurrent edit.',
       'Treat cooldowns, confirmations, and switch budgets as internal guardrails unless the API/status details prove a specific guard is blocking recovery.',
@@ -735,7 +737,7 @@ export const operatorHelpDetailTopics = [
         defaultValue: 'Empty (all active viewer channels)',
         location: 'Shadow Monitor -> Configuration card -> Monitor Scope -> Include Only Channel IDs / Include Only Channel UUIDs',
         effect: 'Limits Shadow discovery, watchers, probes, and recovery switches to matching channels. Exclude fields still take precedence.',
-        useWhen: 'Use for a deliberately isolated monitor scope, such as a controlled live validation channel; leave empty for normal protection of all viewer channels.',
+        useWhen: 'Use this to restrict monitoring to specific channels. The watcher limit still applies.',
         risk: 'A forgotten include scope silently narrows viewer protection, so confirm the scope warning and clear both fields after an isolated test.',
       },
       {
@@ -782,6 +784,15 @@ export const operatorHelpDetailTopics = [
         effect: 'Sets the playback User-Agent used by Shadow probes while keeping a unique marker so StreamFlow can separate watcher clients from real viewers.',
         useWhen: 'Use the TiviMate default for normal live tests; choose another preset only when a provider behaves differently for a known player.',
         risk: 'A custom value should keep the StreamFlow Shadow marker; without it, Shadow may not reliably separate watcher probes from real clients.',
+      },
+      {
+        name: 'Max concurrent watchers',
+        controlType: 'Visible UI setting',
+        defaultValue: '2 channels',
+        location: 'Shadow Monitor -> Configuration card -> Max concurrent watchers',
+        effect: 'Sets how many eligible channels Shadow Monitor can check at once, from 1 to 10. Several viewers on the same channel share a slot.',
+        useWhen: 'Raise this limit if the Watcher limit reached warning lists a channel that needs monitoring. Select Save to apply it.',
+        risk: 'A low limit can leave channels unchecked. Higher limits can increase CPU and network use.',
       },
       {
         name: 'Viewer Grace',
@@ -949,6 +960,7 @@ export const operatorHelpDetailTopics = [
     smokeChecks: [
       'Shadow Monitor status shows running and no last error.',
       'Watched Now separates real viewer count from shadow watcher count.',
+      'Watcher limit reached appears only when the last scan skipped eligible channels because all watcher slots were taken.',
       'If active viewer channels are excluded or outside an include scope, the Shadow Monitor page shows the scope warning and the channel names/IDs that must be adjusted before watchers can start.',
       'Recent Events explain pending, cooldown, recovered, external stream-change, rate-limited, or switch outcomes.',
     ],
