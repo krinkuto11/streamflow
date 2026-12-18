@@ -10,7 +10,7 @@ from apps.database.connection import get_session
 from apps.database.models import PlaybackObservation
 from apps.database.repositories.playback_stability_repository import PlaybackStabilityRepository
 from apps.stream.playback_stability_tracker import PlaybackTracker
-from apps.stream.playback_stability_service import PlaybackStabilityService, source_fingerprint
+from apps.stream.playback_stability_service import HistoryQuery, PlaybackStabilityService, source_fingerprint
 from apps.stream.checker.classification import CheckerClassificationMixin
 from apps.api.playback_stability_handlers import playback_stability_config_response, playback_stability_status_response
 
@@ -284,6 +284,89 @@ def test_history_limits_after_fingerprint_validation_and_rechecks_live_names():
     assert status['streams'][0]['provider_name'] == 'Renamed provider'
     assert status['streams'][-1]['stream_id'] == 3
 
+    # Older sources are searchable and sortable without changing the existing status cap.
+    sources[1]['name'] = 'Archive'
+    page = s.get_status(history=HistoryQuery(page=999))
+    assert page['total_streams'] == page['matched_streams'] == 202
+    assert page['page'] == 5 and page['page_size'] == 50
+    assert [row['stream_id'] for row in page['streams']] == [2, 1]
+    oldest = s.get_status(history=HistoryQuery(order='asc'))
+    assert [row['stream_id'] for row in oldest['streams']] == list(range(1, 51))
+    match = s.get_status(history=HistoryQuery(search=' archive ', page=2))
+    assert match['total_streams'] == 202 and match['matched_streams'] == match['page'] == 1
+    assert [row['stream_id'] for row in match['streams']] == [1]
+    assert not s.get_status(history=HistoryQuery(search='205'))['streams']
+
+
+def test_history_filters_and_sorts_displayed_sources_without_changing_their_evidence(monkeypatch):
+    import apps.api.web_api as web
+    s, udi, _ = service()
+    monkeypatch.setattr(web, 'get_playback_stability_service', lambda: s)
+    client = web.app.test_client()
+    sources = {
+        1: {'name': 'Zulu', 'm3u_account_id': 30},
+        2: {'name': 'alpha', 'm3u_account_id': 2},
+        3: {'name': 'ALPHA', 'm3u_account_id': 4},
+        4: {'name': '', 'm3u_account_id': 2},
+    }
+    for sid, source in sources.items():
+        source['url'] = f'https://private.invalid/{sid}'
+    udi.get_stream_by_id.side_effect = sources.get
+    accounts = {2: {'name': 'Blue', 'password': 'private'}, 4: {'name': 'amber'}}
+    udi.get_m3u_account_by_id.side_effect = accounts.get
+    s.repository.save([
+        dict(id=str(sid), channel_id=1, stream_id=sid, last_seen=1000 - sid,
+             source_fingerprint=source_fingerprint(sources[sid]), observed_seconds=observed,
+             samples=observed // 10, stalled_seconds=stalled, stalls=0, failovers=failovers)
+        for sid, observed, stalled, failovers in [(1, 60, 0, 0), (2, 600, 600, 10),
+                                                 (3, 1200, 9.4, 2), (4, 900, 9.2, 0)]
+    ])
+    original = s.get_status()
+
+    def ids(**query):
+        response = client.post('/api/playback-stability/history', json=query)
+        assert response.status_code == 200
+        body = response.get_data(as_text=True)
+        assert 'private' not in body and 'source_fingerprint' not in body
+        data = response.json
+        assert data['total_streams'] == 4 and data['page'] == 1
+        assert data['matched_streams'] == len(data['streams'])
+        return [row['stream_id'] for row in data['streams']]
+
+    assert ids() == [1, 2, 3, 4]
+    udi.get_m3u_account_by_id.reset_mock()
+    assert ids(search='  BLue (2) ') == [2, 4]
+    assert udi.get_m3u_account_by_id.call_count == 3
+    assert ids(search='(30)') == ids(search='unknown') == [1]
+    assert ids(search='stream 4') == [4]
+    assert ids(search='aLpHa', sort='provider', order='asc') == [3, 2]
+    assert ids(search='private') == ids(search='.*') == []
+    assert ids(sort='stream_name', order='asc') == [2, 3, 4, 1]
+    assert ids(sort='observed_seconds') == [3, 4, 2, 1]
+    assert ids(sort='stalled_seconds', order='asc') == [1, 4, 3, 2]
+    assert ids(sort='failovers') == [2, 3, 1, 4]
+    assert ids(sort='score') == [4, 3, 2, 1]
+    assert ids(sort='score', order='asc') == [2, 3, 4, 1]
+    assert s.get_status() == original
+    udi._get_proxy_status.assert_not_called()
+    s.db.set_system_setting.assert_not_called()
+
+
+def test_history_validates_before_accessing_data_and_never_echoes_search(monkeypatch, caplog):
+    import apps.api.web_api as web
+    get_service = Mock()
+    monkeypatch.setattr(web, 'get_playback_stability_service', get_service)
+    client = web.app.test_client()
+    for payload in (None, [], {'search': 1}, {'search': 'sensitive' * 18}, {'page': True},
+                    {'page': 0}, {'page': -1}, {'page': 1.5}, {'page': '2'}, {'page_size': 500},
+                    {'sort': 'source_fingerprint'}, {'sort': {}}, {'order': 'invalid'}):
+        response = client.post('/api/playback-stability/history', json=payload)
+        assert response.status_code == 400
+        assert response.json['code'] == 'invalid_playback_stability_query'
+        assert 'sensitive' not in response.get_data(as_text=True)
+    assert 'sensitive' not in caplog.text
+    get_service.assert_not_called()
+
 
 def test_api_failure_and_resume_never_bridge_the_unknown_interval():
     s, udi, clock = service()
@@ -454,6 +537,10 @@ def test_real_flask_routes_cover_configuration_validation_and_history(monkeypatc
     assert client.put('/api/playback-stability/config', json={'enabled': 'invalid'}).status_code == 400
     assert client.put('/api/playback-stability/config', json={'retention_days': 7}).json['retention_days'] == 7
     assert client.get('/api/playback-stability/status').json['streams'] == []
+    history = client.post('/api/playback-stability/history', json={'search': 'a' * 160, 'page': 3}).json
+    assert history['enabled'] is False and history['streams'] == []
+    assert history['matched_streams'] == history['total_streams'] == 0
+    assert history['page'] == 1
 
 
 def test_stale_polls_cannot_supply_scoring_evidence():

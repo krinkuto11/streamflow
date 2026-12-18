@@ -392,6 +392,7 @@ export const playbackStabilityAPI = {
   getConfig: (options) => api.get('/playback-stability/config', options),
   updateConfig: (config) => api.put('/playback-stability/config', config),
   getStatus: (options) => api.get('/playback-stability/status', options),
+  getHistory: (view, options) => api.post('/playback-stability/history', view, options),
 };
 
 export const profileAPI = {

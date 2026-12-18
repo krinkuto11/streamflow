@@ -32,7 +32,7 @@ from apps.stream.shadow_blank_monitor_service import get_shadow_blank_monitor_se
 from apps.stream.teamarr_preflight_service import get_teamarr_preflight_service
 from apps.stream.playback_stability_service import get_playback_stability_service
 from apps.api.playback_stability_handlers import (
-    playback_stability_config_response, playback_stability_status_response,
+    playback_stability_config_response, playback_stability_history_response, playback_stability_status_response,
 )
 from apps.automation.scheduling_service import get_scheduling_service
 from apps.background.scheduling_workers import (
@@ -2652,6 +2652,15 @@ def playback_stability_config():
 @app.route('/api/playback-stability/status', methods=['GET'])
 def playback_stability_status():
     return playback_stability_status_response(get_service=get_playback_stability_service)
+
+
+@app.route('/api/playback-stability/history', methods=['POST'])
+def playback_stability_history():
+    """Keep the search term out of URLs and access logs."""
+    return playback_stability_history_response(
+        payload=request.get_json(silent=True), get_service=get_playback_stability_service,
+    )
+
 
 @app.route('/api/settings/session', methods=['GET', 'POST'])
 def handle_session_settings():
