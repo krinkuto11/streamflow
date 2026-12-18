@@ -64,7 +64,7 @@ from apps.core.probe_completion import (
     probe_window_completion,
 )
 from apps.stream.audio_silence_probe import (
-    SilenceProbe, audio_filter_failed, keep_audio_evidence, silence_enabled, unknown_silence,
+    SilenceProbe, audio_filter_failed, keep_audio_evidence, unknown_audio, unknown_silence,
 )
 
 logger = setup_logging(__name__)
@@ -698,7 +698,7 @@ def _run_ffmpeg_with_optional_fallback(
             stderr_capture = _BoundedProbeStderr(
                 visual=context == 'visual stream analysis',
                 silence='-af' in command_to_run and any(
-                    'silencedetect=' in arg for arg in command_to_run
+                    'silencedetect=' in arg or 'astats=' in arg for arg in command_to_run
                 ),
             )
             stderr_pipe = process.stderr
@@ -1870,7 +1870,7 @@ def get_stream_info_and_bitrate(
         freeze_check_ratio_threshold: Probe-window ratio required to flag frozen
         hardware_acceleration: Optional ffmpeg hwaccel config; CPU remains default
         preempt_check: Optional callback returning True when the probe should abort
-        silence_config: Optional stream_checking settings for per-track silence detection
+        silence_config: Optional stream_checking settings for silence and audio health
 
     Returns:
         Dictionary containing:
@@ -1882,9 +1882,7 @@ def get_stream_info_and_bitrate(
         - freeze_probe_ran, freeze_detected, freeze_duration_secs, freeze_ratio
     """
     silence = SilenceProbe.from_settings(silence_config, duration)
-    silence_data = unknown_silence() if silence else {}
-    if not silence and silence_enabled(silence_config):
-        silence_data = unknown_silence('window_too_short')
+    silence_data = unknown_audio(silence_config, duration)
 
     # Validate and sanitize URL to prevent command injection
     if not url or not isinstance(url, str):
@@ -2054,9 +2052,9 @@ def get_stream_info_and_bitrate(
         if silence and result.returncode != 0 and audio_filter_failed(result.stderr or ''):
             # A decoder/filter unavailable in this FFmpeg build must not turn
             # an otherwise healthy stream into an offline result.
-            logger.warning("Audio filter failed; retrying the basis probe without silence detection")
+            logger.warning("Audio filter failed; retrying the basis probe without audio filters")
             silence = None
-            result_data.update(unknown_silence('filter_error', ran=True))
+            result_data.update(unknown_audio(silence_config, duration, 'filter_error', ran=True))
             start = time.monotonic()
             result = run_analysis([])
         elapsed = time.monotonic() - start
@@ -3011,7 +3009,7 @@ def analyze_stream(
             competing with the initial parallel channel scan.
         retry_missing_bitrate: Whether a completed OK probe without bitrate may
             trigger a bitrate-only retry. Error and early-exit retries are separate.
-        silence_config: Optional stream_checking settings for per-track silence detection
+        silence_config: Optional stream_checking settings for silence and audio health
 
     Returns:
         Dictionary containing analysis results with keys:
@@ -3022,7 +3020,7 @@ def analyze_stream(
     """
     stream_startup_buffer = effective_stream_startup_buffer(stream_url, stream_startup_buffer)
     stream_audit_ref = stream_ref(stream_id, stream_url)
-    silence_data = unknown_silence() if silence_enabled(silence_config) else {}
+    silence_data = unknown_audio(silence_config)
 
     if logger.isEnabledFor(logging.DEBUG):
         logger.info(f"Analyzing stream: {stream_audit_ref}")
@@ -3396,13 +3394,16 @@ def analyze_stream(
         _stamp_analysis_failure_reason(result)
         logger.error(f"Unexpected error in analyze_stream for {stream_audit_ref}: {scrub_urls(outer_e)}")
 
-    if silence_data and result.get('silent_audio_detected') is not None and (
+    if silence_data and (
         result.get('preempted') or result['status'] != 'OK' or result.get('measurement_incomplete')
         or not probe_window_completion(result)[0]
     ):
-        result.update(unknown_silence(
-            ran=result['silent_audio_probe_ran'], tracks=result['silent_audio_track_count'],
-        ))
+        if result.get('silent_audio_detected') is not None:
+            result.update(unknown_silence(
+                ran=result['silent_audio_probe_ran'], tracks=result['silent_audio_track_count'],
+            ))
+        if (result.get('audio_health') or {}).get('reason') == 'none':
+            result['audio_health'] = {'reason': 'incomplete'}
 
     # A new basis measurement supersedes any previous startup sample.
     result['startup_time_ms'] = None

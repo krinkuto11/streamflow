@@ -1,5 +1,6 @@
 import { StreamScore } from '@/components/StreamScore.jsx'
 import { SilentAudioResult } from '@/components/SilentAudioResult.jsx'
+import { AudioHealthResult } from '@/components/AudioHealthResult.jsx'
 import { hasSilentAudioResult } from '@/lib/silent-audio.js'
 import { NetworkText, useNetworkText } from '@/components/NetworkPrivacy.jsx'
 import { useState, useEffect, useMemo } from 'react'
@@ -145,6 +146,7 @@ function ChannelItem({ item, groupType, groupIndex, itemIndex, summaryLabel }) {
   const hasScore = streamDetails.some(s => s.score !== undefined && s.score !== null)
   const hasVisualProbe = streamDetails.some(s => s.visual_probe_ran)
   const hasSilentAudio = streamDetails.some(hasSilentAudioResult)
+  const hasAudioHealth = streamDetails.some(s => s.audio_health)
   const hasLoopProbe = streamDetails.some(s => s.loop_probe_ran)
   const hasBlankProbe = streamDetails.some(s => s.blank_probe_ran)
   const hasFreezeProbe = streamDetails.some(s => s.freeze_probe_ran)
@@ -192,6 +194,7 @@ function ChannelItem({ item, groupType, groupIndex, itemIndex, summaryLabel }) {
                     <TableHead>Video / Audio</TableHead>
                     <TableHead>Reason</TableHead>
                     {hasSilentAudio && <TableHead>Silent audio</TableHead>}
+                    {hasAudioHealth && <TableHead>Audio health</TableHead>}
                     {hasVisualProbe && <TableHead>Visual Probe</TableHead>}
                     {hasScore && <TableHead>Score</TableHead>}
                     {hasLoopProbe && <TableHead>Loop</TableHead>}
@@ -228,6 +231,9 @@ function ChannelItem({ item, groupType, groupIndex, itemIndex, summaryLabel }) {
                         </TableCell>
                         {hasSilentAudio && (
                           <TableCell><SilentAudioResult stream={streamDetail} fallback="-" /></TableCell>
+                        )}
+                        {hasAudioHealth && (
+                          <TableCell><AudioHealthResult stream={streamDetail} fallback="-" /></TableCell>
                         )}
                         {hasVisualProbe && (
                           <TableCell>
@@ -376,6 +382,7 @@ function StepContent({ step }) {
   const privateText = useNetworkText()
   const { step: name, details } = step
   const hasSilentAudio = Array.isArray(details.checked_streams) && details.checked_streams.some(hasSilentAudioResult)
+  const hasAudioHealth = Array.isArray(details.checked_streams) && details.checked_streams.some(s => s.audio_health)
 
   return (
     <div className={`mt-2 p-3 rounded-lg border border-current/10 bg-black/5 dark:bg-white/5 animate-in slide-in-from-top-1 duration-200 overflow-hidden ${getStepColor(step.status, name)}`}>
@@ -515,6 +522,9 @@ function StepContent({ step }) {
                       {hasSilentAudio && (
                         <TableHead className="h-7 text-[10px] uppercase font-bold text-muted-foreground">Silent audio</TableHead>
                       )}
+                      {hasAudioHealth && (
+                        <TableHead className="h-7 text-[10px] uppercase font-bold text-muted-foreground">Audio health</TableHead>
+                      )}
                       {details.checked_streams.some(s => s.visual_probe_ran) && (
                         <TableHead className="h-7 text-[10px] uppercase font-bold text-muted-foreground">Visual Probe</TableHead>
                       )}
@@ -558,6 +568,9 @@ function StepContent({ step }) {
                         </TableCell>
                         {hasSilentAudio && (
                           <TableCell className="py-1"><SilentAudioResult stream={s} fallback="-" /></TableCell>
+                        )}
+                        {hasAudioHealth && (
+                          <TableCell className="py-1"><AudioHealthResult stream={s} fallback="-" /></TableCell>
                         )}
                         {details.checked_streams.some(stream => stream.visual_probe_ran) && (
                           <TableCell className="py-1">

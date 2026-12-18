@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 from apps.core.log_sanitizer import audit_ref as _audit_ref, stream_context
 from apps.stream.preflight_inspection import build_inspection
 from apps.stream.quality_report_fields import VISUAL_PROBE_REPORT_FIELDS
+from apps.stream.audio_health import health_settings
 from apps.stream.silence_policy import SILENT_AUDIO_REPORT_FIELDS, SILENT_AUDIO_STATS_FIELDS, SilencePolicy
 from apps.core.operation_timing import STREAM_OPERATION_TIMINGS
 from apps.core.stream_stats_utils import extract_stream_stats, format_stream_stats_for_display
@@ -113,6 +114,7 @@ class CheckerConcurrentChannelMixin:
         blank_check_enabled = False
         freeze_check_enabled = False
         silence_policy = None
+        audio_config = {}
         loop_penalty = 0.0
         priority_m3u_ids = []
         priority_mode = 'absolute'
@@ -195,6 +197,8 @@ class CheckerConcurrentChannelMixin:
                     policy = SilencePolicy(profile.get('id') or forced_profile_id, profile_stream_checking)
                     if policy.config['silent_audio_check_enabled']:
                         silence_policy = policy
+                        audio_config.update(policy.config)
+                audio_config.update(health_settings(profile_stream_checking))
                 logger.debug(f"Threshold config for channel {channel_id}: {_threshold_config}")
 
                 # Also check if checking is enabled at all for this profile
@@ -605,6 +609,10 @@ class CheckerConcurrentChannelMixin:
                 source = streams_by_id.get(sample.get('stream_id'))
                 if not source or sample.get('cached') or sample.get('status') == 'cached':
                     return result
+                if 'audio_health' in sample:
+                    stream_status['audio_health'] = sample['audio_health']
+                if not silence_policy:
+                    return result
                 preview = dict(sample)
                 failure = silence_policy.evaluate(preview, source, self._load_stream_stats_blob(source))
                 for field in SILENT_AUDIO_REPORT_FIELDS:
@@ -632,7 +640,7 @@ class CheckerConcurrentChannelMixin:
                 profile_progress_context=profile_progress_context,
                 profile_slot_account_ids=profile_slot_account_ids,
                 scoring_weights=scoring_weights,
-                preview_silence=preview_silence if silence_policy else None,
+                preview_silence=preview_silence if audio_config else None,
                 stream_status_publish_lock=stream_status_publish_lock,
                 stream_status_revision=stream_status_revision,
                 stream_statuses=stream_statuses,
@@ -717,7 +725,7 @@ class CheckerConcurrentChannelMixin:
                         freeze_check_min_duration=analysis_params.get('freeze_check_min_duration', 5.0),
                         freeze_check_noise_threshold=analysis_params.get('freeze_check_noise_threshold', 0.001),
                         freeze_check_ratio_threshold=analysis_params.get('freeze_check_ratio_threshold', 0.80),
-                        **({'silence_config': silence_policy.config} if silence_policy else {}),
+                        **({'silence_config': audio_config} if audio_config else {}),
                         hardware_acceleration=analysis_params.get('hardware_acceleration'),
                         defer_missing_bitrate_retry=bitrate_recheck_enabled,
                         retry_missing_bitrate=bitrate_recheck_enabled,
@@ -743,7 +751,7 @@ class CheckerConcurrentChannelMixin:
                     profile_progress_context=profile_progress_context,
                     publish_stream_status_progress=publish_stream_status_progress,
                     scoring_weights=scoring_weights,
-                    preview_silence=preview_silence if silence_policy else None,
+                    preview_silence=preview_silence if audio_config else None,
                     smart_scheduler=smart_scheduler,
                     stream_statuses=stream_statuses,
                     stream_statuses_lock=stream_statuses_lock,
@@ -795,6 +803,7 @@ class CheckerConcurrentChannelMixin:
                             )
                             continue
                     if analyzed.get('cached') or analyzed.get('status') == 'cached':
+                        analyzed.pop('audio_health', None)
                         silence_failure = None
                         if silence_policy and source:
                             silence_failure = silence_policy.evaluate(
@@ -1380,7 +1389,7 @@ class CheckerConcurrentChannelMixin:
                         stream_stat['quality_reason_detail'] = analyzed.get('quality_reason_detail')
                         stream_stat['quality_reason_context'] = analyzed.get('quality_reason_context')
 
-                    for field in (*VISUAL_PROBE_REPORT_FIELDS, *SILENT_AUDIO_REPORT_FIELDS):
+                    for field in (*VISUAL_PROBE_REPORT_FIELDS, *SILENT_AUDIO_REPORT_FIELDS, 'audio_health'):
                         if field in analyzed:
                             stream_stat[field] = analyzed.get(field)
                     self._copy_bitrate_recheck_report_fields(stream_stat, analyzed)

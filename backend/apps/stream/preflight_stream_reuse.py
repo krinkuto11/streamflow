@@ -188,6 +188,8 @@ class PreflightStreamReuse:
                 # Each confirmation needs decoded samples from a fresh check.
                 return None
             ignored = {key for key in checking if key.startswith("silent_audio_")}
+            if not checking.get("audio_health_enabled"):
+                ignored.update(key for key in checking if key.startswith("audio_health_"))
             if checking.get("require_audio_track") is False:
                 ignored.add("require_audio_track")
             policy_profile = profile

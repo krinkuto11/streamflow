@@ -1,8 +1,9 @@
 """Optional audio measurements from the existing quality-check FFmpeg input."""
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
+from apps.stream.audio_health import MIN_SECONDS, health_settings, measure_health, stats_filter
 from apps.stream.silence_settings import normalize_silence_settings
 
 
@@ -42,11 +43,9 @@ def audio_filter_failed(stderr):
 def keep_audio_evidence(line):
     """Keep these lines even if diagnostics overflow the rolling stderr buffer."""
     return ('silencedetect' in line or 'Number of samples:' in line
+            or line.lstrip().startswith(('[Parsed_astats_', '[astats '))
+            or (line.lstrip().startswith('I:') and ' LUFS' in line)
             or _INCOMPLETE.search(line) is not None or audio_filter_failed(line))
-
-
-def silence_enabled(config):
-    return bool(config and normalize_silence_settings(config)['silent_audio_check_enabled'])
 
 
 def unknown_silence(reason='incomplete', *, ran=False, tracks=0):
@@ -60,12 +59,29 @@ def unknown_silence(reason='incomplete', *, ran=False, tracks=0):
     }
 
 
+def unknown_audio(config, duration=None, reason='incomplete', *, ran=False):
+    """Keep inconclusive checks separate from disabled ones on all exit paths."""
+    data = {}
+    if not config:
+        return data
+    settings = normalize_silence_settings(config)
+    if settings['silent_audio_check_enabled']:
+        short = duration is not None and duration < settings['silent_audio_min_duration_seconds']
+        data.update(unknown_silence('window_too_short' if short else reason, ran=ran and not short))
+    if health_settings(config):
+        short = duration is not None and duration < MIN_SECONDS
+        data['audio_health'] = {'reason': 'window_too_short' if short else reason}
+    return data
+
+
 @dataclass(frozen=True)
 class SilenceProbe:
     duration: float
     noise: float
     minimum: float
     threshold: float
+    check_silence: bool = True
+    health: dict = field(default_factory=dict)
 
     @classmethod
     def from_settings(cls, config, duration):
@@ -73,10 +89,12 @@ class SilenceProbe:
             return None
         settings = normalize_silence_settings(config)
         minimum = settings['silent_audio_min_duration_seconds']
-        if not settings['silent_audio_check_enabled'] or minimum > duration:
+        check_silence = settings['silent_audio_check_enabled'] and minimum <= duration
+        health = health_settings(config) if duration >= MIN_SECONDS else {}
+        if not check_silence and not health:
             return None
         return cls(duration, settings['silent_audio_noise_db'], minimum,
-                   settings['silent_audio_ratio_threshold'])
+                   settings['silent_audio_ratio_threshold'], check_silence, health)
 
     def output_args(self):
         # A video-only input still needs a nonempty second output. Copy the
@@ -84,11 +102,10 @@ class SilenceProbe:
         # nothing. The original MPEG-TS output and its selection stay intact.
         # Count actual samples, independent of source timestamps or gaps, and
         # trim before detection so lookahead beyond -t cannot affect results.
-        filters = (
-            f'aresample={_RATE},asetpts=N/SR/TB,atrim=duration={self.duration},'
-            f'silencedetect=n={self.noise:g}dB:d={self.minimum:g},'
-            'astats=measure_perchannel=none:measure_overall=Number_of_samples'
-        )
+        filters = f'aresample={_RATE},asetpts=N/SR/TB,atrim=duration={self.duration},'
+        if self.check_silence:
+            filters += f'silencedetect=n={self.noise:g}dB:d={self.minimum:g},'
+        filters += stats_filter(self.health)
         return [
             '-t', str(self.duration), '-map', '0:v:0?', '-map', '0:a?',
             '-c:v', 'copy', '-af', filters, '-f', 'null', '-',
@@ -99,13 +116,23 @@ class SilenceProbe:
         # separately from the decoded tracks on the #1 null output.
         headers, _, outputs = stderr.partition('Output #')
         tracks = len({i for group, i in _AUDIO.findall(headers) if group == '0'})
-        unknown = unknown_silence(ran=True, tracks=tracks)
+        unknown = unknown_silence(ran=True, tracks=tracks) if self.check_silence else {}
+        if self.health:
+            unknown['audio_health'] = {'reason': 'incomplete'}
         if incomplete or _INCOMPLETE.search(stderr) or audio_filter_failed(stderr):
             return unknown
         if audio_present is False and not tracks:
-            return unknown_silence('no_audio_track', ran=True)
+            if self.check_silence:
+                unknown.update(unknown_silence('no_audio_track', ran=True))
+            if self.health:
+                unknown['audio_health'] = {'reason': 'no_audio_track'}
+            return unknown
         decoded = {i for group, i in _AUDIO.findall(outputs) if group == '1'}
         if audio_present is not True or not tracks or len(decoded) != tracks:
+            return unknown
+        if self.health:
+            unknown['audio_health'] = measure_health(stderr, self.health, tracks, round(self.duration * _RATE))
+        if not self.check_silence:
             return unknown
         seconds = self._silent_seconds(stderr, tracks)
         if seconds is None:

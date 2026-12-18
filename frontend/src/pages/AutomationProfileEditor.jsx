@@ -1,5 +1,6 @@
 import { ProfileScoreOptions } from '@/components/ProfileScoreOptions.jsx'
 import { SilentAudioSettings } from '@/components/SilentAudioSettings.jsx'
+import { AudioHealthSettings } from '@/components/AudioHealthSettings.jsx'
 import { prepareSilentAudioSettings, silentAudioDefaults } from '@/lib/silent-audio.js'
 import { useState, useEffect } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
@@ -585,6 +586,10 @@ export default function AutomationProfileEditor() {
                                             </div>
 
                                             <SilentAudioSettings
+                                                settings={profile.stream_checking}
+                                                onChange={(key, value) => updateProfile(`stream_checking.${key}`, value)}
+                                            />
+                                            <AudioHealthSettings
                                                 settings={profile.stream_checking}
                                                 onChange={(key, value) => updateProfile(`stream_checking.${key}`, value)}
                                             />

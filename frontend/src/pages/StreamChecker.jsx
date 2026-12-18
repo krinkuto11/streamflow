@@ -1,5 +1,6 @@
 import { StreamScore } from '@/components/StreamScore.jsx'
 import { SilentAudioResult } from '@/components/SilentAudioResult.jsx'
+import { AudioHealthResult } from '@/components/AudioHealthResult.jsx'
 import { NetworkText, useNetworkText } from '@/components/NetworkPrivacy.jsx'
 import { useState, useEffect, useReducer, useRef } from 'react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
@@ -965,7 +966,12 @@ export default function StreamChecker() {
                                     <NetworkText>{qualityReason.text}</NetworkText>
                                   </div>
                                 )}
-                                {!isActive && stream.status !== 'rechecking_bitrate' && <SilentAudioResult stream={stream} />}
+                                {!isActive && stream.status !== 'rechecking_bitrate' && (
+                                  <>
+                                    <SilentAudioResult stream={stream} />
+                                    <AudioHealthResult stream={stream} />
+                                  </>
+                                )}
                               </td>
                               <td className="px-3 py-1.5 align-middle">
                                 <div className="text-xs text-muted-foreground max-w-[150px] truncate" title={privateText(stream.m3u_account)}>

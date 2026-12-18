@@ -143,6 +143,47 @@ def test_report_only_does_not_change_ranking_or_tracker_even_when_confirmed(chan
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("sequential", [True, False])
+def test_audio_health_reports_fresh_warnings_without_changing_score_or_tracker(channel, sequential):
+    channel.settings.update(silent_audio_check_enabled=False)
+    reference = channel.run(sequential=sequential)
+    channel.settings.update(audio_health_enabled=True)
+    report = {"reason": "none", "tracks": 1, "warnings": ["left_silent"]}
+    fresh = channel.run(first={"audio_health": report}, sequential=sequential)
+    config = channel.scheduler.check_streams_with_limits.call_args.kwargs["silence_config"]
+    assert config["audio_health_enabled"] and config["audio_health_stereo_enabled"]
+    assert not config.get("silent_audio_check_enabled")
+    assert fresh.order == reference.order and fresh.rows[1]["score"] == reference.rows[1]["score"] > 0
+    assert fresh.rows[1]["audio_health"] == report
+    assert "audio_health" not in fresh.sent[1]
+    cached = channel.run(first={"audio_health": report, "cached": True, "provider_limit_skipped": True})
+    assert "audio_health" not in cached.rows[1]
+    channel.tracker.mark_as_dead.assert_not_called()
+    channel.tracker.mark_as_alive.assert_not_called()
+
+
+@pytest.mark.integration
+def test_audio_health_does_not_change_silence_confirmation_or_live_progress(channel):
+    report = {"reason": "none", "tracks": 2, "warnings": ["quiet"]}
+
+    def scheduler(**kwargs):
+        assert kwargs["silence_config"]["audio_health_enabled"]
+        assert kwargs["silence_config"]["silent_audio_check_enabled"]
+        sample = probe(channel.streams[0], True, audio_health=report)
+        kwargs["progress_callback"](1, 1, sample)
+        return [sample]
+
+    channel.settings.update(silent_audio_action="report_only")
+    assert channel.run(targets=(1,)).rows[1]["silent_audio_confirmation_count"] == 1
+    channel.settings.update(audio_health_enabled=True)
+    result = channel.run(targets=(1,), scheduler_callback=scheduler)
+    assert result.rows[1]["silent_audio_confirmation_count"] == 2
+    assert result.rows[1]["audio_health"] == report
+    assert any(s.get("audio_health") == report for call in channel.service.progress.update.call_args_list
+               for s in call.kwargs.get("streams_detail") or [])
+
+
+@pytest.mark.integration
 @pytest.mark.parametrize("mode", ["absolute", "same_resolution", "playlist_score",
                                  "score_playlist", "equal", "quality"])
 def test_demote_keeps_stream_and_uses_same_policy_for_cached_and_mixed_batches(channel, mode):
