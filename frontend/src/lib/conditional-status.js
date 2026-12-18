@@ -1,5 +1,12 @@
 const STATUS_PATH = /^\/(?:automation\/status|stream-checker\/(?:status|progress)|teamarr-preflight\/status|shadow-blank-monitor\/status|stream-sessions(?:\/[^/]+)?|viewer-activity\/status|job-arbiter\/status|scheduling\/(?:processor|epg-refresh|udi-refresh)\/status|dispatcharr\/initialization-status|udi\/(?:status|stats))$/
 
+function invalidatesStatus(config) {
+  const method = (config?.method || 'get').toLowerCase()
+  // The history query uses a JSON body to keep search terms out of URLs.
+  if (method === 'post' && config.url === '/playback-stability/history') return false
+  return !['get', 'head', 'options'].includes(method)
+}
+
 export class ConditionalStatusCache {
   constructor(limit = 32) {
     this.limit = limit
@@ -14,7 +21,7 @@ export class ConditionalStatusCache {
 
   prepare(config) {
     const method = (config.method || 'get').toLowerCase()
-    if (!['get', 'head', 'options'].includes(method)) this.clear()
+    if (invalidatesStatus(config)) this.clear()
     const path = String(config.url || '').replace(/^\/api/, '').split('?')[0]
     if (method !== 'get' || !STATUS_PATH.test(path)) return config
     const auth = config.headers?.get?.('Authorization') || config.headers?.Authorization || ''
@@ -32,6 +39,7 @@ export class ConditionalStatusCache {
   }
 
   accept(response) {
+    if (invalidatesStatus(response.config)) this.clear()
     const request = response.config?._statusCache
     if (!request) return response
     if (request.generation !== this.generation) return null

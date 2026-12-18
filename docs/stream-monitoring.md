@@ -12,6 +12,17 @@ The **Provider** column next to **Stream source** shows the current Dispatcharr 
 account name and ID, for example `North (3)`. If the name is unavailable, the table
 shows `Unknown (3)`. A dash means the source has no usable account ID.
 
+Search by stream name, provider name or account ID. Include the parentheses
+to distinguish `(3)` from `(30)`. Search ignores case and covers the
+entire retained history, including sources on other pages.
+
+Select a column heading to sort, then select it again to reverse the order.
+**Stability** starts with the lowest measured score. **Not enough data** stays
+below measured scores in either direction, including a measured 0%.
+The table shows up to 50 sources per page and keeps your search and sort
+while refreshing. **Reset view** clears the search and shows the most recent
+sources first. These controls only affect the table.
+
 ## 1. FFmpeg Router & Sidecars
 The system employs an efficient "Main + Sidecar" architecture for each monitored stream:
 

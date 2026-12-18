@@ -42,6 +42,25 @@ OpenStream monitoring configuration:
 
 ---
 
+## Playback Stability
+
+`GET /api/playback-stability/status` returns the latest 200 valid sources at most.
+Use `POST /api/playback-stability/history` to query the full retained history.
+This read-only request takes a JSON object so search terms stay out of URLs.
+An empty object selects the first page in most recent order.
+
+| Field | Default | Accepted values |
+|---|---|---|
+| `search` | `""` | Up to 160 characters. Case-insensitive substring of the source name or provider label, including the account ID. |
+| `sort` | `recent` | `recent`, `stream_name`, `provider`, `observed_seconds`, `stalled_seconds`, `failovers`, `score` |
+| `order` | `desc` | `asc` or `desc` |
+| `page` | `1` | Positive integer, clamped to the last available page. |
+
+The response includes the status fields, `total_streams` before filtering,
+`matched_streams` after filtering, `page`, `page_size` (50) and the selected
+`streams`. Sources without enough evidence for a score sort last by stability.
+Invalid fields and values return HTTP 400.
+
 ## Health
 
 | Method | Path | Description |

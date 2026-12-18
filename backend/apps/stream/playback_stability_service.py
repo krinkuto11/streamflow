@@ -5,6 +5,7 @@ import logging
 import math
 import threading
 import time
+from dataclasses import dataclass
 
 from apps.core.monitoring_channels import monitoring_channels
 from apps.database.manager import get_db_manager
@@ -14,6 +15,8 @@ from apps.stream.playback_stability_tracker import PlaybackTracker
 logger = logging.getLogger(__name__)
 DEFAULT_CONFIG = {'enabled': False, 'poll_interval_seconds': 10, 'retention_days': 14}
 CLEANUP_INTERVAL_SECONDS = 3600
+HISTORY_PAGE_SIZE = 50
+HISTORY_SORTS = ('recent', 'stream_name', 'provider', 'observed_seconds', 'stalled_seconds', 'failovers', 'score')
 
 
 def source_fingerprint(stream):
@@ -37,6 +40,77 @@ def _provider_id(stream):
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         return None
     return value
+
+
+@dataclass(frozen=True)
+class HistoryQuery:
+    search: str = ''
+    sort: str = 'recent'
+    order: str = 'desc'
+    page: int = 1
+
+    @classmethod
+    def parse(cls, payload):
+        if not isinstance(payload, dict) or set(payload) - {'search', 'sort', 'order', 'page'}:
+            raise ValueError('Invalid history query')
+        query = cls(**payload)
+        if (not isinstance(query.search, str) or len(query.search) > 160
+                or query.sort not in HISTORY_SORTS or query.order not in ('asc', 'desc')
+                or type(query.page) is not int or query.page < 1):
+            raise ValueError('Invalid history query')
+        return query
+
+
+def _resolve_providers(streams, udi):
+    # Resolve each account once per request so renames are visible on the next poll.
+    names = {}
+    for row in streams:
+        provider_id = row['provider_id']
+        if provider_id is not None and provider_id not in names:
+            account = udi.get_m3u_account_by_id(provider_id) or {}
+            name = account.get('name')
+            names[provider_id] = name if isinstance(name, str) else None
+        row['provider_name'] = names.get(provider_id)
+
+
+def _provider_label(row):
+    if row['provider_id'] is None:
+        return '—'
+    name = (row['provider_name'] or '').strip() or 'Unknown'
+    return f"{name} ({row['provider_id']})"
+
+
+def _history_page(streams, query, udi):
+    search = query.search.strip().casefold()
+    needs_providers = bool(search) or query.sort == 'provider'
+    if needs_providers:
+        _resolve_providers(streams, udi)
+    if search:
+        streams = [row for row in streams if search in row['stream_name'].casefold()
+                   or search in _provider_label(row).casefold()]
+
+    descending = query.order == 'desc'
+
+    def sort_key(row):
+        if query.sort == 'stream_name':
+            return row['stream_name'].casefold()
+        if query.sort == 'provider':
+            return _provider_label(row).casefold()
+        if query.sort == 'score' and (not row['eligible'] or row['score'] is None):
+            # Missing evidence follows every measured score, including zero, in both directions.
+            return -math.inf if descending else math.inf
+        return row['last_seen' if query.sort == 'recent' else query.sort]
+
+    # Repository summaries already arrive newest first. Stable sorts preserve that order for ties.
+    if query.sort != 'recent' or not descending:
+        streams.sort(key=sort_key, reverse=descending)
+    count = len(streams)
+    page = min(query.page, max(1, math.ceil(count / HISTORY_PAGE_SIZE)))
+    start = (page - 1) * HISTORY_PAGE_SIZE
+    visible = streams[start:start + HISTORY_PAGE_SIZE]
+    if not needs_providers:
+        _resolve_providers(visible, udi)
+    return {'matched_streams': count, 'page': page, 'page_size': HISTORY_PAGE_SIZE, 'streams': visible}
 
 
 def validate_config(payload, current):
@@ -222,7 +296,7 @@ class PlaybackStabilityService:
         return {row['stream_id']: row['score'] for row in rows if row['eligible'] and
                 row['source_fingerprint'] == source_fingerprint(udi.get_stream_by_id(row['stream_id']))}
 
-    def get_status(self):
+    def get_status(self, *, history=None):
         with self._lock:
             enabled = self._config['enabled']
             fresh = self._ready and self._last_success is not None and 0 <= self.clock() - self._last_success <= self._config['poll_interval_seconds'] * 2.5
@@ -240,25 +314,21 @@ class PlaybackStabilityService:
             stream = udi.get_stream_by_id(row['stream_id'])
             if row['source_fingerprint'] != source_fingerprint(stream):
                 continue
-            # History arrives newest first. Count every matching fingerprint,
-            # but only resolve display fields for the first 200 valid sources.
+            # Preserve the status endpoint's cap. A history query must filter and
+            # sort the full set of valid sources before selecting a page.
             total_streams += 1
-            if len(streams) >= 200:
+            if history is None and len(streams) >= 200:
                 continue
+            name = stream.get('name')
             streams.append({**{k: v for k, v in row.items() if k not in {'source_fingerprint', 'channel_id'}},
-                            'stream_name': stream.get('name') or f"Stream {row['stream_id']}",
+                            'stream_name': name if isinstance(name, str) and name else f"Stream {row['stream_id']}",
                             'provider_id': _provider_id(stream)})
         status['total_streams'] = total_streams
-        status['streams'] = streams
-        # Resolve only displayed accounts, once per status request so renames are visible.
-        provider_names = {}
-        for row in status['streams']:
-            provider_id = row['provider_id']
-            if provider_id is not None and provider_id not in provider_names:
-                account = udi.get_m3u_account_by_id(provider_id) or {}
-                name = account.get('name')
-                provider_names[provider_id] = name if isinstance(name, str) else None
-            row['provider_name'] = provider_names.get(provider_id)
+        if history is None:
+            _resolve_providers(streams, udi)
+            status['streams'] = streams
+        else:
+            status.update(_history_page(streams, history, udi))
         return status
 
 
