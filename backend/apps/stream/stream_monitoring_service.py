@@ -16,7 +16,7 @@ import os
 import threading
 import time
 import subprocess
-from typing import Dict, Optional
+from typing import Dict, NamedTuple, Optional
 import concurrent.futures
 
 from apps.core.logging_config import setup_logging
@@ -28,7 +28,7 @@ from apps.stream.stream_session_manager import (
     get_session_manager,
     StreamMetrics
 )
-from apps.stream.ffmpeg_stream_monitor import FFmpegStreamMonitor
+from apps.stream.ffmpeg_stream_monitor import FFmpegStreamMonitor, stop_ffmpeg_process
 from apps.stream.openstream_monitor import OpenStreamStreamMonitor
 from apps.stream.stream_screenshot_service import get_screenshot_service
 from apps.stream.dead_streams_tracker import DeadStreamsTracker
@@ -61,6 +61,20 @@ RESOLUTION_SCORE_TOLERANCE = 5.0  # Points to sacrifice for better resolution
 # Imported from stream_session_manager
 pass
 PASS_SCORE_THRESHOLD = 70.0  # Score needed to pass review
+
+
+class _Sidecar(NamedTuple):
+    process: subprocess.Popen
+    detector: SidecarLoopDetector
+    thread: threading.Thread
+
+    def stop(self):
+        self.detector.is_closed = True
+        stop_ffmpeg_process(self.process)
+        if self.thread is not threading.current_thread() and self.thread.is_alive():
+            self.thread.join(timeout=2)
+
+
 class StreamMonitoringService:
     """
     Service that manages continuous monitoring of streams.
@@ -106,8 +120,7 @@ class StreamMonitoringService:
         # Active monitors: session_id -> stream_id -> FFmpegStreamMonitor
         self.monitors: Dict[str, Dict[int, FFmpegStreamMonitor]] = {}
         
-        # Sidecar Loop Detectors: session_id -> stream_id -> (subprocess, SidecarLoopDetector)
-        self.sidecars: Dict[str, Dict[int, tuple]] = {}
+        self.sidecars: Dict[str, Dict[int, _Sidecar]] = {}
         
         # Track last switch times for cooldown: session_id -> timestamp
         self.last_switch_times: Dict[str, float] = {}
@@ -161,17 +174,14 @@ class StreamMonitoringService:
     
     def stop(self):
         """Stop the monitoring service"""
-        if not self._running:
-            return
-        
-        self._running = False
-        
-        # Stop all monitors
-        for session_monitors in self.monitors.values():
-            for monitor in session_monitors.values():
-                monitor.stop()
-        
-        self.monitors.clear()
+        with self._state_lock:
+            if not self._running and not self.monitors and not self.sidecars:
+                return
+            self._running = False
+            monitors, self.monitors = self.monitors, {}
+            sidecars, self.sidecars = self.sidecars, {}
+        for session_id in monitors.keys() | sidecars.keys():
+            self._stop_detached(monitors.get(session_id, {}), sidecars.get(session_id, {}))
         
         # Save session states to ensure metrics/scores are fully flushed to DB
         try:
@@ -184,40 +194,35 @@ class StreamMonitoringService:
         logger.info("StreamMonitoringService stopped")
     
     def stop_session_monitors(self, session_id: str):
-        """
-        Stop all FFmpeg monitors for a specific session.
-        
-        Args:
-            session_id: Session ID to stop monitors for
-        """
+        """Detach both registries before waiting for readers or callbacks."""
         with self._state_lock:
-            if session_id in self.monitors:
-                logger.info(f"Stopping all monitors for session {session_id}")
-                # Stop all monitors and sidecars
-                for stream_id, monitor in list(self.monitors[session_id].items()):
-                    try:
-                        monitor.stop()
-                        logger.debug(f"Stopped monitor for stream {stream_id}")
-                    except Exception as e:
-                        logger.error(f"Error stopping monitor for stream {stream_id}: {e}")
-                
-                if session_id in self.sidecars:
-                    for stream_id, (proc, detector) in list(self.sidecars[session_id].items()):
-                        try:
-                            detector.is_closed = True
-                            proc.terminate()
-                            try:
-                                proc.wait(timeout=2)
-                            except subprocess.TimeoutExpired:
-                                proc.kill()
-                            logger.debug(f"Stopped sidecar for stream {stream_id}")
-                        except Exception as e:
-                            logger.error(f"Error stopping sidecar for stream {stream_id}: {e}")
-                    del self.sidecars[session_id]
-                
-                # Remove session from monitors
-                del self.monitors[session_id]
-            logger.info(f"All monitors and sidecars stopped for session {session_id}")
+            monitors = self.monitors.pop(session_id, {})
+            sidecars = self.sidecars.pop(session_id, {})
+        self._stop_detached(monitors, sidecars)
+
+    def _stop_detached(self, monitors, sidecars):
+        for stream_id in monitors.keys() | sidecars.keys():
+            self._stop_pair(stream_id, monitors.get(stream_id), sidecars.get(stream_id))
+
+    @staticmethod
+    def _stop_pair(stream_id, monitor, sidecar):
+        for resource in (sidecar, monitor):
+            if resource is not None:
+                try:
+                    resource.stop()
+                except Exception:
+                    logger.exception("Failed to stop %s for stream %s", type(resource).__name__, stream_id)
+
+    def _stop_stream(self, session_id, stream_id, expected_monitor=None) -> bool:
+        """A stale callback or evaluation must never stop a replacement."""
+        with self._state_lock:
+            monitors = self.monitors.get(session_id, {})
+            if expected_monitor is not None and monitors.get(stream_id) is not expected_monitor:
+                return False
+            monitor = monitors.pop(stream_id, None)
+            sidecar = self.sidecars.get(session_id, {}).pop(stream_id, None)
+        self._stop_pair(stream_id, monitor, sidecar)
+        return True
     
     def _remove_stream_from_dispatcharr(self, session_id: str, stream_id: int, reason: str):
         """
@@ -432,14 +437,18 @@ class StreamMonitoringService:
         """Worker thread for monitoring streams"""
         logger.info("Monitor worker started")
         
-        while self._running:
+        while self._running and self._monitor_thread is threading.current_thread():
             try:
                 # Process each active session
                 active_sessions = self.session_manager.get_active_sessions()
                 current_time = time.time()
                 
                 for session in active_sessions:
+                    if not self._running or self._monitor_thread is not threading.current_thread():
+                        break
                     self._check_session_auto_stop(session)
+                    if not session.is_active:
+                        continue
                     
                     # Check lifecycle updates
                     became_stable = self._manage_quarantine_lifecycle(session)
@@ -450,6 +459,8 @@ class StreamMonitoringService:
                     
                     # Always monitor (collect stats) - this is fast and non-blocking usually
                     self._monitor_session(session.session_id)
+                    if not self._running or not session.is_active:
+                        continue
                     
                     # Check if it's time to Evaluate (reorder streams) - this is the adjustable part
                     last_eval = self.last_evaluation_times.get(session.session_id, 0)
@@ -492,7 +503,7 @@ class StreamMonitoringService:
         """Worker thread for refreshing stream lists and updating stats"""
         logger.info("Refresh worker started")
         
-        while self._running:
+        while self._running and self._refresh_thread is threading.current_thread():
             try:
                 active_sessions = self.session_manager.get_active_sessions()
                 
@@ -571,7 +582,7 @@ class StreamMonitoringService:
         """Worker thread for capturing screenshots"""
         logger.info("Screenshot worker started")
         
-        while self._running:
+        while self._running and self._screenshot_thread is threading.current_thread():
             try:
                 active_sessions = self.session_manager.get_active_sessions()
                 for session in active_sessions:
@@ -591,28 +602,30 @@ class StreamMonitoringService:
         """Monitor all streams in a session"""
         session = self.session_manager.get_session(session_id)
         if not session or not session.is_active:
-            with self._state_lock:
-                if session_id in self.monitors:
-                    for monitor in self.monitors[session_id].values():
-                        monitor.stop()
-                    del self.monitors[session_id]
+            self.stop_session_monitors(session_id)
             return
         
         with self._state_lock:
-            if session_id not in self.monitors:
-                self.monitors[session_id] = {}
-            monitors_dict = self.monitors[session_id]
+            if not self._running or not session.is_active:
+                return
+            monitors_dict = self.monitors.setdefault(session_id, {})
+            existing = dict(monitors_dict)
+        # Manual quarantine and discovery changes can happen between evaluations.
+        for stream_id, monitor in existing.items():
+            stream_info = session.streams.get(stream_id)
+            if not stream_info or stream_info.is_quarantined:
+                self._stop_stream(session_id, stream_id, monitor)
         
-        for stream_id, stream_info in session.streams.items():
+        for stream_id, stream_info in list(session.streams.items()):
             if stream_info.is_quarantined:
                 continue
             
             with self._state_lock:
+                if not self._running or self.monitors.get(session_id) is not monitors_dict:
+                    return
                 has_monitor = stream_id in monitors_dict
             
             if not has_monitor:
-                on_update = lambda stats, sid=session_id, stid=stream_id: \
-                    self._on_stats_update(sid, stid, stats)
                 is_openstream = getattr(session, 'session_type', 'ffmpeg') == 'openstream'
                 if is_openstream:
                     # Swarm health from an OpenStream server instead of a local
@@ -621,17 +634,27 @@ class StreamMonitoringService:
                     # The lease owner is per session, so two sessions sharing a
                     # source hold separate claims on it.
                     monitor = OpenStreamStreamMonitor(
-                        url=stream_info.url, stream_id=stream_id, on_stats_update=on_update,
+                        url=stream_info.url, stream_id=stream_id,
                         owner=f"streamflow/{session_id}",
                     )
                 else:
-                    monitor = FFmpegStreamMonitor(
-                        url=stream_info.url, stream_id=stream_id, on_stats_update=on_update
-                    )
-                
-                if monitor.start():
-                    with self._state_lock:
+                    monitor = FFmpegStreamMonitor(url=stream_info.url, stream_id=stream_id)
+
+                monitor.on_stats_update = lambda stats, sid=stream_id, owner=monitor: \
+                    self._on_stats_update(session_id, sid, stats, owner)
+                started = monitor.start()
+                with self._state_lock:
+                    current = (self._running and session.is_active
+                               and self.monitors.get(session_id) is monitors_dict
+                               and stream_id not in monitors_dict
+                               and session.streams.get(stream_id) is stream_info
+                               and not stream_info.is_quarantined)
+                    if started and current:
                         monitors_dict[stream_id] = monitor
+                if not current:
+                    monitor.stop()
+                    continue
+                if started:
                     # Initialize last_screenshot_time to current time to stagger first attempts
                     stream_info.last_screenshot_time = time.time()
                     logger.debug(f"Started primary monitor for stream {stream_id} in session {session_id}")
@@ -649,11 +672,33 @@ class StreamMonitoringService:
                     self.session_manager.quarantine_stream(session_id, stream_id, remove_from_dispatcharr=False)
                     self._remove_stream_from_dispatcharr(session_id, stream_id, "monitor-start-failed")
 
-    def _start_sidecar_detector(self, session_id: str, stream_id: int, port: int):
-        """Start secondary FFmpeg process and SidecarLoopDetector"""
+    def _active_sidecar(self, session_id, stream_id, monitor, enabled):
+        """Discard disabled or dead detectors before reading their loop signal."""
         with self._state_lock:
-            if session_id not in self.sidecars:
-                self.sidecars[session_id] = {}
+            if self.monitors.get(session_id, {}).get(stream_id) is not monitor:
+                return None
+            sidecar = self.sidecars.get(session_id, {}).get(stream_id)
+            if sidecar is None:
+                return None
+            if enabled and sidecar.process.poll() is None and not sidecar.detector.is_closed:
+                return sidecar
+            del self.sidecars[session_id][stream_id]
+        sidecar.stop()
+        return None
+
+    def _start_sidecar_detector(self, session_id: str, stream_id: int, monitor):
+        """Start secondary FFmpeg process and SidecarLoopDetector"""
+        port = monitor.port_a
+        if type(port) is not int or not 1 <= port <= 65535:
+            return
+
+        def can_attach():
+            return (self.monitors.get(session_id, {}).get(stream_id) is monitor
+                    and stream_id not in self.sidecars.get(session_id, {}))
+
+        with self._state_lock:
+            if not can_attach():
+                return
             
         cmd = [
             'ffmpeg',
@@ -680,22 +725,27 @@ class StreamMonitoringService:
             bufsize=10**6
         )
         
-        detector = SidecarLoopDetector(proc.stdout, stream_id=stream_id)
-        
-        # Start detector thread
-        thread = threading.Thread(
-            target=detector.run,
-            daemon=True,
-            name=f"SidecarDetector-{stream_id}"
-        )
-        thread.start()
-        
-        with self._state_lock:
-            self.sidecars[session_id][stream_id] = (proc, detector)
-        logger.info(f"Started sidecar loop detector for stream {stream_id} on port {port}")
+        try:
+            detector = SidecarLoopDetector(proc.stdout, stream_id=stream_id)
+            thread = threading.Thread(
+                target=detector.run,
+                daemon=True,
+                name=f"SidecarDetector-{stream_id}"
+            )
+            with self._state_lock:
+                if can_attach():
+                    thread.start()
+                    self.sidecars.setdefault(session_id, {})[stream_id] = _Sidecar(proc, detector, thread)
+                    logger.info(f"Started sidecar loop detector for stream {stream_id} on port {port}")
+                    return
+        except Exception:
+            stop_ffmpeg_process(proc)
+            raise
+        # Session ended, or a concurrent start won while Popen was running.
+        stop_ffmpeg_process(proc)
 
     
-    def _on_stats_update(self, session_id: str, stream_id: int, stats):
+    def _on_stats_update(self, session_id: str, stream_id: int, stats, monitor=None):
         """Callback for when FFmpeg stats are updated"""
         session = self.session_manager.get_session(session_id)
         logger.debug("Evaluating monitoring session %s found=%s", session_id, bool(session))
@@ -705,31 +755,24 @@ class StreamMonitoringService:
         stream_info = session.streams.get(stream_id)
         if not stream_info:
             return
+        if monitor is not None:
+            with self._state_lock:
+                if self.monitors.get(session_id, {}).get(stream_id) is not monitor:
+                    return
         
         if not stats.is_alive and stats.error_message:
             # Check if this is a fatal death or just needs a restart
             is_fatal = getattr(stats, 'is_fatal', True)  # Default to fatal for safety if not specified
             
+            if not self._stop_stream(session_id, stream_id, monitor):
+                return
             if is_fatal:
                 logger.warning(f"Stream {stream_id} marked as dead (FATAL) in session {session_id}: {stats.error_message}")
-                # Stop and cleanup monitor
-                with self._state_lock:
-                    if session_id in self.monitors and stream_id in self.monitors[session_id]:
-                        monitor = self.monitors[session_id][stream_id]
-                        monitor.stop()
-                        del self.monitors[session_id][stream_id]
-                
                 # Quarantine via session manager to update blocklist
                 self.session_manager.quarantine_stream(session_id, stream_id, remove_from_dispatcharr=False, reason=stats.error_message)
                 self._remove_stream_from_dispatcharr(session_id, stream_id, "dead")
             else:
                 logger.info(f"Stream {stream_id} needs RESTART (non-fatal error) in session {session_id}: {stats.error_message}")
-                # Just stop and remove from monitors, the next monitoring loop will restart it
-                with self._state_lock:
-                    if session_id in self.monitors and stream_id in self.monitors[session_id]:
-                        monitor = self.monitors[session_id][stream_id]
-                        monitor.stop()
-                        del self.monitors[session_id][stream_id]
             return
         
         if stats.width > 0:
@@ -758,6 +801,7 @@ class StreamMonitoringService:
         # ffmpeg decode: the ffmpeg-only checks below (slow-speed quarantine, logo
         # CV, sidecar loop detection) don't apply and must not evict live sources.
         is_openstream = getattr(session, 'session_type', 'ffmpeg') == 'openstream'
+        detect_loops = not is_openstream and getattr(session, 'enable_looping_detection', True)
         with self._state_lock:
             session_monitors = dict(self.monitors.get(session_id, {}))
         
@@ -794,7 +838,8 @@ class StreamMonitoringService:
         # 1. Update stats for streams with active monitors
         for stream_id, monitor in list(session_monitors.items()):
             stream_info = session.streams.get(stream_id)
-            if not stream_info:
+            if not stream_info or stream_info.is_quarantined:
+                self._stop_stream(session_id, stream_id, monitor)
                 continue
             
             # === Pillar 4: The Sliding Window Penalty ===
@@ -807,6 +852,7 @@ class StreamMonitoringService:
                 stream_info.last_logo_status = "PENDING"
             
             stats = monitor.get_stats()
+            sidecar = self._active_sidecar(session_id, stream_id, monitor, detect_loops)
             
             # Update stream info with latest stats
             stats_width = getattr(stats, 'width', 0)
@@ -878,9 +924,8 @@ class StreamMonitoringService:
                     current_score = 0.0
                 
                 # Check for Sidecar LOOP detection
-                sidecar_data = self.sidecars.get(session_id, {}).get(stream_id)
-                if sidecar_data:
-                    _, detector = sidecar_data
+                if sidecar:
+                    detector = sidecar.detector
                     if detector and detector.is_looping():
                         duration = detector.get_loop_duration()
                         current_score = max(0.0, current_score - 50.0)
@@ -902,9 +947,8 @@ class StreamMonitoringService:
                             # Note: check if it has been in review for at least a few seconds to avoid immediate double-trigger
                             if current_time - stream_info.last_status_change > 10.0:
                                 logger.warning(f"Stream {stream_id} detected looping AGAIN while in Review. Moving to Quarantine.")
-                                monitor.stop()
-                                if stream_id in self.monitors.get(session_id, {}):
-                                    del self.monitors[session_id][stream_id]
+                                if not self._stop_stream(session_id, stream_id, monitor):
+                                    continue
                                 self.session_manager.quarantine_stream(session_id, stream_id, remove_from_dispatcharr=False, reason='looping-repeated')
                                 self._remove_stream_from_dispatcharr(session_id, stream_id, "looping")
                                 continue
@@ -942,10 +986,8 @@ class StreamMonitoringService:
             if logo_misses >= 4:
                 logger.warning(f"Stream {stream_id} auto-quarantined for {logo_misses} consecutive logo misses (Wrong Channel Expected)")
                 stream_info.status_reason = 'logo-mismatch'
-                monitor.stop()
-                with self._state_lock:
-                    if stream_id in self.monitors.get(session_id, {}):
-                        del self.monitors[session_id][stream_id]
+                if not self._stop_stream(session_id, stream_id, monitor):
+                    continue
                 self.session_manager.quarantine_stream(session_id, stream_id, remove_from_dispatcharr=False)
                 self._remove_stream_from_dispatcharr(session_id, stream_id, "logo-mismatch")
                 continue
@@ -955,27 +997,20 @@ class StreamMonitoringService:
                 if is_fatal:
                     logger.warning(f"Stream {stream_id} is dead (FATAL) in session {session_id}, quarantining. Error: {stats.error_message}")
                     stream_info.status_reason = 'dead'
-                    monitor.stop()
-                    if stream_id in self.monitors.get(session_id, {}):
-                        del self.monitors[session_id][stream_id]
+                    if not self._stop_stream(session_id, stream_id, monitor):
+                        continue
                     self.session_manager.quarantine_stream(session_id, stream_id, remove_from_dispatcharr=False, reason='dead')
                     self._remove_stream_from_dispatcharr(session_id, stream_id, "dead")
                 else:
                     logger.debug(f"Stream {stream_id} triggered RESTART (non-fatal) in session {session_id}. Error: {stats.error_message}")
-                    monitor.stop()
-                    with self._state_lock:
-                        if stream_id in self.monitors.get(session_id, {}):
-                            del self.monitors[session_id][stream_id]
+                    self._stop_stream(session_id, stream_id, monitor)
             else:
                 time_since_update = current_time - stats.last_updated
                 if time_since_update > (session.timeout_ms / 1000.0):
                     # Timeout is now a RESTART first, not immediate quarantine
                     logger.warning(f"Stream {stream_id} timed out in session {session_id} ({time_since_update:.1f}s), triggering restart")
                     stream_info.status_reason = 'timeout-restart'
-                    monitor.stop()
-                    with self._state_lock:
-                        if stream_id in self.monitors.get(session_id, {}):
-                            del self.monitors[session_id][stream_id]
+                    self._stop_stream(session_id, stream_id, monitor)
                     # Note: We don't quarantine yet, let it try to restart once. 
                     # If it keeps timing out, reliability score will plummet and it might be quarantined via score logic.
                 elif is_openstream:
@@ -993,35 +1028,19 @@ class StreamMonitoringService:
                             if slow_duration >= SLOW_SPEED_DURATION:
                                 logger.info(f"Stream {stream_id} auto-quarantined for slow speed ({current_speed:.2f}x)")
                                 stream_info.status_reason = 'slow-speed'
-                                monitor.stop()
-                                if stream_id in self.monitors.get(session_id, {}):
-                                    del self.monitors[session_id][stream_id]
+                                if not self._stop_stream(session_id, stream_id, monitor):
+                                    continue
                                 self.session_manager.quarantine_stream(session_id, stream_id, remove_from_dispatcharr=False)
                                 self._remove_stream_from_dispatcharr(session_id, stream_id, "slow-speed")
+                                continue
                     else:
                         stream_info.low_speed_start_time = None
 
-                    # Sidecar loop detection logic
-                    with self._state_lock:
-                        sidecar = self.sidecars.get(session_id, {}).get(stream_id)
-                    if sidecar:
-                        proc, detector = sidecar
-                        if proc.poll() is not None or detector.is_closed:
-                            logger.warning(f"Sidecar for stream {stream_id} died, cleaning up")
-                            try: proc.terminate()
-                            except: pass
-                            with self._state_lock:
-                                if stream_id in self.sidecars.get(session_id, {}):
-                                    del self.sidecars[session_id][stream_id]
-                            sidecar = None
-                    
-                    if not sidecar and stats.is_alive and stats.speed > 0:
-                        # Only start sidecar if looping detection is enabled for this session
-                        if getattr(session, 'enable_looping_detection', True):
-                            try:
-                                self._start_sidecar_detector(session_id, stream_id, monitor.port_a)
-                            except Exception as e:
-                                logger.error(f"Failed to start sidecar for stream {stream_id}: {e}")
+                    if detect_loops and sidecar is None and current_speed > 0:
+                        try:
+                            self._start_sidecar_detector(session_id, stream_id, monitor)
+                        except Exception as e:
+                            logger.error(f"Failed to start sidecar for stream {stream_id}: {e}")
 
         # 2. Re-rank all streams (even those without monitors)
         self._update_monitoring_ranks(session_id, current_time, force_update)

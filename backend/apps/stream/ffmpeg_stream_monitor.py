@@ -21,6 +21,30 @@ from apps.core.log_sanitizer import scrub_urls, url_ref
 
 logger = setup_logging(__name__)
 
+
+def stop_ffmpeg_process(process: subprocess.Popen) -> None:
+    """Reap a monitor or sidecar, including an idle UDP reader ignoring SIGTERM."""
+    try:
+        if process.poll() is None:
+            try:
+                process.terminate()
+                process.wait(timeout=2)
+            except (subprocess.TimeoutExpired, OSError):
+                process.kill()
+                process.wait(timeout=2)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        logger.error("Could not stop FFmpeg process %s: %s", process.pid, scrub_urls(exc))
+        # A buffered read may still hold the pipe lock if the child is alive.
+        if process.poll() is None:
+            return
+    for pipe in (process.stdout, process.stderr):
+        if pipe is not None:
+            try:
+                pipe.close()
+            except OSError as exc:
+                logger.warning("Could not close FFmpeg pipe: %s", scrub_urls(exc))
+
+
 # ──────────────────────────────────────────────────────────────────────────────
 # Transport Health Evaluation
 # ──────────────────────────────────────────────────────────────────────────────
@@ -342,6 +366,7 @@ class FFmpegStreamMonitor:
                 # Start monitoring thread
                 self._monitor_thread = threading.Thread(
                     target=self._monitor_output,
+                    args=(self._process,),
                     daemon=True,
                     name=f"FFmpegMonitor-{id(self)}"
                 )
@@ -352,8 +377,7 @@ class FFmpegStreamMonitor:
                 
             except Exception as e:
                 logger.error(f"Failed to start FFmpeg monitor: {scrub_urls(e)}")
-                self._running = False
-                self.stats.is_alive = False
+                self._stop_no_lock()
                 self.stats.error_message = scrub_urls(e)
                 return False
     
@@ -394,7 +418,10 @@ class FFmpegStreamMonitor:
     def stop(self):
         """Stop monitoring the stream"""
         with self._lock:
+            worker = self._monitor_thread
             self._stop_no_lock()
+        if worker and worker is not threading.current_thread() and worker.is_alive():
+            worker.join(timeout=2)
             
     def _stop_no_lock(self):
         """
@@ -402,33 +429,20 @@ class FFmpegStreamMonitor:
         """
         self._running = False
         
-        # Terminate FFmpeg process
-        if self._process:
-            try:
-                self._process.terminate()
-                # Give it a moment to terminate gracefully
-                try:
-                    self._process.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    self._process.kill()
-            except Exception as e:
-                logger.error(f"Error stopping FFmpeg process: {scrub_urls(e)}")
-            finally:
-                self._process = None
+        process, self._process = self._process, None
+        if process is not None:
+            stop_ffmpeg_process(process)
         
         # Cleanup process
         self.stats.is_alive = False
         
         logger.info(f"Stopped monitoring stream: {url_ref(self.url)}")
     
-    def _monitor_output(self):
+    def _monitor_output(self, process):
         """Monitor FFmpeg stderr output for statistics"""
-        if not self._process or not self._process.stderr:
-            return
-        
         try:
-            for line in self._process.stderr:
-                if not self._running:
+            for line in process.stderr:
+                if not self._running or self._process is not process:
                     break
                 
                 # Parse stats from FFmpeg output
@@ -484,22 +498,19 @@ class FFmpegStreamMonitor:
                         logger.error(f"Error in stats callback: {scrub_urls(e)}")
         
         except Exception as e:
-            logger.error(f"Error monitoring FFmpeg output: {scrub_urls(e)}")
+            if self._process is process:
+                logger.error(f"Error monitoring FFmpeg output: {scrub_urls(e)}")
         
         finally:
-            # Check if process exited unexpectedly
-            if self._process:
-                try:
-                    exit_code = self._process.poll()
+            # A fatal line can end this reader before FFmpeg exits. Never let a
+            # late reader tear down the replacement process after a restart.
+            with self._lock:
+                if self._process is process:
+                    exit_code = process.poll()
                     if exit_code is not None and exit_code != 0:
                         logger.warning(f"FFmpeg process exited with code {exit_code} for {url_ref(self.url)}")
                         self.stats.error_message = f"FFmpeg exited with code {exit_code}"
-                except Exception as e:
-                    logger.error(f"Error checking FFmpeg exit code: {scrub_urls(e)}")
-            
-            with self._lock:
-                self._running = False
-                self.stats.is_alive = False
+                    self._stop_no_lock()
     
     def _parse_metadata(self, output: str):
         """Parse stream metadata from FFmpeg output"""

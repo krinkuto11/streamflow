@@ -236,6 +236,7 @@ def test_fatal_monitor_quarantine_queues_one_remote_removal():
     service.session_manager.get_session.return_value = session
     service._state_lock = threading.Lock()
     service.monitors = {}
+    service.sidecars = {}
     service.dead_streams_tracker = Mock()
     service._remove_stream_from_dispatcharr = Mock()
     stats = SimpleNamespace(is_alive=False, error_message='fatal', is_fatal=True)
