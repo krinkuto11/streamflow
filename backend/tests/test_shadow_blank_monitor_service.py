@@ -6701,12 +6701,115 @@ def test_max_watchers_probe_targets_in_parallel(tmp_path):
     status = service.run_once(force=True)
 
     assert len(probe_order) == 3
+    assert status["max_concurrent_watchers"] == 3
+    assert status["watched_count"] == 3
+    assert service.get_viewer_snapshot()[1]["watched_count"] == 3
+    assert status["watcher_limit_skipped_count"] == 1
+    skipped, = status["watcher_limit_skipped_channels"]
+    assert set(skipped) == {"channel_id", "channel_ref", "channel_name"}
+    assert skipped["channel_id"] == 4
+    assert "uuid-4" not in json.dumps(skipped)
     assert sorted(probe_order) == [
         "http://dispatcharr.local/proxy/ts/stream/uuid-1?output_format=mpegts",
         "http://dispatcharr.local/proxy/ts/stream/uuid-2?output_format=mpegts",
         "http://dispatcharr.local/proxy/ts/stream/uuid-3?output_format=mpegts",
     ]
     assert [event["type"] for event in status["recent_events"][:3]] == ["probe_ok"] * 3
+
+
+def watcher_limit_udi():
+    statuses = {
+        f"uuid-{n}": {**active_status(n * 10), "channel_id": f"uuid-{n}"}
+        for n in range(1, 4)
+    }
+    statuses["uuid-1"]["clients"].append({"user_agent": "Another viewer"})
+    return FakeUdi(statuses=[statuses], channels=[
+        {"id": n, "uuid": f"uuid-{n}", "name": f"Channel {n}", "streams": [n * 10, n * 10 + 1]}
+        for n in range(1, 4)
+    ])
+
+
+def test_limit_counts_channels_after_scope_and_clears_when_capacity_returns(tmp_path):
+    udi = watcher_limit_udi()
+    service = make_service(tmp_path, udi=udi)
+    service.update_config({"enabled": False, "max_concurrent_watchers": 1, "excluded_channel_ids": [2]})
+    status = service.run_once(force=True)
+    assert status["watched_count"] == status["excluded_active_count"] == 1
+    assert [row["channel_name"] for row in status["watcher_limit_skipped_channels"]] == ["Channel 3"]
+
+    del udi.statuses[0]["uuid-1"]
+    status = service.run_once(force=True)
+    assert status["watcher_limit_skipped_count"] == 0
+    assert [row["channel_name"] for row in status["watched_channels"]] == ["Channel 3"]
+    assert status["excluded_active_count"] == 1
+
+
+def test_limit_status_resets_on_config_change_scan_failure_and_stop(tmp_path, monkeypatch):
+    udi = watcher_limit_udi()
+    service = make_service(tmp_path, udi=udi)
+    service.update_config({"enabled": False, "max_concurrent_watchers": 1})
+    assert service.run_once(force=True)["watcher_limit_skipped_count"] == 2
+    service.update_config({"max_concurrent_watchers": 3})
+    assert service.get_status()["watcher_limit_skipped_channels"] == []
+    assert service.run_once(force=True)["watched_count"] == 3
+    service.update_config({"max_concurrent_watchers": 2})
+    assert service.get_status()["watched_count"] <= 2
+    assert service.run_once(force=True)["watcher_limit_skipped_count"] == 1
+
+    def fail():
+        raise RuntimeError("proxy unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(udi, "get_proxy_status", fail)
+        status = service.run_once(force=True)
+        assert status["last_error"]
+        assert status["watcher_limit_skipped_count"] == 0
+    assert service.run_once(force=True)["watcher_limit_skipped_count"] == 1
+    service.stop()
+    assert service.get_status()["watcher_limit_skipped_channels"] == []
+
+
+def test_running_probe_reserves_its_slot_during_grace(tmp_path):
+    udi = watcher_limit_udi()
+    service = make_service(tmp_path, udi=udi)
+    service.update_config({"enabled": False, "max_concurrent_watchers": 1})
+    service.run_once(force=True)
+    service._active_probes.add("uuid-1")
+    del udi.statuses[0]["uuid-1"]
+    assert service.run_once(force=True)["watcher_limit_skipped_count"] == 2
+    service._active_probes.clear()
+    assert service.run_once(force=True)["watcher_limit_skipped_count"] == 1
+
+
+def test_persistent_watchers_and_probes_share_slots_across_scans(tmp_path, monkeypatch):
+    udi = watcher_limit_udi()
+    service = make_service(tmp_path, udi=udi)
+    service.update_config({
+        "enabled": False, "max_concurrent_watchers": 1, "persistent_watcher_enabled": True,
+        "viewer_left_grace_seconds": 0,
+    })
+    # Drive a background scan synchronously without a worker thread.
+    service._config["enabled"] = True
+    service._stop_event.clear()
+    service._uses_default_blank_probe = True
+    probes = []
+    monkeypatch.setattr(shadow_module.subprocess, "Popen", lambda *a, **kw: FakePersistentWatcherProcess())
+    monkeypatch.setattr(service, "_probe_targets", lambda u, ts, c, **kw: probes.append(
+        [t["channel_uuid"] for t in ts]
+    ))
+    try:
+        assert service.run_once()["watcher_limit_skipped_count"] == 2
+        assert list(service._persistent_watchers) == probes[-1] == ["uuid-1"]
+        udi.statuses[0] = dict(reversed(list(udi.statuses[0].items())))
+        service.run_once()
+        assert list(service._persistent_watchers) == probes[-1] == ["uuid-1"]
+        del udi.statuses[0]["uuid-1"]
+        assert service.run_once(force=True)["watcher_limit_skipped_count"] == 2
+        assert probes[-1] == []
+        assert service.run_once()["watcher_limit_skipped_count"] == 1
+        assert list(service._persistent_watchers) == probes[-1] == ["uuid-3"]
+    finally:
+        service.stop()
 
 
 def test_existing_watcher_client_prevents_duplicate_probe(tmp_path):

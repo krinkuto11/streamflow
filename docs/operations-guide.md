@@ -187,11 +187,21 @@ Recommended setup:
 3. Configure the watcher API key under
    `Shadow Monitor -> Configuration -> Watcher API Key`.
 4. Under `Shadow Monitor -> Configuration -> Monitor Scope`, leave both
-   `Include Only` fields empty for normal all-channel protection. Use them only
-   for an intentionally isolated channel set; Exclude fields still win.
+   `Include Only` fields empty to make all active channels eligible.
+   Exclusions take precedence.
 5. Start with dry run enabled.
 6. Confirm that watched channels, out-of-scope warnings, and recent events look correct.
 7. Disable dry run only after the decisions are safe.
+
+Under `Operations -> Shadow Monitor -> Configuration -> Max concurrent watchers`,
+choose 1–10 channels and select **Save**. The default is 2. Viewers on the same
+channel share a slot. Higher limits can increase CPU and network use.
+
+**Watcher limit reached** appears when the last scan skipped eligible channels
+because all slots were in use. The warning shows the saved limit, how many
+channels were skipped and up to three channel names. After a slot opens,
+the next scan can pick up another channel. The warning clears when every
+eligible channel with viewers has a slot.
 
 The watcher identity should be separate because Shadow Monitor creates its own
 viewing sessions. A dedicated identity makes it clear which connections are real
