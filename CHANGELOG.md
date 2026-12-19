@@ -7,62 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
+## [2.10.0] - 2026-12-19
 
-- **Settings → Profiles → Stream Checking → Detect silent audio** checks all
-  audio tracks during regular Quality Checks. It is off by default and starts
-  in **Report Only**. Changelog shows the quiet share, duration, track count
-  and confirmations. Profiles can demote or remove a stream after consecutive
-  fresh measurements. **Remove** applies independently of general dead stream
-  removal.
+You can keep one schedule and choose how deeply to check each provider. This release also adds audio checks, makes ranking decisions easier to understand and shows when Shadow Monitor runs out of capacity. The changes below are relative to **2.9.0**.
 
-### Changed
+### Upgrade
 
-- Probe completion uses reliable processed media time as well as wall-clock
-  runtime, with successful FFmpeg exit and usable measurements required for
-  accelerated probes. Profiles expose **Minimum Probe Completion (%)** under
-  **Settings -> Profiles -> Edit profile -> Stream Checking**, defaulting to
-  80%. Setting 0 disables only the duration rule; probe errors and enabled
-  blank/freeze checks still apply. Suggested by
-  [@teffi71](https://github.com/teffi71) in
-  [#544](https://github.com/krinkuto11/streamflow/issues/544).
+- Back up your persistent data before updating. Keep your `/app/data` mapping, environment variables and device settings. Pull `ghcr.io/krinkuto11/streamflow:latest` or pin `ghcr.io/krinkuto11/streamflow:2.10.0`.
+- Existing profiles can keep their shared settings. Audio-track requirements, silence detection, audio diagnostics, startup scoring and automatic demotion after a switch are opt-in. Run a fresh check when enabling audio checks so you have current measurements.
+- Start silence detection in **Report Only** and review **Changelog → Silent audio**. The **Remove** action can remove a stream after confirmation even when general dead-stream removal is disabled.
 
-- Single-channel changelog entries show the channel name in the card heading
-  and open their full stream measurements in one click. This also applies to
-  historical and manual checks; Teamarr Preflight keeps its reuse summary and
-  offers detailed scoring/probe metrics directly. Suggested by
-  [@Muppetteer](https://github.com/Muppetteer) in
-  [#539](https://github.com/krinkuto11/streamflow/issues/539).
+### Quality Checks and ranking
 
-- Teamarr Preflight changelog cards show the channel/event and separate freshly
-  checked streams, reused successful measurements and other skipped sources.
-  Open the stream results in one click, with original successful check times
-  for reused results. Older entries without reuse evidence remain labelled as
-  unrecorded. Suggested by [@Muppetteer](https://github.com/Muppetteer) in
-  [#528](https://github.com/krinkuto11/streamflow/issues/528#issuecomment-6620254099).
+- **Provider Overrides** ([#588](https://github.com/krinkuto11/streamflow/pull/588)). Under **Settings → Profiles → Edit profile → Stream Checking**, choose **Standard**, **Basic** or **Custom** for selected M3U accounts. Basic measures metadata and bitrate in 15 seconds. Custom lets you adjust timing, retries, hardware and detection options. Rules follow account IDs across renames. New accounts inherit the profile defaults.
+- **Missing audio and silence** ([#579](https://github.com/krinkuto11/streamflow/pull/579), [#580](https://github.com/krinkuto11/streamflow/pull/580)). **Require an audio track** flags video streams that lack a track. **Detect silent audio** checks all audio tracks during regular Quality Checks, independently of Shadow Monitor. Only fresh, conclusive measurements count toward consecutive confirmations.
+- **Audio health and codec preferences** ([#586](https://github.com/krinkuto11/streamflow/pull/586), [#587](https://github.com/krinkuto11/streamflow/pull/587)). Check for one-sided stereo silence, mean and peak levels, and optional integrated loudness (LUFS) during the regular probe. These diagnostics are informational. **Stream Quality Scoring → Audio codec bonuses** lets you award up to one extra point per preferred input codec.
+- **Sports preset and score details** ([#565](https://github.com/krinkuto11/streamflow/pull/565)). See how individual measurements contribute to the score. Adjust FPS and bitrate targets, give AV1 full codec points or apply a frame-rate-focused preset. Your selected ordering still applies. Optional startup scoring opens an extra connection to time the first decoded video frame. Missing startup measurements carry no penalty.
+- **Minimum Probe Completion (%)** ([#549](https://github.com/krinkuto11/streamflow/pull/549)). The default is 80%. Accelerated probes can use reliable processed media time when FFmpeg exits successfully with usable measurements. Setting this to zero disables the duration rule only. Probe errors and enabled black screen and freeze checks still apply.
+- **Keep Custom Streams** ([#555](https://github.com/krinkuto11/streamflow/pull/555), [#563](https://github.com/krinkuto11/streamflow/pull/563)). Preserve assigned custom fallbacks through discovery, validation and quality checks. When enabled, these fallbacks can remain after the normal stream limit.
 
-### Security
+### Monitoring and history
 
-- Incomplete EPG responses use fixed retry guidance instead of exception text,
-  preserving HTTP 503 and `epg_snapshot_incomplete` without exposing diagnostics.
+- **Shadow Monitor** ([#579](https://github.com/krinkuto11/streamflow/pull/579), [#591](https://github.com/krinkuto11/streamflow/pull/591)). Under **Operations → Shadow Monitor → Configuration**, set **Max concurrent watchers** from 1 to 10. Several viewers watching one channel share a slot. The warning identifies channels skipped due to capacity, separately from intentional exclusions. **Move Faulty Stream Down** can move the previous stream to the end of the channel after a verified switch. Dry runs and changed stream lists prevent the write.
+- **Playback Stability** ([#571](https://github.com/krinkuto11/streamflow/pull/571), [#590](https://github.com/krinkuto11/streamflow/pull/590)). Under **Settings → Monitoring → Playback Stability**, search the full history by source, provider or account ID and sort by column. Missing scores stay below measured scores in both directions. This view leaves playback and channel order unchanged.
+- **Changelog and Teamarr Preflight** ([#540](https://github.com/krinkuto11/streamflow/pull/540), [#541](https://github.com/krinkuto11/streamflow/pull/541)). Open single-channel measurements directly. Event summaries distinguish fresh probes, reused results and skipped sources, with original check times when available. Both **Cancel** buttons in the Stream Checker now discard unsaved changes.
 
-### Fixed
+### Reliability, privacy and security
 
-- Both **Cancel** buttons in the Stream Checker discard unsaved changes.
-  Opening the editor again uses the saved settings.
+- **Dispatcharr access** ([#543](https://github.com/krinkuto11/streamflow/pull/543), [#575](https://github.com/krinkuto11/streamflow/pull/575)). When Dispatcharr rejects the main API key, StreamFlow pauses retries. Correct the saved credentials in **Settings → Connection** or update the configured secret. StreamFlow verifies access before resuming. Checks respect the user's provider profile permissions.
+- **Scheduling and refreshes** ([#550](https://github.com/krinkuto11/streamflow/pull/550), [#552](https://github.com/krinkuto11/streamflow/pull/552), [#568](https://github.com/krinkuto11/streamflow/pull/568), [#569](https://github.com/krinkuto11/streamflow/pull/569)). Scheduled work stays within the periods due for that run. Grace-period results respect channel limits, provider caps and ordering. Passing streams rank ahead of retained failures. An uncertain playlist refresh start is tracked across restarts to avoid duplicate requests. Check Dispatcharr before allowing a new refresh if the previous outcome remains unknown.
+- **RTSP and monitoring** ([#536](https://github.com/krinkuto11/streamflow/pull/536), [#573](https://github.com/krinkuto11/streamflow/pull/573), [#574](https://github.com/krinkuto11/streamflow/pull/574), [#585](https://github.com/krinkuto11/streamflow/pull/585)). RTSP and RTSPS sources get at least 60 seconds of startup buffer without shortening the measurement window. StreamFlow prepares matching rules once per discovery run, reduces dashboard polling and idle database writes, and releases FFmpeg processes when sessions end or checks stop.
+- **Privacy** ([#537](https://github.com/krinkuto11/streamflow/pull/537), [#538](https://github.com/krinkuto11/streamflow/pull/538), [#564](https://github.com/krinkuto11/streamflow/pull/564)). Network addresses are masked by default with a per-browser display preference. Redact logs and screenshots before sharing them. Incomplete EPG responses keep diagnostic details out of API errors.
+- **Dependencies and builds** ([#562](https://github.com/krinkuto11/streamflow/pull/562), [#572](https://github.com/krinkuto11/streamflow/pull/572), [#581](https://github.com/krinkuto11/streamflow/pull/581), [#583](https://github.com/krinkuto11/streamflow/pull/583)). Update frontend dependencies, including Vite 8.4.4 for the development server security fix. Improve build reliability and shared-route test coverage.
 
-- Quality checks apply the current profile's channel limit, soft provider cap
-  and measured-resolution ordering even when every source is within the grace
-  period. Cached measurements still avoid repeat probes; unchanged stream IDs
-  no longer bypass selection and ordering. Reported by
-  [@sm0keb0x](https://github.com/sm0keb0x) in
-  [#548](https://github.com/krinkuto11/streamflow/issues/548).
+### Credits and feedback
 
-- RTSP and RTSPS sources, including cable tuners, can pass provider profile URL
-  resolution and FFmpeg quality probing. Default identity rewrites preserve the
-  original URL; alternate-profile isolation and capacity limits remain enforced.
-  RTSP tuner setup receives at least 60 seconds of startup buffer without
-  shortening the media measurement window or changing HTTP probe timing.
+- [@pumacustom0c](https://github.com/pumacustom0c) contributed the original audio-track requirement and faulty-stream demotion changes and reported the watcher capacity issue. [@CurtisFeatures](https://github.com/CurtisFeatures) contributed the original custom stream preservation changes.
+- Thanks to [@ajama-1984](https://github.com/ajama-1984) for audio, sports scoring, privacy and playback history feedback, [@91jme](https://github.com/91jme) for startup scoring, and [@Muppetteer](https://github.com/Muppetteer) for Preflight, changelog, permissions and bitrate-ranking reports.
+- Thanks to [@sm0keb0x](https://github.com/sm0keb0x) for the channel limit reports, [@teffi71](https://github.com/teffi71) for probe completion feedback, and [@firestaerter3](https://github.com/firestaerter3) for the duplicate refresh report. Implementation, integration, testing and release work by [@bttfw](https://github.com/bttfw), with dependency proposals from [Dependabot](https://github.com/apps/dependabot).
+- [Compare 2.9.0 with 2.10.0](https://github.com/krinkuto11/streamflow/compare/2.9.0...2.10.0). If you encounter a regression, [open an issue](https://github.com/krinkuto11/streamflow/issues/new/choose) with your version, reproduction steps and sanitized logs.
 
 ## [2.9.0] - 2026-11-02
 
