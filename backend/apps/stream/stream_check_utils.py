@@ -58,6 +58,14 @@ from typing import Callable, Dict, Optional, Tuple, Any, List
 from PIL import Image
 from apps.core.logging_config import setup_logging
 from apps.core.log_sanitizer import audit_ref as _audit_ref, scrub_urls, stream_ref, url_ref
+from apps.core.stream_protocols import effective_stream_startup_buffer, has_supported_stream_protocol
+from apps.core.probe_completion import (
+    media_window_seconds, normalize_minimum_probe_completion_percent,
+    probe_window_completion,
+)
+from apps.stream.audio_silence_probe import (
+    SilenceProbe, audio_filter_failed, keep_audio_evidence, unknown_audio, unknown_silence,
+)
 
 logger = setup_logging(__name__)
 
@@ -94,7 +102,7 @@ FFMPEG_HWACCEL_FAILURE_PATTERNS = (
     'cannot open',
     'unknown hwaccel',
 )
-EARLY_EXIT_THRESHOLD = 0.8  # Consider ffmpeg exited early if elapsed < 80% of expected duration
+EARLY_EXIT_THRESHOLD = 0.8  # Default for diagnostic/bitrate fallback timing
 MAX_ERROR_LINES_TO_LOG = 5  # Maximum number of error lines to log from ffmpeg output
 MAX_DEBUG_LINES_TO_LOG = 10  # Maximum number of debug lines to log from ffmpeg output
 
@@ -139,11 +147,11 @@ FFMPEG_BYTES_READ_RE = re.compile(r'Statistics:\s*(?P<bytes>\d+)\s+bytes\s+read'
 
 
 class _BoundedProbeStderr:
-    """Drain FFmpeg stderr without losing bitrate or visual detector evidence.
+    """Drain FFmpeg stderr without losing bitrate or detector evidence.
 
     FFmpeg's info/warning output can exceed the OS pipe buffer before a
     preemptible probe exits. Keep only the lines consumed by the analysis
-    parsers plus bounded diagnostics; visual detection is marked incomplete if
+    parsers plus bounded diagnostics. Detection is marked incomplete if
     its event budget is ever exceeded instead of reporting a false clean scan.
     """
 
@@ -153,8 +161,9 @@ class _BoundedProbeStderr:
     _DIAGNOSTIC_TAIL_LIMIT = 32768
     _VISUAL_EVENT_LIMIT = 524288
 
-    def __init__(self, *, visual: bool) -> None:
+    def __init__(self, *, visual: bool, silence: bool = False) -> None:
         self.visual = visual
+        self.silence = silence
         self._pending = ''
         self._metadata = []
         self._metadata_size = 0
@@ -178,8 +187,8 @@ class _BoundedProbeStderr:
                 if len(self._pending) > self._MAX_LINE:
                     # Keep the end, where FFmpeg's stats/event marker appears.
                     self._pending = self._pending[-self._MAX_LINE:]
-                    if self.visual:
-                        self.incomplete = True
+                    # The dropped prefix can contain a Stream #...: Audio: header.
+                    self.incomplete = True
                 return
             line = self._pending[:delimiter.start()]
             self._pending = self._pending[delimiter.end():]
@@ -193,9 +202,10 @@ class _BoundedProbeStderr:
 
     def _accept_line(self, line: str) -> None:
         line_size = len(line) + 1
-        if self.visual and any(marker in line for marker in (
+        visual_event = self.visual and any(marker in line for marker in (
             'black_start:', 'black_end:', 'freeze_start:', 'freeze_end:',
-        )):
+        ))
+        if visual_event or (self.silence and keep_audio_evidence(line)):
             if self._event_size + line_size <= self._VISUAL_EVENT_LIMIT:
                 self._events.append(line)
                 self._event_size += line_size
@@ -686,7 +696,10 @@ def _run_ffmpeg_with_optional_fallback(
             and context in {'stream analysis', 'visual stream analysis'}
         ):
             stderr_capture = _BoundedProbeStderr(
-                visual=context == 'visual stream analysis'
+                visual=context == 'visual stream analysis',
+                silence='-af' in command_to_run and any(
+                    'silencedetect=' in arg or 'astats=' in arg for arg in command_to_run
+                ),
             )
             stderr_pipe = process.stderr
             # communicate() must not race the reader for the same pipe. The
@@ -1337,6 +1350,7 @@ def get_stream_info(url: str, timeout: int = 30, user_agent: str = 'VLC/3.0.14')
 
     Get stream information using ffprobe to extract codec, resolution, and FPS.
     """
+    timeout = effective_stream_startup_buffer(url, timeout)
     logger.debug(f"Running ffprobe for URL: {url_ref(url)}")
     command = [
         'ffprobe',
@@ -1417,6 +1431,11 @@ def _safe_int(value: Any) -> Optional[int]:
         return None
 
 
+def _audio_track_rank(codec: str, is_default: bool) -> int:
+    """Prefer a default track, then a recognized codec. Keep ties in input order."""
+    return 2 if is_default else int(codec != 'N/A')
+
+
 def _ffprobe_media_fallback(
     url: str,
     *,
@@ -1430,6 +1449,7 @@ def _ffprobe_media_fallback(
     This does not forgive truly offline streams: the fallback is accepted only
     when ffprobe sees a video stream with non-zero dimensions.
     """
+    timeout = effective_stream_startup_buffer(url, timeout)
     command = [
         'ffprobe',
         '-user_agent', user_agent,
@@ -1438,7 +1458,7 @@ def _ffprobe_media_fallback(
         (
             'stream=codec_name,codec_type,width,height,avg_frame_rate,'
             'r_frame_rate,bit_rate,pix_fmt,color_space,color_primaries,'
-            'color_transfer,profile,sample_rate,channels,channel_layout:'
+            'color_transfer,profile,sample_rate,channels,channel_layout:stream_disposition=default:'
             'format=bit_rate'
         ),
         '-of', 'json',
@@ -1480,7 +1500,10 @@ def _ffprobe_media_fallback(
         logger.warning(f"  [ffprobe fallback] Invalid JSON: {exc}")
         return None
 
-    streams = payload.get('streams') or []
+    streams = payload.get('streams') if isinstance(payload, dict) else None
+    if not isinstance(streams, list) or not all(isinstance(s, dict) for s in streams):
+        logger.warning("  [ffprobe fallback] Invalid stream list")
+        return None
     video = next(
         (
             stream for stream in streams
@@ -1494,7 +1517,21 @@ def _ffprobe_media_fallback(
         logger.warning("  [ffprobe fallback] No valid video stream found")
         return None
 
-    audio = next((stream for stream in streams if stream.get('codec_type') == 'audio'), None)
+    audio_streams = [stream for stream in streams if stream.get('codec_type') == 'audio']
+    # ffprobe -v error can return partial metadata with exit code zero.
+    # An untyped stream could be audio even when no codec was recognized.
+    audio_present = None
+    if audio_streams:
+        audio_present = True
+    elif not (result.stderr or '').strip() and all(
+        stream.get('codec_type') in ('video', 'subtitle', 'data', 'attachment')
+        for stream in streams
+    ):
+        audio_present = False
+    audio = max(audio_streams, default=None, key=lambda track: _audio_track_rank(
+        _sanitize_codec_name(track.get('codec_name')),
+        isinstance(track.get('disposition'), dict) and track['disposition'].get('default') in (1, '1'),
+    ))
     width = _safe_int(video.get('width')) or 0
     height = _safe_int(video.get('height')) or 0
     video_codec = _sanitize_codec_name(video.get('codec_name'))
@@ -1525,6 +1562,7 @@ def _ffprobe_media_fallback(
     return {
         'video_codec': video_codec,
         'audio_codec': audio_codec,
+        'audio_stream_present': audio_present,
         'resolution': f"{width}x{height}",
         'fps': fps,
         'bitrate_kbps': bitrate_kbps,
@@ -1629,6 +1667,7 @@ def _run_visual_detection_probe(
     preempt_check: Optional[Callable[[], bool]],
 ) -> Dict[str, Any]:
     """Run expensive visual filters separately from the cheap bitrate probe."""
+    stream_startup_buffer = effective_stream_startup_buffer(url, stream_startup_buffer)
     visual_duration = _visual_probe_duration(
         duration=duration,
         blank_check_enabled=blank_check_enabled,
@@ -1802,6 +1841,7 @@ def get_stream_info_and_bitrate(
     freeze_check_ratio_threshold: float = 0.80,
     hardware_acceleration: Optional[Dict[str, Any]] = None,
     preempt_check: Optional[Callable[[], bool]] = None,
+    silence_config: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Get complete stream information using ffmpeg.
@@ -1830,19 +1870,25 @@ def get_stream_info_and_bitrate(
         freeze_check_ratio_threshold: Probe-window ratio required to flag frozen
         hardware_acceleration: Optional ffmpeg hwaccel config; CPU remains default
         preempt_check: Optional callback returning True when the probe should abort
+        silence_config: Optional stream_checking settings for silence and audio health
 
     Returns:
         Dictionary containing:
         - video_codec, audio_codec, resolution, fps, bitrate_kbps
+        - audio_stream_present: True if listed, False if absent, None if inconclusive
         - hdr_format, pixel_format, audio_sample_rate, audio_channels
         - channel_layout, audio_bitrate, status, elapsed_time
         - blank_probe_ran, blank_detected, blank_duration_secs, blank_ratio
         - freeze_probe_ran, freeze_detected, freeze_duration_secs, freeze_ratio
     """
+    silence = SilenceProbe.from_settings(silence_config, duration)
+    silence_data = unknown_audio(silence_config, duration)
+
     # Validate and sanitize URL to prevent command injection
     if not url or not isinstance(url, str):
         logger.error("Invalid URL: must be a non-empty string")
         return {
+            **silence_data,
             'video_codec': 'N/A', 'audio_codec': 'N/A', 'resolution': '0x0',
             'fps': 0, 'bitrate_kbps': None, 'hdr_format': None,
             'pixel_format': None, 'audio_sample_rate': None,
@@ -1857,14 +1903,10 @@ def get_stream_info_and_bitrate(
             'bitrate_source': None,
         }
 
-    url_lower = url.lower()
-    if not (url_lower.startswith('http://') or url_lower.startswith('https://') or
-            url_lower.startswith('rtmp://') or url_lower.startswith('rtmps://')):
-        logger.error(
-            f"Invalid URL protocol: {url_ref(url)} "
-            "(must be http://, https://, rtmp://, or rtmps://)"
-        )
+    if not has_supported_stream_protocol(url):
+        logger.error("Unsupported stream URL protocol: %s", url_ref(url))
         return {
+            **silence_data,
             'video_codec': 'N/A', 'audio_codec': 'N/A', 'resolution': '0x0',
             'fps': 0, 'bitrate_kbps': None, 'hdr_format': None,
             'pixel_format': None, 'audio_sample_rate': None,
@@ -1879,6 +1921,7 @@ def get_stream_info_and_bitrate(
             'bitrate_source': None,
         }
 
+    stream_startup_buffer = effective_stream_startup_buffer(url, stream_startup_buffer)
     logger.debug(f"Analyzing stream with ffmpeg for {duration}s: {url_ref(url)}")
 
     extra_args = _get_ffmpeg_extra_args()
@@ -1931,7 +1974,9 @@ def get_stream_info_and_bitrate(
     actual_timeout = _stream_analysis_timeout(timeout, duration, stream_startup_buffer)
 
     result_data = {
-        'video_codec': 'N/A', 'audio_codec': 'N/A', 'resolution': '0x0',
+        **silence_data,
+        'video_codec': 'N/A', 'audio_codec': 'N/A', 'audio_stream_present': None,
+        'resolution': '0x0',
         'fps': 0, 'bitrate_kbps': None, 'hdr_format': None,
         'pixel_format': None, 'audio_sample_rate': None,
         'audio_channels': None, 'channel_layout': None,
@@ -1989,11 +2034,10 @@ def get_stream_info_and_bitrate(
         )
         result_data.update(visual_result)
 
-    try:
-        start = time.monotonic()
-        result = _run_ffmpeg_with_optional_fallback(
-            command,
-            fallback_command=fallback_command,
+    def run_analysis(extra_output):
+        return _run_ffmpeg_with_optional_fallback(
+            command + extra_output,
+            fallback_command=fallback_command + extra_output if fallback_command else None,
             stdout=subprocess.DEVNULL,  # OS drains stdout so ffmpeg never blocks
             stderr=subprocess.PIPE,
             timeout=actual_timeout,
@@ -2001,6 +2045,18 @@ def get_stream_info_and_bitrate(
             context="stream analysis",
             preempt_check=preempt_check,
         )
+
+    try:
+        start = time.monotonic()
+        result = run_analysis(silence.output_args() if silence else [])
+        if silence and result.returncode != 0 and audio_filter_failed(result.stderr or ''):
+            # A decoder/filter unavailable in this FFmpeg build must not turn
+            # an otherwise healthy stream into an offline result.
+            logger.warning("Audio filter failed; retrying the basis probe without audio filters")
+            silence = None
+            result_data.update(unknown_audio(silence_config, duration, 'filter_error', ran=True))
+            start = time.monotonic()
+            result = run_analysis([])
         elapsed = time.monotonic() - start
         result_data['elapsed_time'] = elapsed
 
@@ -2008,15 +2064,29 @@ def get_stream_info_and_bitrate(
         progress_bitrate = None
         last_stats_line = None  # keeps updating; final line is the most stable average
         last_media_time = 0.0
+        media_progress_times = []
+        result_data['ffmpeg_exit_code'] = result.returncode
+        result_data['ffmpeg_error_detected'] = bool(re.search(
+            r'Input/output error|Connection reset by peer|Connection timed out|'
+            r'Error opening input|Error during demuxing|Server returned [45]\d\d',
+            output or '', re.IGNORECASE,
+        ))
 
         # Track Input vs Output sections so we only parse input stream codecs,
         # not decoded output formats (e.g. pcm_s16le instead of aac)
         in_input_section = False
+        # Whether the input header listed any video / audio stream. Used to
+        # record audio presence explicitly instead of inferring it from a
+        # missing codec name.
+        input_video_seen = False
+        input_audio_seen = False
+        selected_audio_rank = -1
 
         for line in output.splitlines():
             progress_time = _parse_ffmpeg_progress_time(line)
             if progress_time is not None:
                 last_media_time = max(last_media_time, progress_time)
+                media_progress_times.append(progress_time)
 
             # ── Section tracking ─────────────────────────────────────────────
             if 'Input #' in line:
@@ -2031,6 +2101,7 @@ def get_stream_info_and_bitrate(
 
             # ── Video stream info (codec, resolution, header FPS, HDR) ───────
             if in_input_section and 'Stream #' in line and 'Video:' in line:
+                input_video_seen = True
                 try:
                     video_codec = _extract_codec_from_line(line, 'Video')
                     if video_codec:
@@ -2089,13 +2160,18 @@ def get_stream_info_and_bitrate(
 
             # ── Audio stream info ─────────────────────────────────────────────
             if in_input_section and 'Stream #' in line and 'Audio:' in line:
+                input_audio_seen = True
                 try:
-                    audio_codec = _extract_codec_from_line(line, 'Audio')
-                    if audio_codec:
-                        audio_codec = _sanitize_codec_name(audio_codec)
-                        if audio_codec != 'N/A':
-                            result_data['audio_codec'] = audio_codec
-                            logger.debug(f"  Audio codec: {result_data['audio_codec']}")
+                    codec_line = line.replace('(default)', '')
+                    audio_codec = _sanitize_codec_name(_extract_codec_from_line(codec_line, 'Audio'))
+                    rank = _audio_track_rank(audio_codec, '(default)' in line)
+                    if rank <= selected_audio_rank:
+                        continue
+                    selected_audio_rank = rank
+                    # Never mix one track's codec with another track's layout.
+                    result_data.update(audio_codec=audio_codec, audio_sample_rate=None,
+                                       audio_channels=None, channel_layout=None, audio_bitrate=None)
+                    logger.debug("  Audio codec: %s", audio_codec)
 
                     sample_rate_match = re.search(r'(\d+)\s*Hz', line)
                     if sample_rate_match:
@@ -2179,6 +2255,26 @@ def get_stream_info_and_bitrate(
                 except (ValueError, AttributeError):
                     pass
 
+        # Audio presence is only known when ffmpeg printed the input streams.
+        # "No audio seen" is only trusted from a clean, complete run: a
+        # truncated stderr capture can drop later stream lines, and a probe
+        # that failed while opening may not have listed every stream yet.
+        if input_audio_seen:
+            result_data['audio_stream_present'] = True
+        elif (
+            input_video_seen
+            and (not in_input_section or media_progress_times)
+            and result.returncode == 0
+            and not result_data['ffmpeg_error_detected']
+            and getattr(result, 'stderr_capture_incomplete', False) is not True
+            and not re.search(
+                r'Stream #[^\r\n]*: Unknown:|Could not find codec parameters for stream|'
+                r'Packet corrupt|error while decoding|Invalid data found when processing input',
+                output, re.IGNORECASE,
+            )
+        ):
+            result_data['audio_stream_present'] = False
+
         # ── Post-loop: commit final (most stable) bitrate reading ─────────────
         if progress_bitrate is not None:
             result_data['bitrate_kbps'] = progress_bitrate
@@ -2228,7 +2324,24 @@ def get_stream_info_and_bitrate(
                 ]
                 _log_ffmpeg_errors(output, logger, error_patterns)
 
+        result_data['probe_media_seconds'] = media_window_seconds(media_progress_times, duration)
+        if result.returncode != 0 or result_data['ffmpeg_error_detected']:
+            result_data['status'] = 'Error'
         apply_visual_probe()
+        if silence:
+            try:
+                result_data.update(silence.measure(
+                    output,
+                    audio_present=result_data['audio_stream_present'],
+                    incomplete=(
+                        result_data['status'] != 'OK' or result_data['bitrate_kbps'] is None
+                        or result_data['preempted'] or result_data['measurement_incomplete']
+                        or getattr(result, 'stderr_capture_incomplete', False) is True
+                    ),
+                ))
+            except (ArithmeticError, TypeError, ValueError) as exc:
+                # Unsupported log formats must not invalidate the basis probe.
+                logger.warning("Cannot interpret FFmpeg audio measurements (%s)", type(exc).__name__)
 
         logger.debug(f"  Analysis completed in {elapsed:.2f}s")
 
@@ -2302,6 +2415,7 @@ def get_stream_bitrate(
         status: "OK", "Timeout", or "Error"
         elapsed_time: Time taken for the operation
     """
+    stream_startup_buffer = effective_stream_startup_buffer(url, stream_startup_buffer)
     logger.debug(f"Analyzing bitrate for {duration}s...")
     extra_args = _get_ffmpeg_extra_args()
     hwaccel_config = _resolve_ffmpeg_hwaccel_config(hardware_acceleration)
@@ -2575,9 +2689,6 @@ def _probe_stream_for_loops(
         target=_drain_stderr, daemon=True,
         name=f"LoopProbe-Stderr[{stream_tag}]",
     )
-    stderr_reader.start()
-
-    detector      = SidecarLoopDetector(proc.stdout, stream_id=None)
     frames_done   = [0]
     loop_detected = False
     loop_duration = None
@@ -2657,63 +2768,52 @@ def _probe_stream_for_loops(
         target=_reader, daemon=True,
         name=f"LoopProbe-Reader[{stream_tag}]"
     )
-    reader.start()
-
-    abort_watcher_stop = threading.Event()
-    abort_watcher_thread: Optional[threading.Thread] = None
-
-    if callable(should_abort):
-        def _abort_watcher() -> None:
-            while not abort_watcher_stop.wait(0.5):
-                try:
-                    if not should_abort():
-                        continue
-                except Exception as abort_exc:
-                    logger.warning(f"[loop-probe:{stream_tag}] Abort callback failed: {abort_exc}")
-                    return
-                logger.info(f"[loop-probe:{stream_tag}] Abort requested; terminating probe")
+    # One owner handles cancellation and wait. A stalled input may ignore
+    # SIGTERM, so an abort must not wait out the entire probe duration.
+    detector = None
+    reaped = False
+    try:
+        detector = SidecarLoopDetector(proc.stdout, stream_id=None)
+        stderr_reader.start()
+        reader.start()
+        deadline = time.monotonic() + clamped + 20
+        while True:
+            if should_abort and _preemption_requested(should_abort):
+                logger.info("[loop-probe:%s] Abort requested", stream_tag)
                 try:
                     proc.terminate()
-                except Exception as terminate_exc:
-                    logger.warning(f"[loop-probe:{stream_tag}] Abort terminate failed: {terminate_exc}")
-                    try:
-                        proc.kill()
-                    except Exception:
-                        pass
-                return
-
-        abort_watcher_thread = threading.Thread(
-            target=_abort_watcher,
-            daemon=True,
-            name=f"LoopProbe-AbortWatcher[{stream_tag}]",
-        )
-        abort_watcher_thread.start()
-
-        try:
-            if should_abort():
-                logger.info(f"[loop-probe:{stream_tag}] Abort requested before wait; terminating probe")
-                proc.terminate()
-        except Exception as abort_exc:
-            logger.warning(f"[loop-probe:{stream_tag}] Abort callback failed: {abort_exc}")
-            should_abort = None
-
-    # Wait for FFmpeg; hard-kill if it overshoots
-    try:
-        proc.wait(timeout=clamped + 20)
-    except subprocess.TimeoutExpired:
-        logger.warning(
-            f"[loop-probe:{stream_tag}] FFmpeg exceeded {clamped + 20}s — killing"
-        )
-        proc.kill()
-        proc.wait()
-
-    abort_watcher_stop.set()
-    if abort_watcher_thread is not None:
-        abort_watcher_thread.join(timeout=1)
-
-    detector.is_closed = True
-    reader.join(timeout=10)
-    stderr_reader.join(timeout=2)
+                    proc.wait(timeout=PROBE_PREEMPT_PROCESS_GRACE_SECONDS)
+                    reaped = True
+                except (subprocess.TimeoutExpired, OSError):
+                    pass  # Force cleanup below, even when termination failed.
+                return False, None, 0
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                logger.warning("[loop-probe:%s] FFmpeg exceeded probe timeout", stream_tag)
+                break
+            try:
+                proc.wait(timeout=min(remaining, 0.5) if should_abort else remaining)
+                reaped = True
+                break
+            except subprocess.TimeoutExpired:
+                if not should_abort:
+                    logger.warning("[loop-probe:%s] FFmpeg exceeded probe timeout", stream_tag)
+                    break
+    finally:
+        if not reaped:
+            try:
+                proc.kill()
+                proc.wait(timeout=PROBE_PREEMPT_PROCESS_GRACE_SECONDS)
+            except (subprocess.TimeoutExpired, OSError):
+                logger.error("[loop-probe:%s] FFmpeg did not exit after kill", stream_tag)
+        if detector is not None:
+            detector.is_closed = True
+        if reader.is_alive():
+            reader.join(timeout=10)
+        if stderr_reader.is_alive():
+            stderr_reader.join(timeout=2)
+        proc.stdout.close()
+        proc.stderr.close()
 
     n = frames_done[0]
 
@@ -2806,6 +2906,50 @@ def _missing_bitrate_context(result: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _measure_video_startup_ms(url, user_agent, timeout, preempt_check=None):
+    """Time a fresh connection from FFmpeg launch to its first decoded video frame."""
+    if preempt_check and _preemption_requested(preempt_check):
+        return None
+    command = [
+        'ffmpeg', '-nostdin', '-hide_banner', '-loglevel', 'error',
+        '-user_agent', user_agent, *_get_ffmpeg_extra_args(), '-i', url,
+        '-map', '0:v:0', '-frames:v', '1', '-vf', 'scale=1:1,format=gray',
+        '-threads', '1', '-f', 'rawvideo', '-flush_packets', '1', 'pipe:1',
+    ]
+    started = time.monotonic()
+    deadline = started + timeout
+    try:
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError:
+        return None
+    finished = threading.Event()
+    measurement = None
+
+    def read_frame():
+        nonlocal measurement
+        try:
+            if process.stdout.read(1):
+                received = time.monotonic()
+                if received <= deadline:
+                    measurement = max(1, round((received - started) * 1000))
+        finally:
+            finished.set()
+
+    reader = threading.Thread(target=read_frame, daemon=True)
+    reader.start()
+    try:
+        while not finished.wait(0.1):
+            if time.monotonic() >= deadline or (preempt_check and _preemption_requested(preempt_check)):
+                return None
+        return measurement
+    finally:
+        if process.poll() is None:
+            process.kill()
+        process.wait()
+        reader.join()
+        process.stdout.close()
+
+
 def analyze_stream(
     stream_url: str,
     stream_id: int,
@@ -2828,6 +2972,9 @@ def analyze_stream(
     preempt_check: Optional[Callable[[], bool]] = None,
     defer_missing_bitrate_retry: bool = False,
     retry_missing_bitrate: bool = True,
+    minimum_probe_completion_percent: float = 80,
+    measure_startup_time: bool = False,
+    silence_config: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Perform complete stream analysis including codec, resolution, FPS, bitrate, and audio.
@@ -2847,11 +2994,11 @@ def analyze_stream(
         retry_delay: Delay in seconds between retries
         user_agent: User agent string to use for HTTP requests
         stream_startup_buffer: Buffer in seconds for stream startup (default: 10s)
-        blank_check_enabled: Run blank-screen detection in the same ffmpeg process
+        blank_check_enabled: Run blank-screen detection in a separate visual probe
         blank_check_min_duration: Minimum continuous black duration in seconds
         blank_check_pixel_threshold: blackdetect pixel threshold
         blank_check_ratio_threshold: Probe-window ratio required to flag blank
-        freeze_check_enabled: Run frozen-picture detection in the same ffmpeg process
+        freeze_check_enabled: Run frozen-picture detection in a separate visual probe
         freeze_check_min_duration: Minimum continuous frozen duration in seconds
         freeze_check_noise_threshold: freezedetect noise threshold
         freeze_check_ratio_threshold: Probe-window ratio required to flag frozen
@@ -2862,6 +3009,7 @@ def analyze_stream(
             competing with the initial parallel channel scan.
         retry_missing_bitrate: Whether a completed OK probe without bitrate may
             trigger a bitrate-only retry. Error and early-exit retries are separate.
+        silence_config: Optional stream_checking settings for silence and audio health
 
     Returns:
         Dictionary containing analysis results with keys:
@@ -2870,7 +3018,9 @@ def analyze_stream(
         - hdr_format, pixel_format, audio_sample_rate, audio_channels
         - channel_layout, audio_bitrate, status
     """
+    stream_startup_buffer = effective_stream_startup_buffer(stream_url, stream_startup_buffer)
     stream_audit_ref = stream_ref(stream_id, stream_url)
+    silence_data = unknown_audio(silence_config)
 
     if logger.isEnabledFor(logging.DEBUG):
         logger.info(f"Analyzing stream: {stream_audit_ref}")
@@ -2878,12 +3028,14 @@ def analyze_stream(
         logger.debug(f"Checking {stream_audit_ref}")
 
     result = {
+        **silence_data,
         'stream_id': stream_id,
         'stream_name': stream_name,
         'stream_url': stream_url,
         'timestamp': datetime.now().isoformat(),
         'video_codec': 'N/A',
         'audio_codec': 'N/A',
+        'audio_stream_present': None,
         'resolution': '0x0',
         'fps': 0,
         'bitrate_kbps': None,
@@ -2943,6 +3095,9 @@ def analyze_stream(
         total_attempts = retries + 1
         for attempt in range(total_attempts):
             if attempt > 0:
+                # A cancelled or failed retry must not persist the previous verdict.
+                result['audio_stream_present'] = None
+                result.update(silence_data)
                 if logger.isEnabledFor(logging.DEBUG):
                     logger.info(
                         f"  Retry attempt {attempt} of {retries} "
@@ -2995,15 +3150,18 @@ def analyze_stream(
                     freeze_check_ratio_threshold=freeze_check_ratio_threshold,
                     hardware_acceleration=hardware_acceleration,
                     preempt_check=preempt_check,
+                    silence_config=silence_config,
                 )
 
                 result = {
+                    **{key: result_data.get(key, default) for key, default in silence_data.items()},
                     'stream_id': stream_id,
                     'stream_name': stream_name,
                     'stream_url': stream_url,
                     'timestamp': datetime.now().isoformat(),
                     'video_codec': result_data['video_codec'],
                     'audio_codec': result_data['audio_codec'],
+                    'audio_stream_present': result_data.get('audio_stream_present'),
                     'resolution': result_data['resolution'],
                     'fps': result_data['fps'],
                     'bitrate_kbps': result_data['bitrate_kbps'],
@@ -3016,6 +3174,12 @@ def analyze_stream(
                     'audio_bitrate': result_data['audio_bitrate'],
                     'status': result_data['status'],
                     'elapsed_time': result_data.get('elapsed_time', 0),
+                    'ffmpeg_exit_code': result_data.get('ffmpeg_exit_code'),
+                    'ffmpeg_error_detected': result_data.get('ffmpeg_error_detected', False),
+                    'probe_media_seconds': result_data.get('probe_media_seconds'),
+                    'minimum_probe_completion_percent': normalize_minimum_probe_completion_percent(
+                        minimum_probe_completion_percent,
+                    ),
                     'ffmpeg_duration': ffmpeg_duration,
                     'ffmpeg_duration_seconds': result_data.get('ffmpeg_duration_seconds', ffmpeg_duration),
                     'timeout_seconds': result_data.get(
@@ -3143,7 +3307,9 @@ def analyze_stream(
                     # data that is not representative of sustained delivery.
                     # Give it another attempt rather than accepting the result.
                     elapsed  = result_data.get('elapsed_time', ffmpeg_duration)
-                    completed = elapsed >= ffmpeg_duration * EARLY_EXIT_THRESHOLD
+                    completed, result['probe_completion_basis'] = probe_window_completion(result)
+                    if not completed and result['audio_stream_present'] is False:
+                        result['audio_stream_present'] = None
                     missing_bitrate = result.get('bitrate_kbps') is None
                     if completed and missing_bitrate and not retry_missing_bitrate:
                         logger.info(
@@ -3228,4 +3394,22 @@ def analyze_stream(
         _stamp_analysis_failure_reason(result)
         logger.error(f"Unexpected error in analyze_stream for {stream_audit_ref}: {scrub_urls(outer_e)}")
 
+    if silence_data and (
+        result.get('preempted') or result['status'] != 'OK' or result.get('measurement_incomplete')
+        or not probe_window_completion(result)[0]
+    ):
+        if result.get('silent_audio_detected') is not None:
+            result.update(unknown_silence(
+                ran=result['silent_audio_probe_ran'], tracks=result['silent_audio_track_count'],
+            ))
+        if (result.get('audio_health') or {}).get('reason') == 'none':
+            result['audio_health'] = {'reason': 'incomplete'}
+
+    # A new basis measurement supersedes any previous startup sample.
+    result['startup_time_ms'] = None
+    if measure_startup_time and result.get('status') == 'OK':
+        # The scheduler still owns the provider slot. The main probe has closed.
+        result['startup_time_ms'] = _measure_video_startup_ms(
+            stream_url, user_agent, max(1, timeout + stream_startup_buffer), preempt_check,
+        )
     return result

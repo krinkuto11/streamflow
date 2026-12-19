@@ -17,18 +17,13 @@ import re
 import time
 import threading
 import copy
-from functools import lru_cache
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import AbstractSet, Callable, Dict, Iterable, List, Optional, Tuple, Any, Union
 import concurrent.futures
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from apps.automation.regex_composition import combine_regex_patterns
-
-# Pre-compiled regex pattern for whitespace conversion (performance optimization)
-# This pattern matches one or more spaces that are NOT preceded by a backslash
-# Used to convert literal spaces to flexible whitespace while preserving escaped spaces
-_WHITESPACE_PATTERN = re.compile(r'(?<!\\) +')
+from apps.automation.stream_matching import MatchPlan, _compile_stream_search_regex, prepare_channel
 
 # Placeholder for CHANNEL_NAME variable during regex validation
 # Used to substitute CHANNEL_NAME in patterns before compiling for validation
@@ -62,15 +57,6 @@ class RefreshResult(tuple):
     def __bool__(self) -> bool:
         return bool(self[0])
 
-
-@lru_cache(maxsize=50000)
-def _compile_stream_search_regex(pattern: str, channel_name: str, case_sensitive: bool) -> re.Pattern:
-    """Compile and cache stream-matching regex patterns for reuse."""
-    substituted_pattern = pattern.replace('CHANNEL_NAME', re.escape(channel_name))
-    search_pattern = substituted_pattern
-    search_pattern = _WHITESPACE_PATTERN.sub(r'\\s+', search_pattern)
-    flags = 0 if case_sensitive else re.IGNORECASE
-    return re.compile(search_pattern, flags)
 
 # Import croniter for cron expression support
 try:
@@ -133,9 +119,15 @@ def get_channels(*args, **kwargs):
     return get_udi_manager().get_channels(*args, **kwargs)
 
 
-def assign_streams_to_channel(channel_id: int, stream_ids: List[int], allow_dead_streams: bool = False):
+def assign_streams_to_channel(
+    channel_id: int, stream_ids: List[int], allow_dead_streams: bool = False,
+    *, preserve_custom_streams: bool = False,
+):
     """Legacy wrapper kept so old patch targets affect stream assignment."""
-    return add_streams_to_channel(channel_id, stream_ids, allow_dead_streams=allow_dead_streams)
+    return add_streams_to_channel(
+        channel_id, stream_ids, allow_dead_streams=allow_dead_streams,
+        **({"preserve_custom_streams": True} if preserve_custom_streams else {}),
+    )
 
 
 def get_stream_checker_service():
@@ -933,272 +925,72 @@ class RegexChannelMatcher:
         escaped_channel_name = re.escape(channel_name)
         return pattern.replace('CHANNEL_NAME', escaped_channel_name)
     
-    def match_stream_to_channels(self, stream_name: str, stream_m3u_account: Optional[int] = None,
-                               stream_tvg_id: Optional[str] = None, channel_tvg_ids: Optional[Dict[str, str]] = None,
-                               channel_match_priorities: Optional[Dict[str, List[str]]] = None,
-                               channel_to_group_map: Optional[Dict[str, Any]] = None,
-                               channel_name_map: Optional[Dict[str, str]] = None,
-                               allowed_channel_ids: Optional[AbstractSet[str]] = None) -> List[str]:
-        """
-        Match a stream name and optionally TVG-ID to channels using regex patterns and TVG-ID matching.
-        
-        Args:
-            stream_name: The name of the stream to match
-            stream_m3u_account: The ID of the M3U account the stream belongs to (optional)
-            stream_tvg_id: The TVG-ID of the stream (optional)
-            channel_tvg_ids: Dictionary mapping channel_id -> tvg_id (optional, for optimization)
-            channel_match_priorities: Dictionary mapping channel_id -> ['tvg', 'regex'] or ['regex', 'tvg'] (optional)
-            allowed_channel_ids: Optional target channel IDs for a single-channel check.
-            
-        Returns:
-            List of channel IDs that match the stream
-        """
-        matches = []
-        case_sensitive = self.channel_patterns.get("global_settings", {}).get("case_sensitive", True)
-        
-        search_name = stream_name
-        
+    def _prepare_channels(self, channel_tvg_ids=None, channel_match_priorities=None,
+                          channel_to_group_map=None, channel_name_map=None, allowed_channel_ids=None):
+        """Freeze effective settings for this operation, including group-only channels."""
+        channel_tvg_ids = channel_tvg_ids or {}
         channel_to_group_map = channel_to_group_map or {}
         channel_name_map = channel_name_map or {}
+        channel_match_priorities = channel_match_priorities or {}
+        channels = {}
+        with self.lock:
+            case_sensitive = self.channel_patterns.get("global_settings", {}).get("case_sensitive", True)
+            if allowed_channel_ids is not None:
+                ids = {str(cid) for cid in allowed_channel_ids}
+            else:
+                # Construct from the keys view as before. CPython's set(dict)
+                # fast path can change the relative order of simultaneous hits.
+                ids = set(self.channel_patterns.get("patterns", {}).keys())
+                ids.update(str(cid) for cid in channel_tvg_ids)
+                ids.update(str(cid) for cid in channel_to_group_map)
 
-        # A single-channel check can evaluate only its requested channel. The
-        # effective config lookup below still handles channel and group patterns.
-        if allowed_channel_ids is not None:
-            explicit_channel_ids = {str(cid) for cid in allowed_channel_ids}
-        else:
-            # Include TVG and group-only channels in full-run matching.
-            explicit_channel_ids = set(self.channel_patterns.get("patterns", {}).keys())
-            if channel_tvg_ids:
-                explicit_channel_ids.update(str(cid) for cid in channel_tvg_ids.keys())
-            if channel_to_group_map:
-                explicit_channel_ids.update(str(cid) for cid in channel_to_group_map.keys())
+            for channel_id in ids:
+                key = str(channel_id)
+                config = self._get_effective_channel_config(channel_id, channel_to_group_map.get(key))
+                if not isinstance(config, dict) or not config:
+                    continue
+                channels[channel_id] = prepare_channel(
+                    config,
+                    name=channel_name_map.get(key) or config.get("name", ""),
+                    tvg_id=channel_tvg_ids.get(key),
+                    order=channel_match_priorities.get(key) or ("tvg", "regex"),
+                    case_sensitive=case_sensitive,
+                )
+        return channels
 
-        for channel_id in explicit_channel_ids:
-            group_id = channel_to_group_map.get(str(channel_id))
-            config = self._get_effective_channel_config(channel_id, group_id)
-            if not isinstance(config, dict) or not config:
-                continue
-            
-            # Determine priority order
-            # Default: TVG first (if enabled)
-            priority_order = ['tvg', 'regex']
-            if channel_match_priorities:
-                # Look up by string ID since config keys are stringified
-                mapped_order = channel_match_priorities.get(str(channel_id))
-                if mapped_order:
-                    priority_order = mapped_order
-            
-            matched_channel = False
-            
-            # Check based on priority order
-            # We stop checking a channel if one method matches (optimization and precedence)
-            for match_type in priority_order:
-                if match_type == 'tvg':
-                    # Check for TVG-ID match if enabled and not already matched
-                    if not matched_channel and stream_tvg_id and channel_tvg_ids and config.get("match_by_tvg_id", False):
-                        channel_tvg_id = channel_tvg_ids.get(str(channel_id))
-                        if channel_tvg_id and stream_tvg_id == channel_tvg_id:
-                            matches.append(channel_id)
-                            matched_channel = True
-                            break # Skip other match types for this channel
-                            
-                elif match_type == 'regex':
-                    if matched_channel:
-                        continue
-                    
-                    if not config.get("enabled", True):
-                        continue
-                    
-                    channel_name = channel_name_map.get(str(channel_id)) or config.get("name", "")
-                    match_by_tvg = config.get("match_by_tvg_id", False)
-                    
-                    # Support both new format (regex_patterns) and old format (regex) for backward compatibility
-                    regex_patterns = config.get("regex_patterns")
-                    if regex_patterns is None:
-                        # Fallback to old format
-                        old_regex = config.get("regex", [])
-                        old_m3u_accounts = config.get("m3u_accounts")
-                        regex_patterns = [{"pattern": p, "m3u_accounts": old_m3u_accounts} for p in old_regex]
-                    
-                    regex_matched = False
-                    for pattern_obj in regex_patterns:
-                        # Handle both dict and string patterns for flexibility
-                        if isinstance(pattern_obj, dict):
-                            pattern = pattern_obj.get("pattern", "")
-                            pattern_m3u_accounts = pattern_obj.get("m3u_accounts")
-                        else:
-                            # Legacy string format
-                            pattern = pattern_obj
-                            pattern_m3u_accounts = None
-                        
-                        if not pattern:
-                            continue
-                        
-                        # Check if this regex pattern applies to the stream's M3U account
-                        if pattern_m3u_accounts is not None and len(pattern_m3u_accounts) > 0:
-                            # Pattern is limited to specific M3U accounts
-                            if stream_m3u_account is None or stream_m3u_account not in pattern_m3u_accounts:
-                                # Stream's M3U account is not in the allowed list, skip this pattern
-                                continue
-                        
-                        # SAFETY CHECK: If match_by_tvg_id is enabled, IGNORE catch-all regexes
-                        # This prevents the issue where a lingering ".*" causes unwanted matches
-                        # despite the user enabling TVG matching.
-                        if match_by_tvg:
-                            is_catch_all = pattern == ".*" or pattern == "^.*$" or pattern == ".+" or pattern == "^.+$"
-                            if is_catch_all:
-                                # logger.debug(f"Ignoring catch-all regex '{pattern}' for channel {channel_id} because match_by_tvg_id is enabled")
-                                continue
-                        
-                        try:
-                            compiled_pattern = _compile_stream_search_regex(pattern, channel_name, case_sensitive)
-                            if compiled_pattern.search(search_name):
-                                matches.append(channel_id)
-                                matched_channel = True
-                                regex_matched = True
-                                # logger.debug(f"Stream '{stream_name}' matched channel {channel_id} with pattern '{pattern}'")
-                                break  # Only match once per channel
-                        except re.error as e:
-                            logger.error(f"Invalid regex pattern '{pattern}' for channel {channel_id}: {e}")
-                    
-                    if regex_matched:
-                        break  # Skip other match types for this channel
-        
-        return matches
-    
+    def prepare_match_plan(self, channel_tvg_ids=None, channel_match_priorities=None,
+                           channel_to_group_map=None, channel_name_map=None, allowed_channel_ids=None):
+        return MatchPlan(self._prepare_channels(
+            channel_tvg_ids, channel_match_priorities, channel_to_group_map, channel_name_map, allowed_channel_ids
+        ))
+
+    def match_stream_to_channels(self, stream_name: str, stream_m3u_account: Optional[int] = None,
+                                 stream_tvg_id: Optional[str] = None, channel_tvg_ids: Optional[Dict[str, str]] = None,
+                                 channel_match_priorities: Optional[Dict[str, List[str]]] = None,
+                                 channel_to_group_map: Optional[Dict[str, Any]] = None,
+                                 channel_name_map: Optional[Dict[str, str]] = None,
+                                 allowed_channel_ids: Optional[AbstractSet[str]] = None) -> List[str]:
+        """Match one stream. Batch callers reuse a plan for the whole run."""
+        plan = self.prepare_match_plan(
+            channel_tvg_ids, channel_match_priorities, channel_to_group_map, channel_name_map, allowed_channel_ids
+        )
+        return plan.match(stream_name, stream_m3u_account, stream_tvg_id)
+
     def match_stream_to_channels_with_priority(self, stream_name: str, stream_m3u_account: Optional[int] = None,
                                              stream_tvg_id: Optional[str] = None, channel_tvg_ids: Optional[Dict[str, str]] = None,
                                              channel_match_priorities: Optional[Dict[str, List[str]]] = None,
                                              channel_to_group_map: Optional[Dict[str, Any]] = None,
                                              channel_name_map: Optional[Dict[str, str]] = None) -> List[Dict[str, Any]]:
-        """Match a stream name and optionally TVG-ID to channels using regex patterns with priority.
-        
-        Args:
-            stream_name: The name of the stream to match
-            stream_m3u_account: The ID of the M3U account the stream belongs to (optional)
-            stream_tvg_id: The TVG-ID of the stream (optional)
-            channel_tvg_ids: Dictionary mapping channel_id -> tvg_id (optional)
-            channel_match_priorities: Dictionary mapping channel_id -> priority order list (optional)
-            
-        Returns:
-            List of dictionaries containing channel_id and priority
-        """
+        """Report the first matching rule in the configured order for each channel."""
+        channels = self._prepare_channels(
+            channel_tvg_ids, channel_match_priorities, channel_to_group_map, channel_name_map
+        )
         matches = []
-        case_sensitive = self.channel_patterns.get("global_settings", {}).get("case_sensitive", True)
-        
-        search_name = stream_name
-        
-        channel_to_group_map = channel_to_group_map or {}
-        channel_name_map = channel_name_map or {}
-
-        with self.lock:
-            explicit_channel_ids = set(self.channel_patterns.get("patterns", {}).keys())
-            if channel_tvg_ids:
-                explicit_channel_ids.update(str(cid) for cid in channel_tvg_ids.keys())
-            if channel_to_group_map:
-                explicit_channel_ids.update(str(cid) for cid in channel_to_group_map.keys())
-
-            for channel_id in explicit_channel_ids:
-                group_id = channel_to_group_map.get(str(channel_id))
-                config = self._get_effective_channel_config(channel_id, group_id)
-                if not isinstance(config, dict) or not config:
-                    continue
-                
-                matched = False
-                match_source = "regex"
-                
-                # Determine priority order
-                priority_order = ['tvg', 'regex']
-                if channel_match_priorities:
-                    mapped_order = channel_match_priorities.get(str(channel_id))
-                    if mapped_order:
-                        priority_order = mapped_order
-                        
-                for match_type in priority_order:
-                    if match_type == 'tvg':
-                        # Check for TVG-ID match if enabled and not already matched
-                        if not matched and stream_tvg_id and channel_tvg_ids and config.get("match_by_tvg_id", False):
-                            channel_tvg_id = channel_tvg_ids.get(str(channel_id))
-                            if channel_tvg_id and stream_tvg_id == channel_tvg_id:
-                                matched = True
-                                match_source = "tvg_id"
-                                priority = 1000
-                                break
-                                
-                    elif match_type == 'regex':
-                        if matched:
-                            continue
-                            
-                        if not config.get("enabled", True):
-                            continue
-                        
-                        channel_name = channel_name_map.get(str(channel_id)) or config.get("name", "")
-                        match_by_tvg = config.get("match_by_tvg_id", False)
-                        
-                        # Support both new format (regex_patterns) and old format (regex) for backward compatibility
-                        regex_patterns = config.get("regex_patterns")
-                        if regex_patterns is None:
-                            # Fallback to old format
-                            old_regex = config.get("regex", [])
-                            old_m3u_accounts = config.get("m3u_accounts")
-                            regex_patterns = [{"pattern": p, "m3u_accounts": old_m3u_accounts} for p in old_regex]
-                        
-                        regex_matched = False
-                        best_regex_priority = 0
-                        
-                        for pattern_obj in regex_patterns:
-                            # Handle both dict and string patterns for flexibility
-                            if isinstance(pattern_obj, dict):
-                                pattern = pattern_obj.get("pattern", "")
-                                pattern_m3u_accounts = pattern_obj.get("m3u_accounts")
-                                pattern_priority = pattern_obj.get("priority", 0)
-                            else:
-                                # Legacy string format
-                                pattern = pattern_obj
-                                pattern_m3u_accounts = None
-                                pattern_priority = 0
-                            
-                            if not pattern:
-                                continue
-                            
-                            # Check if this regex pattern applies to the stream's M3U account
-                            if pattern_m3u_accounts is not None and len(pattern_m3u_accounts) > 0:
-                                # Pattern is limited to specific M3U accounts
-                                if stream_m3u_account is None or stream_m3u_account not in pattern_m3u_accounts:
-                                    # Stream's M3U account is not in the allowed list, skip this pattern
-                                    continue
-                            
-                            # SAFETY CHECK: If match_by_tvg_id is enabled, IGNORE catch-all regexes
-                            if match_by_tvg:
-                                is_catch_all = pattern == ".*" or pattern == "^.*$" or pattern == ".+" or pattern == "^.+$"
-                                if is_catch_all:
-                                    continue
-
-                            try:
-                                compiled_pattern = _compile_stream_search_regex(pattern, channel_name, case_sensitive)
-                            except re.error:
-                                continue
-
-                            if compiled_pattern.search(search_name):
-                                regex_matched = True
-                                best_regex_priority = pattern_priority
-                                # Only match once per channel
-                                break
-                                
-                        if regex_matched:
-                            matched = True
-                            match_source = "regex"
-                            priority = best_regex_priority
-                            break
-
-            
-                if matched:
-                    matches.append({
-                        "channel_id": channel_id,
-                        "priority": priority,
-                        "source": match_source
-                    })
-    
+        for channel_id, rules in channels.items():
+            detail = rules.match_details(stream_name, stream_m3u_account, stream_tvg_id)
+            if detail:
+                source, priority, _ = detail
+                matches.append({"channel_id": channel_id, "priority": priority, "source": source})
         return matches
 
     def set_match_by_tvg_id(self, channel_id: Union[str, int], enabled: bool) -> bool:
@@ -1838,6 +1630,13 @@ class AutomatedStreamManager:
         }
         return self._bound_run_snapshot(snapshot, max_bytes=limits["max_bytes"])
 
+    @staticmethod
+    def _period_channel_count(active_periods):
+        return len({
+            int(channel['id']) for period in active_periods.values()
+            for channel in period['channels'] if channel.get('id') is not None
+        })
+
     def _profile_snapshot_items(
         self,
         active_periods: Dict[Tuple[str, str], Dict[str, Any]],
@@ -1845,21 +1644,27 @@ class AutomatedStreamManager:
     ) -> List[Dict[str, Any]]:
         items: List[Dict[str, Any]] = []
         for (period_id, period_name), data in sorted(active_periods.items(), key=lambda item: str(item[0])):
-            profile_id = data.get("profile_id")
-            profile = automation_config.get_profile(profile_id) if profile_id else None
-            stream_checking = profile.get("stream_checking", {}) if isinstance(profile, dict) else {}
-            items.append({
-                "period_id": period_id,
-                "period_name": period_name,
-                "profile_id": str(profile_id) if profile_id is not None else None,
-                "profile_name": data.get("profile_name") or (profile.get("name") if isinstance(profile, dict) else None) or "Default",
-                "channel_count": len(data.get("channels") or []),
-                "quality_rules_enabled": bool(stream_checking.get("enabled", False)),
-                "quality_rules_name": (profile.get("name") if isinstance(profile, dict) else None) or data.get("profile_name") or "Default",
-                "check_all_streams": bool(stream_checking.get("check_all_streams", False)),
-                "stream_limit": stream_checking.get("stream_limit", 0),
-                "provider_stream_limit": stream_checking.get("provider_stream_limit", 0),
-            })
+            counts = Counter(data.get("channel_profile_ids", {}).values())
+            if not counts:
+                counts[data.get("profile_id")] = len(data.get("channels") or [])
+            for profile_id, count in counts.items():
+                profile = automation_config.get_profile(profile_id) if profile_id else None
+                if not isinstance(profile, dict):
+                    profile = {}
+                stream_checking = profile.get("stream_checking", {})
+                profile_name = profile.get("name") or data.get("profile_name") or "Default"
+                items.append({
+                    "period_id": period_id,
+                    "period_name": period_name,
+                    "profile_id": str(profile_id) if profile_id is not None else None,
+                    "profile_name": profile_name,
+                    "channel_count": count,
+                    "quality_rules_enabled": bool(stream_checking.get("enabled", False)),
+                    "quality_rules_name": profile_name,
+                    "check_all_streams": bool(stream_checking.get("check_all_streams", False)),
+                    "stream_limit": stream_checking.get("stream_limit", 0),
+                    "provider_stream_limit": stream_checking.get("provider_stream_limit", 0),
+                })
         return items
 
     def _store_run_snapshot(self, snapshot: Optional[Dict[str, Any]]) -> None:
@@ -1911,7 +1716,7 @@ class AutomatedStreamManager:
             }
             for item in profile_items
         ]
-        channel_count = sum(item.get("channel_count", 0) for item in profile_items)
+        channel_count = self._period_channel_count(active_periods)
         dispatcharr_status = {}
         network_ready: Optional[bool] = None
         m3u_accounts: Optional[List[Dict[str, Any]]] = None
@@ -3927,7 +3732,8 @@ class AutomatedStreamManager:
                              channel_to_group_map: Dict[str, Any] = None,
                              channel_name_map: Dict[str, str] = None,
                              dead_stream_urls: Optional[AbstractSet[str]] = None,
-                             allowed_channel_ids: Optional[AbstractSet[str]] = None) -> Tuple[Dict[str, List[str]], Dict[str, List[Dict]]]:
+                             allowed_channel_ids: Optional[AbstractSet[str]] = None,
+                             match_plan: Optional[MatchPlan] = None) -> Tuple[Dict[str, List[str]], Dict[str, List[Dict]]]:
         """
         Process a batch of streams for regex matching.
         This method is designed to be run in a separate thread.
@@ -3940,7 +3746,8 @@ class AutomatedStreamManager:
             channel_tvg_map: Mapping of channel IDs to their TVG-ID (optional)
             channel_to_match_priorities: Mapping of channel IDs to priority order (optional)
             dead_stream_urls: Immutable dead URL snapshot shared by this run's workers.
-            allowed_channel_ids: Optional target channel IDs for a single-channel check.
+            allowed_channel_ids: Optional channel IDs selected for this matching operation.
+            match_plan: Read-only rules shared across the current run's batches.
             
         Returns:
             Tuple of (assignments, assignment_details)
@@ -3956,6 +3763,12 @@ class AutomatedStreamManager:
 
         if dead_stream_removal_enabled and dead_stream_urls is None:
             raise RuntimeError("Dead stream snapshot unavailable for matching")
+
+        if match_plan is None and isinstance(self.regex_matcher, RegexChannelMatcher):
+            match_plan = self.regex_matcher.prepare_match_plan(
+                channel_tvg_map, channel_to_match_priorities, channel_to_group_map,
+                channel_name_map, allowed_channel_ids,
+            )
 
         # Cache match outcomes for repeated stream signatures inside this batch.
         stream_match_cache: Dict[Tuple[str, Any, Optional[str]], Tuple[str, ...]] = {}
@@ -3979,16 +3792,14 @@ class AutomatedStreamManager:
             
             matching_channels = stream_match_cache.get(match_cache_key)
             if matching_channels is None:
-                match_args = (
-                    stream_name, stream_m3u_account, stream_tvg_id,
-                    channel_tvg_map, channel_to_match_priorities,
-                    channel_to_group_map, channel_name_map,
-                )
-                if allowed_channel_ids is None:
-                    matching_channels = tuple(match_stream_to_channels(*match_args))
+                if match_plan is not None:
+                    matching_channels = tuple(match_plan.match(*match_cache_key))
                 else:
+                    # Custom matchers may only implement the single-stream interface.
+                    scope = {"allowed_channel_ids": allowed_channel_ids} if allowed_channel_ids is not None else {}
                     matching_channels = tuple(match_stream_to_channels(
-                        *match_args, allowed_channel_ids=allowed_channel_ids,
+                        *match_cache_key, channel_tvg_map, channel_to_match_priorities,
+                        channel_to_group_map, channel_name_map, **scope,
                     ))
                 stream_match_cache[match_cache_key] = matching_channels
 
@@ -4087,6 +3898,7 @@ class AutomatedStreamManager:
             # Get settings for this channel
             settings = channel_validation_settings.get(channel_id, {})
             validate_enabled = settings.get("validate_enabled", False)
+            preserve_custom = settings.get("preserve_custom_streams", False)
             
             # Get streams for this channel
             channel_streams = udi.get_channel_streams(channel_id)
@@ -4095,6 +3907,13 @@ class AutomatedStreamManager:
             
             streams_to_keep = []
             streams_to_remove = []
+            # Validation only needs membership in the channel under review.
+            plan = None
+            if isinstance(self.regex_matcher, RegexChannelMatcher):
+                plan = self.regex_matcher.prepare_match_plan(
+                    channel_tvg_map, None, channel_to_group_map, channel_name_map, {str(channel_id)}
+                )
+            protected_custom_ids = []
             
             for stream in channel_streams:
                 if not isinstance(stream, dict) or 'id' not in stream:
@@ -4110,22 +3929,28 @@ class AutomatedStreamManager:
                     streams_to_keep.append(stream_id)
                     continue
                 
+                # Custom streams (e.g. a fallback/slate added by a plugin) have no
+                # provider name to match against; optionally never treat them as
+                # regex mismatches.
+                if preserve_custom and full_stream.get('is_custom', False):
+                    streams_to_keep.append(stream_id)
+                    protected_custom_ids.append(stream_id)
+                    continue
+                
                 stream_name = full_stream.get('name', stream_name_in_channel)
                 stream_m3u_account = full_stream.get('m3u_account')
                 
                 # Check Regex/TVG-ID Validity
                 # Check if stream still matches this channel
                 stream_tvg_id = full_stream.get('tvg_id')
-                matching_channels = self.regex_matcher.match_stream_to_channels(
-                    stream_name,
-                    stream_m3u_account,
-                    stream_tvg_id,
-                    channel_tvg_map,
-                    None,
-                    channel_to_group_map,
-                    channel_name_map,
-                )
-                
+                if plan is not None:
+                    matching_channels = plan.match(stream_name, stream_m3u_account, stream_tvg_id)
+                else:
+                    matching_channels = self.regex_matcher.match_stream_to_channels(
+                        stream_name, stream_m3u_account, stream_tvg_id, channel_tvg_map,
+                        None, channel_to_group_map, channel_name_map,
+                    )
+
                 if str(channel_id) in matching_channels:
                     streams_to_keep.append(stream_id)
                 else:
@@ -4144,15 +3969,41 @@ class AutomatedStreamManager:
                     "removed_count": len(streams_to_remove),
                     "removed_streams": streams_to_remove,
                     "kept_ids": streams_to_keep,
+                    "protected_ids": protected_custom_ids,
                     "validate_enabled": validate_enabled
                 })
                 
         return results
 
-    def discover_and_assign_streams(self, force: bool = False, skip_check_trigger: bool = False, forced_period_id: Optional[str] = None, skip_changelog: bool = False, channel_id: Optional[int] = None, allow_dead_streams: Optional[bool] = None) -> Dict[str, int]:
+    @staticmethod
+    def _matching_configuration(automation_config, channel_id, group_id, forced_period_id, channel_profiles):
+        """Use the scheduled assignment snapshot when supplied; standalone actions resolve on demand."""
+        if channel_profiles is not None:
+            return {'profile': channel_profiles[int(channel_id)]}
+        config = automation_config.get_effective_configuration(channel_id, group_id)
+        if not forced_period_id:
+            return config
+        for period in (config or {}).get('periods', []):
+            if period.get('id') == forced_period_id:
+                return {'profile': period.get('profile')}
+        # An explicit period cannot inherit a different period or a legacy regex.
+        return {'profile': None}
+
+    def discover_and_assign_streams(
+        self,
+        force: bool = False,
+        skip_check_trigger: bool = False,
+        forced_period_id: Optional[str] = None,
+        skip_changelog: bool = False,
+        channel_id: Optional[int] = None,
+        allow_dead_streams: Optional[bool] = None,
+        *,
+        channel_profiles: Optional[Dict[int, Dict]] = None,
+    ) -> Dict[str, int]:
         """Wrapper for stream discovery to ensure single execution.
 
         Args:
+            channel_profiles: Profiles chosen for this automation cycle, keyed by eligible channel ID.
             allow_dead_streams: When provided, overrides the global dead_stream_handling
                 config for this call. Used by check_single_channel to pass the
                 profile-resolved flag so the matching step respects the same policy
@@ -4165,7 +4016,10 @@ class AutomatedStreamManager:
             return {"success": False, "error": "Stream discovery is already active"}
         
         try:
-            return self._discover_and_assign_streams_impl(force, skip_check_trigger, forced_period_id, skip_changelog, channel_id, allow_dead_streams=allow_dead_streams)
+            return self._discover_and_assign_streams_impl(
+                force, skip_check_trigger, forced_period_id, skip_changelog, channel_id,
+                allow_dead_streams=allow_dead_streams, channel_profiles=channel_profiles,
+            )
         finally:
             self._lock.release()
 
@@ -4204,7 +4058,17 @@ class AutomatedStreamManager:
         except Exception as exc:
             logger.debug(f"Could not mark checking-only channels for quality checking: {exc}")
 
-    def _discover_and_assign_streams_impl(self, force: bool = False, skip_check_trigger: bool = False, forced_period_id: Optional[str] = None, skip_changelog: bool = False, channel_id: Optional[int] = None, allow_dead_streams: Optional[bool] = None) -> Dict[str, int]:
+    def _discover_and_assign_streams_impl(
+        self,
+        force: bool = False,
+        skip_check_trigger: bool = False,
+        forced_period_id: Optional[str] = None,
+        skip_changelog: bool = False,
+        channel_id: Optional[int] = None,
+        allow_dead_streams: Optional[bool] = None,
+        *,
+        channel_profiles: Optional[Dict[int, Dict]] = None,
+    ) -> Dict[str, int]:
         """Discover new streams and assign them to channels based on regex patterns.
         
         Args:
@@ -4310,6 +4174,11 @@ class AutomatedStreamManager:
             
             # Filter by profile if one is selected
             all_channels = self._filter_channels_by_profile(all_channels, "stream assignment")
+            if channel_profiles is not None:
+                all_channels = [
+                    ch for ch in all_channels if isinstance(ch, dict) and ch.get('id') is not None
+                    and int(ch['id']) in channel_profiles
+                ]
 
             # Scope to a single channel when called from check_single_channel.
             # This avoids iterating and assigning streams for every channel in
@@ -4345,6 +4214,8 @@ class AutomatedStreamManager:
             # Filter channels by automation profile settings
             automation_config = get_automation_config_manager()
             matching_enabled_channel_ids = []
+            checking_only_channel_ids = []
+            preserve_custom_channels = set()
             channel_to_revive_enabled = {}
             channel_tvg_map = {}
             channel_to_match_priorities = {}
@@ -4368,7 +4239,9 @@ class AutomatedStreamManager:
                 # Resolve group key from either UDI shape to include group-only period assignments.
                 effective_group_id = channel.get('group_id') if channel.get('group_id') is not None else channel.get('channel_group_id')
                 # Get effective configuration - only channels with automation periods participate
-                config = automation_config.get_effective_configuration(channel_id, effective_group_id)
+                config = self._matching_configuration(
+                    automation_config, channel_id, effective_group_id, forced_period_id, channel_profiles,
+                )
                 
                 # Skip channels without automation periods assigned
                 if not config:
@@ -4386,18 +4259,7 @@ class AutomatedStreamManager:
                         channel_to_match_priorities[str(channel_id)] = ['tvg', 'regex']
                     continue
                 
-                # Filter by forced_period_id if provided
-                selected_period_profile = None
-                if forced_period_id:
-                    selected_period = next(
-                        (p for p in config.get('periods', []) if p.get('id') == forced_period_id),
-                        None,
-                    )
-                    if not selected_period:
-                        continue
-                    selected_period_profile = selected_period.get('profile')
-                    
-                profile = selected_period_profile or config.get('profile')
+                profile = config.get('profile')
                 
                 # Check if stream matching is enabled
                 matching_enabled = profile and profile.get('stream_matching', {}).get('enabled', False)
@@ -4432,60 +4294,19 @@ class AutomatedStreamManager:
                                 )
                             )
                     
+                if (
+                    profile and not profile.get('stream_matching', {}).get('enabled', False)
+                    and profile.get('stream_checking', {}).get('enabled', False)
+                    and channel_id not in matching_enabled_channel_ids
+                ):
+                    checking_only_channel_ids.append(channel_id)
+
+                if profile and profile.get("stream_matching", {}).get("preserve_custom_streams"):
+                    preserve_custom_channels.add(str(channel_id))
+
                 # Check if revive is enabled
                 if profile and profile.get('stream_checking', {}).get('allow_revive', False):
                     channel_to_revive_enabled[str(channel_id)] = True
-
-            # Collect channels excluded from matching but eligible for quality checking.
-            #
-            # These are channels whose profile has stream_matching.enabled = False but
-            # stream_checking.enabled = True — "checking-only" profiles. Without this
-            # collection they would silently drop out of the cycle because
-            # mark_channels_updated() below only fires for channels that received new
-            # stream assignments through the matching pass.
-            #
-            # We collect them here (before all_channels is replaced) so we can mark
-            # them for the checker after the matching pass completes. They are NOT
-            # added to the matching pass — that would be incorrect.
-            checking_only_channel_ids = []
-            for _ch in all_channels:
-                _ch_id = _ch.get('id')
-                if _ch_id in matching_enabled_channel_ids:
-                    continue  # already handled by matching path
-
-                # Resolve effective profile for this channel (respects forced_period_id)
-                _group_id = (
-                    _ch.get('group_id')
-                    if _ch.get('group_id') is not None
-                    else _ch.get('channel_group_id')
-                )
-                _config = automation_config.get_effective_configuration(_ch_id, _group_id)
-                if not _config:
-                    continue
-
-                # Honour forced_period_id — only include channels that belong to that period
-                if forced_period_id:
-                    _periods = _config.get('periods', [])
-                    _selected = next(
-                        (p for p in _periods if p.get('id') == forced_period_id),
-                        None,
-                    )
-                    if not _selected:
-                        continue
-                    _period_profile = _selected.get('profile')
-                else:
-                    _period_profile = _config.get('profile')
-
-                _matching_disabled = not bool(
-                    _period_profile
-                    and _period_profile.get('stream_matching', {}).get('enabled', False)
-                )
-                if (
-                    _period_profile
-                    and _matching_disabled
-                    and _period_profile.get('stream_checking', {}).get('enabled', False)
-                ):
-                    checking_only_channel_ids.append(_ch_id)
 
             if checking_only_channel_ids:
                 logger.info(
@@ -4668,10 +4489,11 @@ class AutomatedStreamManager:
             
             # Create batches
             batches = [all_streams[i:i + batch_size] for i in range(0, total_streams, batch_size)]
-            allowed_channel_ids = (
-                frozenset((str(requested_channel_id),))
-                if requested_channel_id is not None else None
-            )
+            allowed_channel_ids = None
+            if channel_profiles is not None:
+                allowed_channel_ids = frozenset(channel_streams)
+            elif requested_channel_id is not None:
+                allowed_channel_ids = frozenset((str(requested_channel_id),))
             
             completed_count = 0
             last_log_pct = -1
@@ -4681,15 +4503,20 @@ class AutomatedStreamManager:
             future_to_batch = {}
             executor = concurrent.futures.ThreadPoolExecutor(max_workers=max_workers)
             try:
-                single_channel_match_kwargs = (
+                scoped_match_kwargs = (
                     {"allowed_channel_ids": allowed_channel_ids}
                     if allowed_channel_ids is not None else {}
                 )
+                if isinstance(self.regex_matcher, RegexChannelMatcher):
+                    scoped_match_kwargs["match_plan"] = self.regex_matcher.prepare_match_plan(
+                        channel_tvg_map, channel_to_match_priorities, channel_to_group_map,
+                        channel_name_map, allowed_channel_ids,
+                    )
                 future_to_batch = {
                     executor.submit(self._match_streams_batch, batch, channel_streams, 
                                    dead_stream_removal_enabled,
                                    channel_to_revive_enabled, channel_tvg_map, channel_to_match_priorities, channel_to_group_map, channel_name_map,
-                                   dead_stream_urls, **single_channel_match_kwargs): batch
+                                   dead_stream_urls, **scoped_match_kwargs): batch
                     for batch in batches
                 }
                 
@@ -4837,9 +4664,12 @@ class AutomatedStreamManager:
                         _ch_revive_enabled = channel_to_revive_enabled.get(channel_id, False)
                         _ch_allow_dead = (not dead_stream_removal_enabled) or _ch_revive_enabled
                         try:
-                            added_count = assign_streams_to_channel(channel_id_int, stream_ids, allow_dead_streams=_ch_allow_dead)
+                            added_count = assign_streams_to_channel(
+                                channel_id_int, stream_ids, allow_dead_streams=_ch_allow_dead,
+                                **({"preserve_custom_streams": True} if channel_id in preserve_custom_channels else {}),
+                            )
                         except TypeError as assign_error:
-                            if "allow_dead_streams" not in str(assign_error):
+                            if channel_id in preserve_custom_channels or "allow_dead_streams" not in str(assign_error):
                                 raise
                             added_count = assign_streams_to_channel(channel_id_int, stream_ids)
                         assignment_count[channel_id] = added_count
@@ -4984,7 +4814,15 @@ class AutomatedStreamManager:
                 "error": str(e)
             }
     
-    def validate_and_remove_non_matching_streams(self, force: bool = False, forced_period_id: Optional[str] = None, skip_changelog: bool = False, channel_id: Optional[int] = None) -> Dict[str, Any]:
+    def validate_and_remove_non_matching_streams(
+        self,
+        force: bool = False,
+        forced_period_id: Optional[str] = None,
+        skip_changelog: bool = False,
+        channel_id: Optional[int] = None,
+        *,
+        channel_profiles: Optional[Dict[int, Dict]] = None,
+    ) -> Dict[str, Any]:
         """
         Validate existing streams in channels against regex patterns.
         Remove streams that no longer match their channel's patterns.
@@ -5000,6 +4838,7 @@ class AutomatedStreamManager:
                    profiles marked global_action.affected. It does NOT enable removal for
                    profiles that have the toggle off.
             forced_period_id: Optional period ID to filter channels.
+            channel_profiles: Profiles chosen for this automation cycle, keyed by eligible channel ID.
 
         Returns:
             Dict containing validation statistics:
@@ -5023,11 +4862,21 @@ class AutomatedStreamManager:
             }
             
         try:
-            return self._validate_and_remove_non_matching_streams_impl(force, forced_period_id, skip_changelog, channel_id)
+            return self._validate_and_remove_non_matching_streams_impl(
+                force, forced_period_id, skip_changelog, channel_id, channel_profiles=channel_profiles,
+            )
         finally:
             self._lock.release()
 
-    def _validate_and_remove_non_matching_streams_impl(self, force: bool = False, forced_period_id: Optional[str] = None, skip_changelog: bool = False, channel_id: Optional[int] = None) -> Dict[str, Any]:
+    def _validate_and_remove_non_matching_streams_impl(
+        self,
+        force: bool = False,
+        forced_period_id: Optional[str] = None,
+        skip_changelog: bool = False,
+        channel_id: Optional[int] = None,
+        *,
+        channel_profiles: Optional[Dict[int, Dict]] = None,
+    ) -> Dict[str, Any]:
         """Core implementation of stream validation."""
         log_function_call(logger, "validate_and_remove_non_matching_streams")
         try:
@@ -5047,6 +4896,11 @@ class AutomatedStreamManager:
             
             # Filter by profile if one is selected
             all_channels = self._filter_channels_by_profile(all_channels, "stream validation")
+            if channel_profiles is not None:
+                all_channels = [
+                    ch for ch in all_channels if isinstance(ch, dict) and ch.get('id') is not None
+                    and int(ch['id']) in channel_profiles
+                ]
 
             # Scope to a single channel when called from check_single_channel.
             if channel_id is not None:
@@ -5072,24 +4926,15 @@ class AutomatedStreamManager:
                 channel_group_id = channel.get('group_id') if channel.get('group_id') is not None else channel.get('channel_group_id')
                 
                 # Get effective configuration - only channels with automation periods participate
-                config = automation_config.get_effective_configuration(channel_id, channel_group_id)
+                config = self._matching_configuration(
+                    automation_config, channel_id, channel_group_id, forced_period_id, channel_profiles,
+                )
                 
                 # Skip channels without automation periods assigned
                 if not config:
                     continue
                 
-                # Filter by forced_period_id if provided
-                selected_period_profile = None
-                if forced_period_id:
-                    selected_period = next(
-                        (p for p in config.get('periods', []) if p.get('id') == forced_period_id),
-                        None,
-                    )
-                    if not selected_period:
-                        continue
-                    selected_period_profile = selected_period.get('profile')
-                        
-                profile = selected_period_profile or config.get('profile')
+                profile = config.get('profile')
                 
                 # Check if stream matching is enabled in the profile
                 matching_enabled = profile and profile.get('stream_matching', {}).get('enabled', False)
@@ -5103,14 +4948,17 @@ class AutomatedStreamManager:
                 if matching_enabled:
                     matching_enabled_channel_ids.append(channel_id)
                     channel_validation_settings[channel_id] = {
-                        "validate_enabled": validate_enabled
+                        "validate_enabled": validate_enabled,
+                        "preserve_custom_streams": bool(
+                            profile.get('stream_matching', {}).get('preserve_custom_streams', False)
+                        ),
                     }
 
             # Legacy fallback: before automation profiles existed, validation
             # applied to channels that simply had regex/TVG matching configured.
             # Keep that behavior for old scripts/tests when no profile selected
             # any channels.
-            if not matching_enabled_channel_ids:
+            if not matching_enabled_channel_ids and channel_profiles is None and forced_period_id is None:
                 for channel in all_channels:
                     legacy_channel_id = channel.get('id')
                     legacy_group_id = (
@@ -5220,7 +5068,14 @@ class AutomatedStreamManager:
                             if channel_validate_enabled:
                                 try:
                                     # Update channel with kept streams
-                                    success = update_channel_streams(channel_id, kept_ids, allow_dead_streams=(not dead_stream_removal_enabled))
+                                    success = update_channel_streams(
+                                        channel_id,
+                                        kept_ids,
+                                        allow_dead_streams=(not dead_stream_removal_enabled),
+                                        # Preserved custom streams must survive the writer's
+                                        # dead-stream filter, not just this keep list.
+                                        protected_stream_ids=set(detail.get("protected_ids") or []),
+                                    )
                                     
                                     if success:
                                         validation_results["streams_removed"] += len(removed_streams)
@@ -5463,6 +5318,15 @@ class AutomatedStreamManager:
 
         return None
 
+    @staticmethod
+    def _period_priority_order(item):
+        (period_id, period_name), data = item
+        try:
+            numeric_period_id = int(period_id)
+        except (TypeError, ValueError):
+            numeric_period_id = 0
+        return (-int(data.get("priority") or 0), numeric_period_id, str(period_name))
+
     def _apply_global_catch_up_cap(
         self,
         active_periods: Dict[tuple, dict],
@@ -5479,15 +5343,7 @@ class AutomatedStreamManager:
         if len(active_periods) <= cap:
             return active_periods
 
-        def sort_key(item):
-            (period_id, period_name), data = item
-            try:
-                numeric_period_id = int(period_id)
-            except (TypeError, ValueError):
-                numeric_period_id = 0
-            return (-int(data.get("priority") or 0), numeric_period_id, str(period_name))
-
-        ordered = sorted(active_periods.items(), key=sort_key)
+        ordered = sorted(active_periods.items(), key=self._period_priority_order)
         kept = dict(ordered[:cap])
         skipped = ordered[cap:]
         now = datetime.now()
@@ -5900,7 +5756,6 @@ class AutomatedStreamManager:
                 if isinstance(channel, dict) and channel.get('id') is not None
             }
             active_periods = {} # {(period_id, period_name): {profile_id, profile_name, channels: []}}
-            active_profile_ids = set()
             configured_period_channels: Dict[str, set] = {}
             period_due_cache: Dict[str, bool] = {}
             
@@ -5952,11 +5807,11 @@ class AutomatedStreamManager:
                                     'period_name': p_name,
                                     'priority': period_info.get('priority', 0),
                                     'channels': [],
+                                    'channel_profile_ids': {},
                                     'scheduler_retry': scheduler_retry,
                                 }
                             active_periods[key]['channels'].append(channel)
-                            if profile_id:
-                                active_profile_ids.add(profile_id)
+                            active_periods[key]['channel_profile_ids'][int(channel_id)] = profile_id
 
             self._prune_scheduler_retries(configured_period_channels)
 
@@ -5965,11 +5820,6 @@ class AutomatedStreamManager:
                 global_settings,
                 forced=bool(forced or forced_period_id),
             )
-            active_profile_ids = {
-                str(entry.get('profile_id'))
-                for entry in active_periods.values()
-                if entry.get('profile_id') is not None
-            }
             scheduler_retry_without_refresh = bool(active_periods) and all(
                 isinstance(entry.get('scheduler_retry'), dict)
                 and not entry['scheduler_retry'].get('exhausted')
@@ -5998,15 +5848,15 @@ class AutomatedStreamManager:
                 )
                 return
             
-            channels_with_periods = sum(len(p['channels']) for p in active_periods.values())
+            channels_with_periods = self._period_channel_count(active_periods)
             self._update_run_status(
                 counts={
                     "active_periods": len(active_periods),
                     "channels_with_periods": channels_with_periods,
                 },
-                message=f"Found {channels_with_periods} channel assignments across {len(active_periods)} active period(s)",
+                message=f"Found {channels_with_periods} channel(s) across {len(active_periods)} active period(s)",
             )
-            logger.info(f"Processing {channels_with_periods} channel assignments across {len(active_periods)} active period(s)")
+            logger.info(f"Processing {channels_with_periods} channel(s) across {len(active_periods)} active period(s)")
             logger.info(f"UDI cache {udi.get_cache_age_description()}")
             if self._abort_run_if_manual_stop_requested(active_periods=active_periods):
                 return
@@ -6014,46 +5864,67 @@ class AutomatedStreamManager:
             # Determine playlists to update
             playlists_to_update = set()
             update_all_playlists = False
-            channels_to_quality_check = []
+            matching_profiles = {}
+            matching_periods = {}
+            checking_only_profiles = {}
+            quality_profile_ids = {}
+            quality_periods = {}
+            profiles = {}
+            refresh_profiles = set()
             channel_check_all_streams = {}
             retry_target_stream_ids: Dict[int, List[int]] = {}
-            
-            for p_id in active_profile_ids:
-                profile = automation_config.get_profile(p_id)
-                if not profile: continue
-                
-                if profile.get('stream_checking', {}).get('enabled', False):
-                    # Collect all channels for this profile that are in the active periods
-                    for entry in active_periods.values():
-                        if entry.get('profile_id') == p_id:
-                            check_all_streams = profile.get('stream_checking', {}).get('check_all_streams', False)
-                            for ch in entry['channels']:
-                                ch_id = ch.get('id')
-                                if ch_id is None:
-                                    continue
-                                channels_to_quality_check.append(ch_id)
-                                scheduler_retry = entry.get('scheduler_retry') or {}
-                                retry_check_all = {
-                                    int(value)
-                                    for value in scheduler_retry.get('check_all_stream_ids') or []
-                                }
-                                retry_targets = scheduler_retry.get('target_stream_ids') or {}
-                                retry_target_values = retry_targets.get(str(int(ch_id)))
-                                if retry_target_values:
-                                    retry_target_stream_ids[int(ch_id)] = [
-                                        int(value) for value in retry_target_values
-                                    ]
-                                if scheduler_retry_quality_only and int(ch_id) in retry_check_all:
-                                    channel_check_all_streams[ch_id] = True
-                                elif scheduler_retry_quality_only and retry_target_values:
-                                    channel_check_all_streams[ch_id] = False
-                                elif scheduler_retry_quality_only:
-                                    channel_check_all_streams[ch_id] = True
-                                elif check_all_streams:
-                                    channel_check_all_streams[ch_id] = True
-                                elif ch_id not in channel_check_all_streams:
-                                    channel_check_all_streams[ch_id] = False
 
+            # A channel can use different profiles in different periods, or override
+            # the period default. Select the highest-priority eligible period per phase.
+            for (period_id, _), entry in sorted(active_periods.items(), key=self._period_priority_order):
+                retry = entry.get('scheduler_retry') or {}
+                retrying = bool(retry) and not retry.get('exhausted')
+                resume_quality = retrying and retry.get('resume_stage') == 'quality_checking'
+                retry_check_all = {int(cid) for cid in retry.get('check_all_stream_ids') or []}
+                retry_targets = retry.get('target_stream_ids') or {}
+                for channel_id, profile_id in entry['channel_profile_ids'].items():
+                    if not profile_id:
+                        continue
+                    if profile_id not in profiles:
+                        profiles[profile_id] = automation_config.get_profile(profile_id)
+                    profile = profiles[profile_id]
+                    if not profile:
+                        continue
+                    if not retrying:
+                        refresh_profiles.add(profile_id)
+                    match_enabled = profile.get('stream_matching', {}).get('enabled', False)
+                    force_matching = forced and profile.get('global_action', {}).get('affected', False)
+                    if (
+                        not resume_quality and (match_enabled or force_matching)
+                        and channel_id not in matching_profiles
+                    ):
+                        matching_profiles[channel_id] = profile
+                        matching_periods[channel_id] = period_id
+
+                    checking = profile.get('stream_checking', {})
+                    if not checking.get('enabled', False):
+                        continue
+                    quality_profile_ids.setdefault(channel_id, profile_id)
+                    quality_periods.setdefault(channel_id, period_id)
+                    if not resume_quality and not match_enabled:
+                        # Checking-only channels are marked for the checker by discovery.
+                        # A lower-priority period can still supply an actual matching profile.
+                        checking_only_profiles.setdefault(channel_id, profile)
+                    check_all = checking.get('check_all_streams', False)
+                    if resume_quality:
+                        targets = retry_targets.get(str(channel_id)) or []
+                        if targets:
+                            retry_target_stream_ids.setdefault(channel_id, []).extend(int(value) for value in targets)
+                        check_all = channel_id in retry_check_all or not targets
+                    # Check once using the winning profile, covering the work requested by all due periods.
+                    channel_check_all_streams[channel_id] = check_all or channel_check_all_streams.get(channel_id, False)
+
+            channels_to_quality_check = list(quality_profile_ids)
+            for channel_id, profile in checking_only_profiles.items():
+                matching_profiles.setdefault(channel_id, profile)
+
+            for profile_id in refresh_profiles:
+                profile = profiles[profile_id]
                 m3u_config = profile.get('m3u_update', {})
                 if m3u_config.get('enabled', False):
                     pf_playlists = m3u_config.get('playlists', [])
@@ -6329,8 +6200,6 @@ class AutomatedStreamManager:
                             if isinstance(account, dict)
                         )
 
-            # Deduplicate while preserving order (channels may appear in multiple active period groups).
-            channels_to_quality_check = list(dict.fromkeys(channels_to_quality_check))
 
             # When playlists were refreshed, sync the UDI cache from Dispatcharr's
             # now-updated stream pool before running validation, assignment, or the
@@ -6535,6 +6404,7 @@ class AutomatedStreamManager:
                             force=forced,
                             forced_period_id=forced_period_id,
                             skip_changelog=True,
+                            channel_profiles=matching_profiles,
                         )
                     )
                     if not isinstance(val_res, dict):
@@ -6574,6 +6444,7 @@ class AutomatedStreamManager:
                             skip_check_trigger=True,
                             forced_period_id=forced_period_id,
                             skip_changelog=True,
+                            channel_profiles=matching_profiles,
                         )
                     )
                     if not isinstance(assign_res, dict):
@@ -6633,6 +6504,8 @@ class AutomatedStreamManager:
                         # str(ch_id) never matched. Normalising here ensures the lookup
                         # never misses due to an int/str type mismatch.
                         _assigned_by_int = {int(k): v for k, v in assigned_stream_ids.items()}
+                        for ch_id, targets in retry_target_stream_ids.items():
+                            _assigned_by_int[ch_id] = list(dict.fromkeys([*_assigned_by_int.get(ch_id, []), *targets]))
                         logger.info(
                             f"Running synchronous quality checks for "
                             f"{len(channels_to_quality_check)} eligible channels "
@@ -6766,6 +6639,7 @@ class AutomatedStreamManager:
                                 target_stream_ids=target_stream_ids,
                                 progress_callback=_quality_progress_callback,
                                 run_mode="automation_quality_check",
+                                channel_profile_ids=quality_profile_ids,
                             )
                             if self._abort_run_if_manual_stop_requested(active_periods=active_periods):
                                 return
@@ -6903,11 +6777,11 @@ class AutomatedStreamManager:
                     steps = []
                     
                     # Step 1: Playlist Refresh (if relevant for this period's profile)
-                    profile_id = p_data['profile_id']
-                    profile = automation_config.get_profile(profile_id) if profile_id else None
-                    m3u_enabled = profile.get('m3u_update', {}).get('enabled', False) if profile else False
-                    
-                    if m3u_enabled:
+                    profile_id = p_data['channel_profile_ids'].get(int(c_id))
+                    profile = profiles.get(profile_id)
+                    retry = p_data.get('scheduler_retry') or {}
+                    refresh_due = not retry or retry.get('exhausted')
+                    if refresh_due and profile and profile.get('m3u_update', {}).get('enabled', False):
                         steps.append({
                             'step': 'Playlist Refresh',
                             'status': (
@@ -6925,7 +6799,7 @@ class AutomatedStreamManager:
                             }
                         })
                     
-                    if c_id in val_map:
+                    if matching_periods.get(int(c_id)) == p_id and c_id in val_map:
                         v_detail = val_map[c_id]
                         rem_count = v_detail.get('removed_count', 0)
                         removed_streams_count += rem_count
@@ -6938,7 +6812,7 @@ class AutomatedStreamManager:
                             }
                         })
                     
-                    if c_id in assign_map:
+                    if matching_periods.get(int(c_id)) == p_id and c_id in assign_map:
                         a_detail = assign_map[c_id]
                         add_count = a_detail.get('stream_count', 0)
                         added_streams_count += add_count
@@ -6951,7 +6825,7 @@ class AutomatedStreamManager:
                             }
                         })
                     
-                    if int(c_id) in check_results:
+                    if quality_periods.get(int(c_id)) == p_id and int(c_id) in check_results:
                         c_result = check_results[int(c_id)]
                         ch_dead = c_result.get('dead_streams_count', 0)
                         ch_revived = c_result.get('revived_streams_count', 0)
@@ -7074,7 +6948,7 @@ class AutomatedStreamManager:
                             'channel_name': c_name,
                             'logo_url': logo_url,
                             'profile_id': profile_id,
-                            'profile_name': p_data['profile_name'],
+                            'profile_name': profile.get('name') if profile else 'Default',
                             'steps': steps
                         })
                 
@@ -7103,7 +6977,6 @@ class AutomatedStreamManager:
                 ]
             
             from apps.core.stream_stats_utils import format_bitrate, format_fps
-            from collections import Counter
             
             if agg_bitrates:
                 run_results['avg_bitrate'] = format_bitrate(sum(agg_bitrates) / len(agg_bitrates))
@@ -7150,11 +7023,11 @@ class AutomatedStreamManager:
             }
             retry_summary = None
             if connectivity_abort and not forced and not manual_stop_abort:
-                retry_selected_channels = (
-                    channels_to_check_sync
-                    if channels_to_check_sync
-                    else channels_to_quality_check
-                )
+                if connectivity_retry_stage == 'stream_matching':
+                    # The preflight guard stopped both phases, including matching-only channels.
+                    retry_selected_channels = sorted(set(matching_profiles) | set(quality_profile_ids))
+                else:
+                    retry_selected_channels = channels_to_check_sync or channels_to_quality_check
                 retry_summary = self._schedule_connectivity_retries(
                     active_periods,
                     message=cycle_abort_message or 'Connectivity guard stopped the quality check',

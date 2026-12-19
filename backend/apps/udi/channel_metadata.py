@@ -29,6 +29,7 @@ class ChannelMetadataMixin:
             existing.clear()
             existing.update(incoming)
         self._channels_by_id[channel_id] = existing
+        self._monitoring_channels = None
         current_group = existing.get('channel_group_id')
         if previous_group != current_group:
             previous = self._channels_by_group_id.get(previous_group, [])

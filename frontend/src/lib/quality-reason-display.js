@@ -13,12 +13,16 @@ const REASON_LABELS = {
   bitrate_below_threshold: 'Bitrate below threshold',
   fps_below_threshold: 'FPS below threshold',
   score_below_threshold: 'Score below threshold',
+  no_audio_track: 'No audio track detected',
+  silent_audio: 'Silent audio on all tracks',
   viewer_preempted: 'Viewer needed this profile',
   active_viewers: 'Active viewer protection',
   quota_consumed_by_active_viewers: 'Capacity used by active viewers',
   max_streams_reached: 'Provider stream limit reached',
   checking_capacity: 'Check slots full',
   global_worker_limit: 'Global workers full',
+  provider_profile_not_allowed: 'Provider profile not allowed',
+  provider_permissions_unverified: 'Provider permissions unavailable',
   provider_capacity: 'Provider capacity unavailable',
   provider_capacity_unavailable: 'Provider capacity unavailable',
   provider_wait_timeout: 'Provider wait timed out',
@@ -69,6 +73,8 @@ const STATIC_REASON_DETAILS = {
   provider_capacity: 'No provider or profile check slot is free',
   provider_capacity_unavailable: 'No provider or profile check slot is free',
   provider_wait_timeout: 'No provider or profile slot became free in time',
+  provider_profile_not_allowed: 'The Dispatcharr user has no allowed active profile for this provider',
+  provider_permissions_unverified: 'Could not verify provider profile permissions for the Dispatcharr user; check skipped',
 }
 
 const formatNumber = (value, suffix = '') => {
@@ -231,6 +237,8 @@ export function getQualityReasonDisplay(stream = {}) {
     || code === 'resolution_height_below_threshold'
   ) {
     detail = formatComparison(context, ' px')
+  } else if (code === 'no_audio_track' && context.video_codec) {
+    detail = `video only (${context.video_codec})`
   } else if (code === 'zero_resolution' && context.actual) {
     detail = String(context.actual)
   } else if (code === 'zero_resolution_dimension') {

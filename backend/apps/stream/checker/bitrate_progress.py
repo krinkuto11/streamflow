@@ -36,14 +36,19 @@ def create_bitrate_progress(
     stream_statuses,
     stream_statuses_lock,
     total_streams,
+    preview_silence=None,
+    plans=None,
 ):
     """Bind callbacks to existing run values; no copied state or additional locks."""
     self = service
 
     def recheck_bitrate_stream(stream, _initial):
+        def check_source(**kwargs):
+            return plans[stream['id']].run(self._checker_analyze_stream, kwargs, recheck=True)
+
         recheck_results = smart_scheduler.check_streams_with_limits(
             streams=[stream],
-            check_function=self._checker_analyze_stream,
+            check_function=check_source if plans else self._checker_analyze_stream,
             start_callback=bitrate_recheck_start_callback,
             defer_callback=bitrate_recheck_defer_callback,
             stagger_delay=0,
@@ -55,6 +60,9 @@ def create_bitrate_progress(
             capacity_transition_lock=stream_statuses_lock,
             probe_slots=getattr(self, '_preflight_probe_slots', None),
             ffmpeg_duration=analysis_params.get('ffmpeg_duration', 30),
+            minimum_probe_completion_percent=_threshold_config.get(
+                'minimum_probe_completion_percent', 80,
+            ),
             timeout=analysis_params.get('timeout', 30),
             retries=0,
             retry_delay=0,
@@ -182,16 +190,22 @@ def create_bitrate_progress(
                 else None
             )
         if stream_status is not None:
+            if 'provider_check' in initial:
+                stream_status['provider_check'] = dict(initial['provider_check'])
             dead_result = self._is_stream_dead(
                 initial,
                 channel_id,
-                threshold_config=_threshold_config,
+                threshold_config=plans[stream_id].thresholds if plans else _threshold_config,
             )
+            if preview_silence:
+                dead_result = preview_silence(initial, stream_status, dead_result)
             self._apply_quality_classification(initial, dead_result)
             is_dead, dead_reason = dead_result
             dead_reason_detail = getattr(dead_result, 'reason_detail', dead_reason)
             dead_reason_context = getattr(dead_result, 'details', {}) or {}
+            stream_status['audio_codec'] = initial.get('audio_codec', 'N/A')
             if is_dead:
+                stream_status['score'] = 0.0
                 stream_status['status'] = (
                     dead_reason
                     if dead_reason in ('low_quality', 'blank', 'freeze')
@@ -209,6 +223,7 @@ def create_bitrate_progress(
                     scoring_weights,
                 )
                 initial['score'] = recovered_score
+                stream_status['score_breakdown'] = initial.get('score_breakdown')
                 stream_status['status'] = 'completed'
                 stream_status['score'] = round(
                     recovered_score,

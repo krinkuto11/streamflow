@@ -1,3 +1,4 @@
+import { NetworkText } from '@/components/NetworkPrivacy.jsx'
 import { useState, useEffect, useMemo, useRef } from 'react';
 import * as React from 'react';
 import { cn } from '@/lib/utils';
@@ -707,7 +708,7 @@ function SessionMonitorView({ sessionId, onBack, onStop }) {
             {session.epg_event_title || 'Programme details'}
           </summary>
           <div className="space-y-2 px-4 pb-4 text-sm text-muted-foreground">
-            {session.epg_event_description && <p>{session.epg_event_description}</p>}
+            {session.epg_event_description && <p><NetworkText>{session.epg_event_description}</NetworkText></p>}
             {session.epg_event_start && <p>Start: {new Date(session.epg_event_start).toLocaleString()}</p>}
             {session.epg_event_end && <p>End: {new Date(session.epg_event_end).toLocaleString()}</p>}
           </div>
@@ -1495,7 +1496,7 @@ function LiveStreamPlayer({ stream, mpegtsLib, isExpanded, isActive, onToggleExp
             <div className="w-full h-full flex flex-col items-center justify-center text-destructive">
               <div className="text-center p-4">
                 <AlertCircle className="h-12 w-12 mx-auto mb-2" />
-                <p className="text-sm mb-3">{error}</p>
+                <p className="text-sm mb-3"><NetworkText>{error}</NetworkText></p>
                 <Button
                   size="sm"
                   variant="outline"

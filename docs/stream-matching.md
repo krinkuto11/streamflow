@@ -65,6 +65,24 @@ When `match_by_tvg_id: true` is set on a channel, StreamFlow also checks whether
 
 Priority order is configurable per-channel (TVG first or regex first).
 
+## Match previews
+
+The channel list and global preview use the channel's own configuration when
+present, even if it is empty. Otherwise they inherit group matching rules.
+Both use the active profile's match order and the global case sensitivity
+setting. Disabling regex leaves TVG-ID matching available. When TVG-ID matching
+is enabled, previews ignore the four catch-all expressions listed above.
+The pattern editor still lets you test a single expression on its own.
+
+Counts include each matching stream once per channel, including separate streams
+with identical names. Live preview results follow stream order and stop at the
+requested limit. If multiple regexes match, the preview displays the highest
+priority and uses the last matching pattern to break ties.
+
+Previews show rule matches before discovery applies assignment filters such as
+dead stream handling and existing channel membership. Each discovery run prepares
+its selected channel rules once. Edits take effect on the next run.
+
 ---
 
 ## Mass Regex Assignment
@@ -77,4 +95,6 @@ Assign a pattern to multiple channels at once from the UI (**Channel Configurati
 
 When `validate_existing_streams: true` is set on an Automation Profile, streams currently assigned to a channel are checked against the channel's patterns after each match step. Streams that no longer match any pattern are removed.
 
-This setting is per-profile and only applies when the matching step is enabled for that profile.
+Enable `preserve_custom_streams` on the same profile to exempt custom streams (for example a fallback/slate stream added by a Dispatcharr plugin) from this removal. The same option also stops the stream checker from removing them as dead, cutting them with a stream limit, or ranking them above real streams; they stay last in the channel.
+
+These settings are per-profile and only apply when the matching step is enabled for that profile.

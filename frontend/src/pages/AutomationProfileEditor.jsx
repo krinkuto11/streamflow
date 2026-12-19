@@ -1,3 +1,8 @@
+import { ProfileScoreOptions } from '@/components/ProfileScoreOptions.jsx'
+import { ProviderOverrides } from '@/components/ProviderOverrides.jsx'
+import { SilentAudioSettings } from '@/components/SilentAudioSettings.jsx'
+import { AudioHealthSettings } from '@/components/AudioHealthSettings.jsx'
+import { prepareSilentAudioSettings, silentAudioDefaults } from '@/lib/silent-audio.js'
 import { useState, useEffect } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
@@ -12,6 +17,7 @@ import { Separator } from '@/components/ui/separator.jsx'
 import { Checkbox } from '@/components/ui/checkbox.jsx'
 import { Loader2, ArrowLeft, Save, AlertCircle, ArrowUp, ArrowDown, Check, GripVertical } from 'lucide-react'
 import { automationAPI, m3uAPI, playbackStabilityAPI } from '@/services/api.js'
+import { AudioCodecScoring } from '@/components/AudioCodecScoring.jsx'
 import { PlaybackStabilityScoring } from '@/components/PlaybackStability.jsx'
 import { useToast } from '@/hooks/use-toast.js'
 import { cn } from '@/lib/utils'
@@ -28,7 +34,8 @@ const DEFAULT_PROFILE = {
     },
     stream_matching: {
         enabled: true,
-        validate_existing_streams: false
+        validate_existing_streams: false,
+        preserve_custom_streams: false
     },
     stream_checking: {
         enabled: true,
@@ -38,8 +45,12 @@ const DEFAULT_PROFILE = {
         loop_check_enabled: false,
         blank_check_enabled: false,
         freeze_check_enabled: false,
+        require_audio_track: false,
+        provider_overrides: {},
+        ...silentAudioDefaults,
         stream_limit: 0,
         provider_stream_limit: 0,
+        minimum_probe_completion_percent: 80,
         min_resolution: 'any',
         min_fps: 0,
         min_bitrate: 0,
@@ -80,6 +91,9 @@ export default function AutomationProfileEditor() {
     const [saving, setSaving] = useState(false)
     const [profile, setProfile] = useState(null)
     const [m3uAccounts, setM3uAccounts] = useState([])
+    const [providerAccounts, setProviderAccounts] = useState([])
+    const [providerScope, setProviderScope] = useState(null)
+    const [providerDraft, setProviderDraft] = useState(null)
     const [activeStep, setActiveStep] = useState('m3u_update')
     const [playbackRecording, setPlaybackRecording] = useState(false)
     const [playbackSettingsError, setPlaybackSettingsError] = useState(false)
@@ -102,8 +116,11 @@ export default function AutomationProfileEditor() {
         try {
             setLoading(true)
             // Fetch M3U accounts for the selection list
-            const m3uResponse = await m3uAPI.getAccounts()
+            const m3uResponse = await m3uAPI.getAccounts({ params: { provider_checks: 1 } })
             setM3uAccounts(m3uResponse.data.accounts || [])
+            setProviderAccounts(m3uResponse.data.provider_accounts || [])
+            setProviderScope(m3uResponse.data.provider_scope)
+            setProviderDraft(null)
 
             if (profileId === 'new') {
                 setProfile({ ...DEFAULT_PROFILE })
@@ -186,7 +203,19 @@ export default function AutomationProfileEditor() {
         })
     }
 
+    const hasPendingProviderChanges = () => {
+        if (!providerDraft?.dirty) return false
+        setActiveStep('stream_checking')
+        toast({
+            title: "Pending provider overrides",
+            description: "In Provider Overrides, choose Apply to selection or Cancel before continuing.",
+            variant: "destructive",
+        })
+        return true
+    }
+
     const handleSave = async () => {
+        if (hasPendingProviderChanges()) return
         if (!profile.name) {
             toast({
                 title: "Validation Error",
@@ -195,13 +224,20 @@ export default function AutomationProfileEditor() {
             })
             return
         }
+        const { settings, error } = prepareSilentAudioSettings(profile.stream_checking)
+        if (error) {
+            setActiveStep('stream_checking')
+            toast({ title: "Check silent audio settings", description: error, variant: "destructive" })
+            return
+        }
+        const payload = { ...profile, stream_checking: settings }
         try {
             setSaving(true)
             if (profileId === 'new') {
-                await automationAPI.createProfile(profile)
+                await automationAPI.createProfile(payload)
                 toast({ title: "Success", description: "Profile created successfully" })
             } else {
-                await automationAPI.updateProfile(profileId, profile)
+                await automationAPI.updateProfile(profileId, payload)
                 toast({ title: "Success", description: "Profile updated successfully" })
             }
             navigate('/settings')
@@ -236,6 +272,7 @@ export default function AutomationProfileEditor() {
     }
 
     const handleStepEnabledChange = (checked) => {
+        if (activeStep === 'stream_checking' && !checked && hasPendingProviderChanges()) return
         if (activeStep === 'm3u_update' && checked) {
             setProfile(prev => ({
                 ...prev,
@@ -322,6 +359,7 @@ export default function AutomationProfileEditor() {
                         return (
                             <div key={step.id} className="flex flex-col items-center">
                                 <button
+                                    id={`configure-${step.id}`}
                                     aria-label={`Configure ${step.label}`}
                                     aria-pressed={active}
                                     onClick={() => setActiveStep(step.id)}
@@ -335,17 +373,17 @@ export default function AutomationProfileEditor() {
                                 >
                                     {enabled ? <Check className="h-5 w-5" /> : <span className="text-sm font-bold">{index + 1}</span>}
                                 </button>
-                                <div className="mt-3 text-center">
-                                    <p className={cn(
-                                        "text-sm font-medium transition-colors",
+                                <label htmlFor={`configure-${step.id}`} className="mt-3 cursor-pointer text-center">
+                                    <span className={cn(
+                                        "block text-sm font-medium transition-colors",
                                         active ? "text-primary" : "text-muted-foreground"
                                     )}>
                                         {step.label}
-                                    </p>
-                                    <p className="text-[10px] text-muted-foreground uppercase tracking-wider hidden md:block">
+                                    </span>
+                                    <span className="text-[10px] text-muted-foreground uppercase tracking-wider hidden md:block">
                                         {step.sublabel}
-                                    </p>
-                                </div>
+                                    </span>
+                                </label>
                             </div>
                         )
                     })}
@@ -446,6 +484,17 @@ export default function AutomationProfileEditor() {
                                             <p className="text-[10px] text-muted-foreground">Remove streams that no longer match the channel's Regex rules.</p>
                                         </div>
                                     </div>
+                                    <div className="flex items-center space-x-3 bg-muted/50 p-3 rounded-md">
+                                        <Switch
+                                            id="preserve_custom_streams"
+                                            checked={!!profile.stream_matching.preserve_custom_streams}
+                                            onCheckedChange={(checked) => updateProfile('stream_matching.preserve_custom_streams', checked)}
+                                        />
+                                        <div className="space-y-0.5">
+                                            <Label htmlFor="preserve_custom_streams" className="cursor-pointer font-medium">Keep Custom Streams</Label>
+                                            <p className="text-[10px] text-muted-foreground">Never remove custom streams (e.g. a fallback stream added by a Dispatcharr plugin) during validation or stream checking; they stay last in the channel.</p>
+                                        </div>
+                                    </div>
                                 </div>
                             ) : (
                                 <div className="p-8 border-2 border-dashed rounded-lg text-center opacity-50">
@@ -541,6 +590,40 @@ export default function AutomationProfileEditor() {
                                                     <p className="text-[10px] text-muted-foreground">Detected stuck-picture streams are marked dead and follow this profile&apos;s dead stream removal setting.</p>
                                                 </div>
                                             </div>
+                                            <div className="flex items-center space-x-3 bg-muted/50 p-3 rounded-md">
+                                                <Switch
+                                                    id="require_audio_track"
+                                                    checked={profile.stream_checking.require_audio_track ?? false}
+                                                    onCheckedChange={(checked) => updateProfile('stream_checking.require_audio_track', checked)}
+                                                />
+                                                <div className="space-y-0.5">
+                                                    <Label htmlFor="require_audio_track" className="cursor-pointer font-medium">Require an audio track</Label>
+                                                    <p className="text-[10px] text-muted-foreground">
+                                                        {profile.stream_checking.remove_dead_streams
+                                                            ? 'Remove video streams that have no audio track from the channel.'
+                                                            : 'Move video streams that have no audio track to the end of the channel.'}
+                                                        {' '}A silent track still counts as audio. Inconclusive probes do not trigger this rule.
+                                                    </p>
+                                                </div>
+                                            </div>
+
+                                            <SilentAudioSettings
+                                                settings={profile.stream_checking}
+                                                onChange={(key, value) => updateProfile(`stream_checking.${key}`, value)}
+                                            />
+                                            <AudioHealthSettings
+                                                settings={profile.stream_checking}
+                                                onChange={(key, value) => updateProfile(`stream_checking.${key}`, value)}
+                                            />
+
+                                            <ProviderOverrides
+                                                accounts={providerAccounts}
+                                                scope={providerScope}
+                                                overrides={profile.stream_checking.provider_overrides}
+                                                draft={providerDraft}
+                                                onDraftChange={setProviderDraft}
+                                                onChange={value => updateProfile('stream_checking.provider_overrides', value)}
+                                            />
 
                                             <div className="space-y-2">
                                                 <Label htmlFor="s_limit">Stream Limit per Channel</Label>
@@ -566,6 +649,22 @@ export default function AutomationProfileEditor() {
                                                 />
                                                 <p className="text-[10px] text-muted-foreground">
                                                     0 = Disabled. Prefer up to this many streams per provider, then fill remaining channel slots with the best eligible streams even above this cap. Requires a Stream Limit per Channel greater than 0.
+                                                </p>
+                                            </div>
+
+                                            <div className="space-y-2">
+                                                <Label htmlFor="minimum_probe_completion_percent">Minimum Probe Completion (%)</Label>
+                                                <Input
+                                                    id="minimum_probe_completion_percent"
+                                                    type="number"
+                                                    min="0"
+                                                    max="100"
+                                                    step="1"
+                                                    value={profile.stream_checking.minimum_probe_completion_percent ?? 80}
+                                                    onChange={(e) => updateProfile('stream_checking.minimum_probe_completion_percent', Math.max(0, Math.min(100, Number(e.target.value) || 0)))}
+                                                />
+                                                <p className="text-[10px] text-muted-foreground">
+                                                    Advanced. Default: 80%. Minimum portion of the requested FFmpeg duration required before a probe is considered complete. Successful probes with reliable media timing and valid measurements can complete faster than real time. 0 disables only this duration check; errors and enabled blank/freeze checks still apply. Lower values can accept shorter samples.
                                                 </p>
                                             </div>
 
@@ -699,6 +798,8 @@ export default function AutomationProfileEditor() {
                                                 Adjust how different quality metrics are weighted when scoring streams
                                             </p>
                                         </div>
+                                        <ProfileScoreOptions weights={profile.scoring_weights}
+                                            onChange={value => updateProfile('scoring_weights', value)} />
                                         <div className="grid gap-4 md:grid-cols-2">
                                             <div className="space-y-2">
                                                 <Label htmlFor="weight_bitrate" className="text-xs">Bitrate Weight</Label>
@@ -737,7 +838,7 @@ export default function AutomationProfileEditor() {
                                                 />
                                             </div>
                                             <div className="space-y-2">
-                                                <Label htmlFor="weight_codec" className="text-xs">Codec Weight</Label>
+                                                <Label htmlFor="weight_codec" className="text-xs">Video Codec Weight</Label>
                                                 <Input
                                                     id="weight_codec"
                                                     type="number"
@@ -754,7 +855,7 @@ export default function AutomationProfileEditor() {
                                                     id="weight_hdr"
                                                     type="number"
                                                     step="0.05"
-                                                    value={profile.scoring_weights.hdr || 0.10}
+                                                    value={profile.scoring_weights.hdr ?? 0.10}
                                                     onChange={(e) => updateProfile('scoring_weights.hdr', parseFloat(e.target.value) || 0)}
                                                     min={0}
                                                     max={1}
@@ -777,6 +878,8 @@ export default function AutomationProfileEditor() {
                                                 <p className="text-[10px] text-muted-foreground">Score penalty for looping streams (0 = disabled, min -0.25)</p>
                                             </div>
                                         </div>
+                                        <AudioCodecScoring values={profile.scoring_weights.audio_codecs}
+                                            onChange={value => updateProfile('scoring_weights.audio_codecs', value)} />
                                         <PlaybackStabilityScoring weights={profile.scoring_weights}
                                             recordingEnabled={playbackRecording} loadError={playbackSettingsError}
                                             onChange={(key, value) => updateProfile(`scoring_weights.${key}`, value)} />

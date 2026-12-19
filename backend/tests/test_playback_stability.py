@@ -1,7 +1,7 @@
 """Playback evidence must be optional, bounded, persisted and conservative."""
 
 import threading
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 from flask import Flask
@@ -10,7 +10,7 @@ from apps.database.connection import get_session
 from apps.database.models import PlaybackObservation
 from apps.database.repositories.playback_stability_repository import PlaybackStabilityRepository
 from apps.stream.playback_stability_tracker import PlaybackTracker
-from apps.stream.playback_stability_service import PlaybackStabilityService, source_fingerprint
+from apps.stream.playback_stability_service import HistoryQuery, PlaybackStabilityService, source_fingerprint
 from apps.stream.checker.classification import CheckerClassificationMixin
 from apps.api.playback_stability_handlers import playback_stability_config_response, playback_stability_status_response
 
@@ -158,6 +158,214 @@ def test_teamarr_and_regular_streams_follow_identical_opt_in_rules():
     assert status['streams'][0]['eligible'] is True
     assert 'source_fingerprint' not in status['streams'][0]
     assert 'clients' not in str(status['streams']) and 'provider.invalid' not in str(status)
+
+
+def test_status_identifies_same_named_sources_by_current_provider_without_exposing_account_data():
+    repository = Mock()
+    s, udi, _ = service(repository=repository)
+    sources = {
+        1: {'m3u_account_id': '3', 'm3u_account': 9},
+        2: {'m3u_account': 4},
+        3: {'m3u_account_id': None, 'm3u_account': '3'},
+        4: {'m3u_account_id': 9},
+        5: {'is_custom': True},
+        6: {'m3u_account': True},
+        7: {'m3u_account': 'invalid'},
+        8: {'m3u_account': {'id': 4, 'name': 'Outdated'}},
+    }
+    streams = {sid: {**source, 'name': 'Sports', 'url': f'https://provider.invalid/{sid}'}
+               for sid, source in sources.items()}
+    udi.get_stream_by_id.side_effect = streams.get
+    accounts = {3: {'name': 'North', 'password': 'private'}, 4: {'name': 'South'}}
+    udi.get_m3u_account_by_id.side_effect = accounts.get
+    repository.summaries.return_value = [
+        {'stream_id': sid, 'source_fingerprint': source_fingerprint(stream), 'last_seen': 1000 - sid}
+        for sid, stream in streams.items()
+    ]
+
+    with Flask(__name__).app_context():
+        response, status = playback_stability_status_response(get_service=lambda: s)
+    assert status == 200
+    assert [(row['provider_id'], row['provider_name']) for row in response.json['streams']] == [
+        (3, 'North'), (4, 'South'), (3, 'North'), (9, None),
+        (None, None), (None, None), (None, None), (4, 'South'),
+    ]
+    assert udi.get_m3u_account_by_id.call_count == 3
+    assert 'private' not in response.get_data(as_text=True)
+    assert 'provider.invalid' not in response.get_data(as_text=True)
+    accounts[3]['name'] = 'Renamed'
+    assert s.get_status()['streams'][0]['provider_name'] == 'Renamed'
+
+
+def test_idle_polls_skip_writes_and_retry_failed_hourly_cleanup(monkeypatch):
+    repo = Mock()
+    s, udi, clock = service(repository=repo)
+    udi._get_proxy_status.return_value = {}
+    for now in (1000, 1010, 1100, 4599):
+        clock.return_value = now
+        assert s.run_once()
+    repo.save.assert_called_once_with([], 1000 - 14 * 86400)
+    udi.get_channels.assert_not_called()
+    clock.return_value = 4600
+    repo.save.side_effect = RuntimeError('transient')
+    assert not s.run_once()
+    repo.save.side_effect = None
+    clock.return_value = 4610
+    assert s.run_once()
+    assert repo.save.call_count == 3
+    monkeypatch.setattr(s, 'start', lambda: True)
+    s.update_config({'retention_days': 1})
+    assert s.run_once()
+    repo.save.assert_called_with([], 4610 - 86400)
+
+
+def test_empty_cleanup_only_checks_expiry_and_never_commits():
+    repo = PlaybackStabilityRepository()
+    with patch('apps.database.repositories.playback_stability_repository.get_session') as get:
+        repo.save([])
+        get.assert_not_called()
+        session = get.return_value.__enter__.return_value
+        expired = session.query.return_value.filter.return_value
+        expired.first.return_value = None
+        repo.save([], 100)
+        expired.delete.assert_not_called()
+        session.commit.assert_not_called()
+
+
+def test_cached_history_respects_earliest_checkpoint_expiry_and_writes(monkeypatch):
+    repo = PlaybackStabilityRepository()
+    ticks = Mock(return_value=10)
+    monkeypatch.setattr('apps.database.repositories.playback_stability_repository.time',
+                        Mock(monotonic=ticks))
+    source = dict(channel_id=10, stream_id=1, source_fingerprint='url-hash', observed_seconds=300,
+                  samples=30, stalled_seconds=0, stalls=0, failovers=0)
+    repo.save([dict(source, id='a', last_seen=100), dict(source, id='b', last_seen=200)])
+    with patch.object(repo, '_query', wraps=repo._query) as query:
+        def history(cutoff):
+            return repo.summaries(cutoff, aggregate_streams=True)[0]
+        assert history(99)['eligible']
+        assert history(100)['eligible']
+        assert query.call_count == 1
+        assert not history(101)['eligible']
+        assert query.call_count == 2
+        assert history(99)['eligible']
+        assert query.call_count == 3
+        ticks.return_value = 15
+        assert history(99)['eligible']
+        assert query.call_count == 4
+        repo.save([dict(source, id='c', last_seen=220)])
+        assert history(99)['samples'] == 90
+        assert query.call_count == 5
+        assert repo.summaries(99, stream_ids=[1], aggregate_streams=True)[0]['samples'] == 90
+        assert query.call_count == 6
+
+
+def test_history_limits_after_fingerprint_validation_and_rechecks_live_names():
+    s, udi, _ = service()
+    sources = {i: {'url': f'https://invalid.local/{i}', 'name': str(i), 'm3u_account_id': 3}
+               for i in range(1, 206)}
+    udi.get_stream_by_id.side_effect = sources.get
+    udi.get_m3u_account_by_id.return_value = {'name': 'Provider'}
+    s.repository.save([dict(id=str(i), channel_id=10, stream_id=i, last_seen=i,
+                            source_fingerprint=source_fingerprint(stream), observed_seconds=600,
+                            samples=60, stalled_seconds=0, stalls=0, failovers=0)
+                       for i, stream in sources.items()])
+    sources[205]['url'] = 'https://invalid.local/changed'
+    del sources[204]
+    status = s.get_status()
+    assert status['total_streams'] == 203
+    assert [row['stream_id'] for row in status['streams']] == list(range(203, 3, -1))
+    sources[203]['name'] = 'New name'
+    udi.get_m3u_account_by_id.return_value = {'name': 'Renamed provider'}
+    sources[202]['url'] = 'https://invalid.local/other'
+    status = s.get_status()
+    assert status['total_streams'] == 202
+    assert status['streams'][0]['stream_name'] == 'New name'
+    assert status['streams'][0]['provider_name'] == 'Renamed provider'
+    assert status['streams'][-1]['stream_id'] == 3
+
+    # Older sources are searchable and sortable without changing the existing status cap.
+    sources[1]['name'] = 'Archive'
+    page = s.get_status(history=HistoryQuery(page=999))
+    assert page['total_streams'] == page['matched_streams'] == 202
+    assert page['page'] == 5 and page['page_size'] == 50
+    assert [row['stream_id'] for row in page['streams']] == [2, 1]
+    oldest = s.get_status(history=HistoryQuery(order='asc'))
+    assert [row['stream_id'] for row in oldest['streams']] == list(range(1, 51))
+    match = s.get_status(history=HistoryQuery(search=' archive ', page=2))
+    assert match['total_streams'] == 202 and match['matched_streams'] == match['page'] == 1
+    assert [row['stream_id'] for row in match['streams']] == [1]
+    assert not s.get_status(history=HistoryQuery(search='205'))['streams']
+
+
+def test_history_filters_and_sorts_displayed_sources_without_changing_their_evidence(monkeypatch):
+    import apps.api.web_api as web
+    s, udi, _ = service()
+    monkeypatch.setattr(web, 'get_playback_stability_service', lambda: s)
+    client = web.app.test_client()
+    sources = {
+        1: {'name': 'Zulu', 'm3u_account_id': 30},
+        2: {'name': 'alpha', 'm3u_account_id': 2},
+        3: {'name': 'ALPHA', 'm3u_account_id': 4},
+        4: {'name': '', 'm3u_account_id': 2},
+    }
+    for sid, source in sources.items():
+        source['url'] = f'https://private.invalid/{sid}'
+    udi.get_stream_by_id.side_effect = sources.get
+    accounts = {2: {'name': 'Blue', 'password': 'private'}, 4: {'name': 'amber'}}
+    udi.get_m3u_account_by_id.side_effect = accounts.get
+    s.repository.save([
+        dict(id=str(sid), channel_id=1, stream_id=sid, last_seen=1000 - sid,
+             source_fingerprint=source_fingerprint(sources[sid]), observed_seconds=observed,
+             samples=observed // 10, stalled_seconds=stalled, stalls=0, failovers=failovers)
+        for sid, observed, stalled, failovers in [(1, 60, 0, 0), (2, 600, 600, 10),
+                                                 (3, 1200, 9.4, 2), (4, 900, 9.2, 0)]
+    ])
+    original = s.get_status()
+
+    def ids(**query):
+        response = client.post('/api/playback-stability/history', json=query)
+        assert response.status_code == 200
+        body = response.get_data(as_text=True)
+        assert 'private' not in body and 'source_fingerprint' not in body
+        data = response.json
+        assert data['total_streams'] == 4 and data['page'] == 1
+        assert data['matched_streams'] == len(data['streams'])
+        return [row['stream_id'] for row in data['streams']]
+
+    assert ids() == [1, 2, 3, 4]
+    udi.get_m3u_account_by_id.reset_mock()
+    assert ids(search='  BLue (2) ') == [2, 4]
+    assert udi.get_m3u_account_by_id.call_count == 3
+    assert ids(search='(30)') == ids(search='unknown') == [1]
+    assert ids(search='stream 4') == [4]
+    assert ids(search='aLpHa', sort='provider', order='asc') == [3, 2]
+    assert ids(search='private') == ids(search='.*') == []
+    assert ids(sort='stream_name', order='asc') == [2, 3, 4, 1]
+    assert ids(sort='observed_seconds') == [3, 4, 2, 1]
+    assert ids(sort='stalled_seconds', order='asc') == [1, 4, 3, 2]
+    assert ids(sort='failovers') == [2, 3, 1, 4]
+    assert ids(sort='score') == [4, 3, 2, 1]
+    assert ids(sort='score', order='asc') == [2, 3, 4, 1]
+    assert s.get_status() == original
+    udi._get_proxy_status.assert_not_called()
+    s.db.set_system_setting.assert_not_called()
+
+
+def test_history_validates_before_accessing_data_and_never_echoes_search(monkeypatch, caplog):
+    import apps.api.web_api as web
+    get_service = Mock()
+    monkeypatch.setattr(web, 'get_playback_stability_service', get_service)
+    client = web.app.test_client()
+    for payload in (None, [], {'search': 1}, {'search': 'sensitive' * 18}, {'page': True},
+                    {'page': 0}, {'page': -1}, {'page': 1.5}, {'page': '2'}, {'page_size': 500},
+                    {'sort': 'source_fingerprint'}, {'sort': {}}, {'order': 'invalid'}):
+        response = client.post('/api/playback-stability/history', json=payload)
+        assert response.status_code == 400
+        assert response.json['code'] == 'invalid_playback_stability_query'
+        assert 'sensitive' not in response.get_data(as_text=True)
+    assert 'sensitive' not in caplog.text
+    get_service.assert_not_called()
 
 
 def test_api_failure_and_resume_never_bridge_the_unknown_interval():
@@ -329,6 +537,10 @@ def test_real_flask_routes_cover_configuration_validation_and_history(monkeypatc
     assert client.put('/api/playback-stability/config', json={'enabled': 'invalid'}).status_code == 400
     assert client.put('/api/playback-stability/config', json={'retention_days': 7}).json['retention_days'] == 7
     assert client.get('/api/playback-stability/status').json['streams'] == []
+    history = client.post('/api/playback-stability/history', json={'search': 'a' * 160, 'page': 3}).json
+    assert history['enabled'] is False and history['streams'] == []
+    assert history['matched_streams'] == history['total_streams'] == 0
+    assert history['page'] == 1
 
 
 def test_stale_polls_cannot_supply_scoring_evidence():

@@ -1,3 +1,4 @@
+import { NetworkText, EndpointInput } from '@/components/NetworkPrivacy.jsx'
 import { useState, useEffect } from 'react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
 import { Alert } from '@/components/ui/alert.jsx'
@@ -13,11 +14,12 @@ import { automationAPI, dispatcharrAPI, openstreamAPI, sessionSettingsAPI, sched
 import AutomationProfileStudio from '@/components/Automation/AutomationProfileStudio.jsx'
 import AutomationPeriods from '@/components/Automation/AutomationPeriods.jsx'
 import PlaybackStabilitySettings from '@/components/PlaybackStability.jsx'
+import PlaylistRefreshProtection from '@/components/PlaylistRefreshProtection.jsx'
 import { saveSettingsSection, SETTINGS_SAVE_DEPENDENCIES } from '@/lib/settings-save.js'
 
 const DEFAULT_UDI_REFRESH_INTERVAL_MINUTES = 240
 
-export default function AutomationSettings() {
+export default function AutomationSettings({ connectionPage = false }) {
   const [config, setConfig] = useState(null)
   const [dispatcharrConfig, setDispatcharrConfig] = useState(null)
   const [openstreamConfig, setOpenstreamConfig] = useState(null)
@@ -116,6 +118,11 @@ export default function AutomationSettings() {
           variant: 'destructive',
         })
         return
+      }
+      if (section === 'connection') {
+        const { data } = await dispatcharrAPI.getConfig()
+        setDispatcharrConfig({ ...data, api_key: '', password: '' })
+        setConnectionTestResult(null)
       }
       if (section === 'openstream') {
         // The key is write-only: reload to show whether one is now saved.
@@ -260,7 +267,7 @@ export default function AutomationSettings() {
         </Alert>
       )}
 
-      <Tabs defaultValue="periods" className="w-full">
+      <Tabs defaultValue={connectionPage ? "connection" : "periods"} className="w-full">
         <TabsList className="flex h-auto w-full justify-start gap-1 overflow-x-auto p-1">
           <TabsTrigger value="periods" className="shrink-0">Periods</TabsTrigger>
           <TabsTrigger value="automation" className="shrink-0">Profiles</TabsTrigger>
@@ -278,6 +285,7 @@ export default function AutomationSettings() {
         </TabsContent>
 
         <TabsContent value="scheduling" className="space-y-6">
+          <PlaylistRefreshProtection />
           <Card>
             <CardHeader>
               <CardTitle>Event Scheduling</CardTitle>
@@ -561,7 +569,7 @@ export default function AutomationSettings() {
             <CardContent className="space-y-4">
               <div className="space-y-2">
                 <Label htmlFor="base_url">Base URL</Label>
-                <Input
+                <EndpointInput
                   id="base_url"
                   type="url"
                   value={dispatcharrConfig?.base_url || ''}
@@ -577,6 +585,7 @@ export default function AutomationSettings() {
                     type="button"
                     variant={(dispatcharrConfig?.auth_mode || 'credentials') === 'credentials' ? 'default' : 'ghost'}
                     className="h-9"
+                    disabled={dispatcharrConfig?.api_key_managed_externally}
                     onClick={() => handleDispatcharrConfigChange('auth_mode', 'credentials')}
                   >
                     <UserRound className="mr-2 h-4 w-4" />
@@ -597,9 +606,15 @@ export default function AutomationSettings() {
               {dispatcharrConfig?.auth_mode === 'api_key' ? (
                 <div className="space-y-2">
                   <Label htmlFor="api_key">API Key</Label>
+                  {dispatcharrConfig?.api_key_managed_externally && (
+                    <p className="text-sm text-muted-foreground">
+                      Managed externally. Update DISPATCHARR_API_KEY or its secret file and restart the container if needed.
+                    </p>
+                  )}
                   <Input
                     id="api_key"
                     type="password"
+                    disabled={dispatcharrConfig?.api_key_managed_externally}
                     value={dispatcharrConfig?.api_key || ''}
                     onChange={(e) => handleDispatcharrConfigChange('api_key', e.target.value)}
                     placeholder={dispatcharrConfig?.has_api_key ? 'Enter a new API key to replace the saved key' : 'Enter API key'}
@@ -621,9 +636,15 @@ export default function AutomationSettings() {
               {dispatcharrConfig?.auth_mode !== 'api_key' && (
               <div className="space-y-2">
                 <Label htmlFor="password">Password</Label>
+                {dispatcharrConfig?.password_managed_externally && (
+                  <p className="text-sm text-muted-foreground">
+                    Managed externally. Update DISPATCHARR_PASS or its secret file and restart the container if needed.
+                  </p>
+                )}
                 <Input
                   id="password"
                   type="password"
+                  disabled={dispatcharrConfig?.password_managed_externally}
                   value={dispatcharrConfig?.password || ''}
                   onChange={(e) => handleDispatcharrConfigChange('password', e.target.value)}
                   placeholder={dispatcharrConfig?.has_password ? '••••••••' : 'Enter password'}
@@ -674,12 +695,12 @@ export default function AutomationSettings() {
                     {connectionTestResult.success ? (
                       <>
                         <CheckCircle2 className="h-4 w-4 text-green-600" />
-                        <span className="text-sm text-green-600">{connectionTestResult.message}</span>
+                        <span className="text-sm text-green-600"><NetworkText>{connectionTestResult.message}</NetworkText></span>
                       </>
                     ) : (
                       <>
                         <AlertCircle className="h-4 w-4 text-destructive" />
-                        <span className="text-sm text-destructive">{connectionTestResult.message}</span>
+                        <span className="text-sm text-destructive"><NetworkText>{connectionTestResult.message}</NetworkText></span>
                       </>
                     )}
                   </div>
@@ -738,7 +759,7 @@ export default function AutomationSettings() {
 
               <div className="space-y-2">
                 <Label htmlFor="openstream_test_url">Server URL (for testing)</Label>
-                <Input
+                <EndpointInput
                   id="openstream_test_url"
                   type="url"
                   value={openstreamConfig?.test_url || ''}
@@ -760,12 +781,12 @@ export default function AutomationSettings() {
                     {openstreamTestResult.success ? (
                       <>
                         <CheckCircle2 className="h-4 w-4 text-green-600" />
-                        <span className="text-sm text-green-600">{openstreamTestResult.message}</span>
+                        <span className="text-sm text-green-600"><NetworkText>{openstreamTestResult.message}</NetworkText></span>
                       </>
                     ) : (
                       <>
                         <AlertCircle className="h-4 w-4 text-destructive" />
-                        <span className="text-sm text-destructive">{openstreamTestResult.message}</span>
+                        <span className="text-sm text-destructive"><NetworkText>{openstreamTestResult.message}</NetworkText></span>
                       </>
                     )}
                   </div>

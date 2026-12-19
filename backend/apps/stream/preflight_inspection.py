@@ -20,6 +20,25 @@ def safe_text(value):
     return scrub_secrets(value)[:300] if value is not None else None
 
 
+def _finite_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _public_score_breakdown(raw, mode):
+    if not isinstance(raw, dict) or not isinstance(raw.get('contributions'), dict):
+        return None
+    components = {key: raw['contributions'][key] for key in ('bitrate', 'resolution', 'fps', 'codec', 'hdr', 'audio')
+                  if _finite_number(raw['contributions'].get(key))}
+    if not components:
+        return None
+    detail = {'contributions': components, 'sort_mode': mode,
+              'historical_bitrate': raw.get('historical_bitrate') is True}
+    for key in ('bits_per_pixel_frame', 'startup_time_ms'):
+        if _finite_number(raw.get(key)):
+            detail[key] = raw[key]
+    return detail
+
+
 def public_inspection(value):
     """Project fields rather than exposing arbitrary analyzer/exception payloads."""
     if not isinstance(value, dict):
@@ -38,8 +57,24 @@ def public_inspection(value):
             continue
         row = {key: safe_text(raw[key]) for key in TEXT_FIELDS if key in raw}
         row.update({key: raw[key] for key in NUMBER_FIELDS
-                    if isinstance(raw.get(key), (int, float)) and not isinstance(raw[key], bool)
-                    and math.isfinite(raw[key])})
+                    if _finite_number(raw.get(key))})
+        check = raw.get('provider_check')
+        if isinstance(check, dict) and check.get('mode') in ('standard', 'basic', 'custom'):
+            row['provider_check'] = {
+                'mode': check['mode'],
+                **{key: check[key] for key in (
+                    'duration_s', 'media_s', 'probe_s', 'analysis_s', 'visual_s', 'fallback_s', 'retries',
+                    'wait_s', 'recheck_s', 'recheck_wait_s',
+                ) if _finite_number(check.get(key))},
+            }
+            if isinstance(check.get('skipped'), list):
+                row['provider_check']['skipped'] = [
+                    label for label in ('black', 'freeze', 'silence', 'audio health', 'required audio', 'bitrate recheck')
+                    if label in check['skipped']
+                ]
+        breakdown = _public_score_breakdown(raw.get('score_breakdown'), result['priority_mode'])
+        if breakdown:
+            row['score_breakdown'] = breakdown
         result['streams'].append(row)
     result['truncated'] = bool(value.get('truncated')) or len(rows) > len(result['streams'])
     while len(json.dumps(result, ensure_ascii=False).encode('utf-8')) > MAX_INSPECTION_BYTES:
@@ -112,8 +147,11 @@ def build_inspection(*, streams, analyzed, skipped, checked_ids, dead_ids,
             'provider_rank': priority_ids.index(provider_id) + 1 if provider_id in priority_ids else None,
             'action': ('retained' if sid in assigned else 'not_retained') if ordered_ids is not None else 'order_not_applied',
         }
+        if fresh and 'provider_check' in probe:
+            row['provider_check'] = probe['provider_check']
         if probe is not None and isinstance(probe.get('score'), (int, float)):
             row['score'] = probe['score']
+            row['score_breakdown'] = probe.get('score_breakdown')
         rows.append(row)
     rows.sort(key=lambda row: (row.get('rank') is None, row.get('rank') or row.get('candidate_rank') or 999999))
     profile = profile or {}

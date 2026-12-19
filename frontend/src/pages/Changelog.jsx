@@ -1,3 +1,9 @@
+import { StreamScore } from '@/components/StreamScore.jsx'
+import { ProviderCheckResult } from '@/components/ProviderCheckResult.jsx'
+import { SilentAudioResult } from '@/components/SilentAudioResult.jsx'
+import { AudioHealthResult } from '@/components/AudioHealthResult.jsx'
+import { hasSilentAudioResult } from '@/lib/silent-audio.js'
+import { NetworkText, useNetworkText } from '@/components/NetworkPrivacy.jsx'
 import { useState, useEffect, useMemo } from 'react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
 import { Button } from '@/components/ui/button.jsx'
@@ -15,6 +21,8 @@ import {
 } from '@/lib/changelog-run-summary.js'
 import { formatDuration } from '@/lib/time-format.js'
 import { TELEMETRY_DATE_RANGES } from '@/lib/telemetry-retention.js'
+import { getChangelogPreflightSummary } from '@/lib/changelog-preflight-summary.js'
+import { ChangelogPreflightSummary } from '@/components/ChangelogPreflightSummary.jsx'
 import { getQualityReasonDisplay, getVisualProbeLabel } from '@/lib/quality-reason-display.js'
 import { Loader2, CheckCircle2, AlertCircle, Activity, ChevronDown, Download, EyeOff } from 'lucide-react'
 
@@ -94,13 +102,14 @@ function getActionColor(action) {
 const entrySearchText = (entry) => JSON.stringify(entry || {}).toLowerCase()
 
 function QualityReasonValue({ stream }) {
+  const privateText = useNetworkText()
   const reason = getQualityReasonDisplay(stream)
   if (!reason) {
     return <span className="text-muted-foreground">-</span>
   }
   return (
-    <span className="text-amber-700 dark:text-amber-300" title={reason.title}>
-      {reason.text}
+    <span className="text-amber-700 dark:text-amber-300" title={privateText(reason.title)}>
+      <NetworkText>{reason.text}</NetworkText>
     </span>
   )
 }
@@ -128,7 +137,7 @@ function entryMatchesSourceFilter(entry, sourceFilter) {
   return true
 }
 
-function ChannelItem({ item, groupType, groupIndex, itemIndex }) {
+function ChannelItem({ item, groupType, groupIndex, itemIndex, summaryLabel }) {
   const [logoError, setLogoError] = useState(false)
   const channelLabel = item.channel_name
   const channelStats = groupType === 'check' && item.stats ?
@@ -137,6 +146,8 @@ function ChannelItem({ item, groupType, groupIndex, itemIndex }) {
   const streamDetails = item.stats?.stream_details || []
   const hasScore = streamDetails.some(s => s.score !== undefined && s.score !== null)
   const hasVisualProbe = streamDetails.some(s => s.visual_probe_ran)
+  const hasSilentAudio = streamDetails.some(hasSilentAudioResult)
+  const hasAudioHealth = streamDetails.some(s => s.audio_health)
   const hasLoopProbe = streamDetails.some(s => s.loop_probe_ran)
   const hasBlankProbe = streamDetails.some(s => s.blank_probe_ran)
   const hasFreezeProbe = streamDetails.some(s => s.freeze_probe_ran)
@@ -153,8 +164,8 @@ function ChannelItem({ item, groupType, groupIndex, itemIndex }) {
               onError={() => setLogoError(true)}
             />
           )}
-          <span className="text-sm font-medium">{channelLabel}</span>
-          {channelStats && (
+          <span className="text-sm font-medium"><NetworkText interactive={false}>{summaryLabel || channelLabel}</NetworkText></span>
+          {!summaryLabel && channelStats && (
             <span className="text-xs text-muted-foreground ml-2">: {channelStats}</span>
           )}
         </div>
@@ -165,7 +176,7 @@ function ChannelItem({ item, groupType, groupIndex, itemIndex }) {
             <ul className="list-none text-sm space-y-1">
               {item.streams.map((stream, idx) => (
                 <li key={stream.id || stream.stream_id || `stream-${itemIndex}-${idx}`} className="text-muted-foreground">
-                  - {stream.name || stream.stream_name || `Stream ${stream.id || stream.stream_id}`}
+                  - <NetworkText>{stream.name || stream.stream_name || `Stream ${stream.id || stream.stream_id}`}</NetworkText>
                 </li>
               ))}
             </ul>
@@ -181,8 +192,10 @@ function ChannelItem({ item, groupType, groupIndex, itemIndex }) {
                     <TableHead>Resolution</TableHead>
                     <TableHead>Framerate</TableHead>
                     <TableHead>Bitrate</TableHead>
-                    <TableHead>Codec</TableHead>
+                    <TableHead>Video / Audio</TableHead>
                     <TableHead>Reason</TableHead>
+                    {hasSilentAudio && <TableHead>Silent audio</TableHead>}
+                    {hasAudioHealth && <TableHead>Audio health</TableHead>}
                     {hasVisualProbe && <TableHead>Visual Probe</TableHead>}
                     {hasScore && <TableHead>Score</TableHead>}
                     {hasLoopProbe && <TableHead>Loop</TableHead>}
@@ -199,8 +212,8 @@ function ChannelItem({ item, groupType, groupIndex, itemIndex }) {
                     })
                     .map((streamDetail, idx) => (
                       <TableRow key={streamDetail.stream_id || `detail-${idx}`}>
-                        <TableCell className="font-medium">{streamDetail.stream_name || 'Unknown'}</TableCell>
-                        <TableCell>{streamDetail.m3u_account || 'N/A'}</TableCell>
+                        <TableCell className="font-medium"><NetworkText>{streamDetail.stream_name || 'Unknown'}</NetworkText></TableCell>
+                        <TableCell><NetworkText>{streamDetail.m3u_account || 'N/A'}</NetworkText></TableCell>
                         <TableCell>
                           <div className="flex items-center gap-2">
                             <span>{streamDetail.resolution || 'N/A'}</span>
@@ -213,10 +226,17 @@ function ChannelItem({ item, groupType, groupIndex, itemIndex }) {
                         </TableCell>
                         <TableCell>{streamDetail.fps || 'N/A'}</TableCell>
                         <TableCell>{streamDetail.bitrate || 'N/A'}</TableCell>
-                        <TableCell>{streamDetail.video_codec || 'N/A'}</TableCell>
+                        <TableCell>{streamDetail.video_codec || 'N/A'} / {streamDetail.audio_codec || 'N/A'}</TableCell>
                         <TableCell className="max-w-[220px] text-xs">
                           <QualityReasonValue stream={streamDetail} />
+                          <ProviderCheckResult stream={streamDetail} />
                         </TableCell>
+                        {hasSilentAudio && (
+                          <TableCell><SilentAudioResult stream={streamDetail} fallback="-" /></TableCell>
+                        )}
+                        {hasAudioHealth && (
+                          <TableCell><AudioHealthResult stream={streamDetail} fallback="-" /></TableCell>
+                        )}
                         {hasVisualProbe && (
                           <TableCell>
                             <span
@@ -228,7 +248,7 @@ function ChannelItem({ item, groupType, groupIndex, itemIndex }) {
                           </TableCell>
                         )}
                         {hasScore && (
-                          <TableCell>{streamDetail.score !== undefined && streamDetail.score !== null ? streamDetail.score.toFixed(2) : 'N/A'}</TableCell>
+                          <TableCell><StreamScore score={streamDetail.score} breakdown={streamDetail.score_breakdown} audioCodec={streamDetail.audio_codec} /></TableCell>
                         )}
                         {hasLoopProbe && (
                           <TableCell>
@@ -286,6 +306,9 @@ function ChannelItem({ item, groupType, groupIndex, itemIndex }) {
                 </TableBody>
               </Table>
             </div>
+          )}
+          {groupType === 'check' && streamDetails.length === 0 && (
+            <p className="text-sm text-muted-foreground">No stream results were recorded for this check.</p>
           )}
         </div>
       </AccordionContent>
@@ -358,7 +381,10 @@ function StepHeader({ step, isExpanded, onToggle }) {
 }
 
 function StepContent({ step }) {
+  const privateText = useNetworkText()
   const { step: name, details } = step
+  const hasSilentAudio = Array.isArray(details.checked_streams) && details.checked_streams.some(hasSilentAudioResult)
+  const hasAudioHealth = Array.isArray(details.checked_streams) && details.checked_streams.some(s => s.audio_health)
 
   return (
     <div className={`mt-2 p-3 rounded-lg border border-current/10 bg-black/5 dark:bg-white/5 animate-in slide-in-from-top-1 duration-200 overflow-hidden ${getStepColor(step.status, name)}`}>
@@ -369,7 +395,7 @@ function StepContent({ step }) {
             {details.accounts.map((acc, idx) => (
               <li key={idx} className="flex items-center gap-2">
                 <div className="w-1 h-1 rounded-full bg-current opacity-40" />
-                <span className="truncate">{acc.name}</span>
+                <span className="truncate"><NetworkText>{acc.name}</NetworkText></span>
               </li>
             ))}
           </ul>
@@ -384,7 +410,7 @@ function StepContent({ step }) {
               {details.streams.map((s, idx) => (
                 <li key={idx} className="flex items-center gap-2">
                   <div className="w-1 h-1 rounded-full bg-destructive/40" />
-                  <span className="truncate">{s.name || `Stream ${s.id}`}</span>
+                  <span className="truncate"><NetworkText>{s.name || `Stream ${s.id}`}</NetworkText></span>
                 </li>
               ))}
             </ul>
@@ -400,7 +426,7 @@ function StepContent({ step }) {
               {details.streams.map((s, idx) => (
                 <li key={idx} className="flex items-center gap-2 animate-in fade-in duration-300">
                   <div className="w-1 h-1 rounded-full bg-green-500/40" />
-                  <span className="truncate">{s.stream_name || s.name || `Stream ${s.stream_id || s.id}`}</span>
+                  <span className="truncate"><NetworkText>{s.stream_name || s.name || `Stream ${s.stream_id || s.id}`}</NetworkText></span>
                 </li>
               ))}
             </ul>
@@ -420,7 +446,7 @@ function StepContent({ step }) {
               {details.action === 'hidden' ? 'Hidden' : 'Restored'}
             </Badge>
             <Badge variant="secondary" className="max-w-full truncate text-xs">
-              {formatVisibilityReason(details.reason)}
+              <NetworkText>{formatVisibilityReason(details.reason)}</NetworkText>
             </Badge>
           </div>
           <div className="grid grid-cols-3 gap-2 text-muted-foreground">
@@ -441,7 +467,7 @@ function StepContent({ step }) {
                   {details.dead_streams.map((s, idx) => (
                     <li key={idx} className="flex items-center gap-2">
                       <div className="w-1 h-1 rounded-full bg-destructive" />
-                      <span className="truncate text-destructive">{s.name || `Stream ${s.id}`}</span>
+                      <span className="truncate text-destructive"><NetworkText>{s.name || `Stream ${s.id}`}</NetworkText></span>
                     </li>
                   ))}
                 </ul>
@@ -457,7 +483,7 @@ function StepContent({ step }) {
                   {details.revived_streams.map((s, idx) => (
                     <li key={idx} className="flex items-center gap-2">
                       <div className="w-1 h-1 rounded-full bg-green-500" />
-                      <span className="truncate text-green-500">{s.name || `Stream ${s.id}`}</span>
+                      <span className="truncate text-green-500"><NetworkText>{s.name || `Stream ${s.id}`}</NetworkText></span>
                     </li>
                   ))}
                 </ul>
@@ -473,7 +499,7 @@ function StepContent({ step }) {
                   {details.skipped_streams.map((s, idx) => (
                     <li key={idx} className="flex items-center gap-2">
                       <div className="w-1 h-1 rounded-full bg-muted-foreground/50" />
-                      <span className="truncate text-muted-foreground">{s.name || `Stream ${s.id}`}</span>
+                      <span className="truncate text-muted-foreground"><NetworkText>{s.name || `Stream ${s.id}`}</NetworkText></span>
                     </li>
                   ))}
                 </ul>
@@ -493,8 +519,14 @@ function StepContent({ step }) {
                       <TableHead className="h-7 text-[10px] uppercase font-bold text-muted-foreground">Resolution</TableHead>
                       <TableHead className="h-7 text-[10px] uppercase font-bold text-muted-foreground">Rate</TableHead>
                       <TableHead className="h-7 text-[10px] uppercase font-bold text-muted-foreground">Bitrate</TableHead>
-                      <TableHead className="h-7 text-[10px] uppercase font-bold text-muted-foreground">Codec</TableHead>
+                      <TableHead className="h-7 text-[10px] uppercase font-bold text-muted-foreground">Video / Audio</TableHead>
                       <TableHead className="h-7 text-[10px] uppercase font-bold text-muted-foreground">Reason</TableHead>
+                      {hasSilentAudio && (
+                        <TableHead className="h-7 text-[10px] uppercase font-bold text-muted-foreground">Silent audio</TableHead>
+                      )}
+                      {hasAudioHealth && (
+                        <TableHead className="h-7 text-[10px] uppercase font-bold text-muted-foreground">Audio health</TableHead>
+                      )}
                       {details.checked_streams.some(s => s.visual_probe_ran) && (
                         <TableHead className="h-7 text-[10px] uppercase font-bold text-muted-foreground">Visual Probe</TableHead>
                       )}
@@ -510,11 +542,11 @@ function StepContent({ step }) {
                   <TableBody>
                     {details.checked_streams.map((s, idx) => (
                       <TableRow key={idx} className="hover:bg-muted/30 border-b border-muted/30 last:border-0 h-8">
-                        <TableCell className="py-1 font-medium truncate max-w-[150px]" title={s.stream_name}>
-                          {s.stream_name || `Stream ${s.stream_id}`}
+                        <TableCell className="py-1 font-medium truncate max-w-[150px]" title={privateText(s.stream_name)}>
+                          <NetworkText>{s.stream_name || `Stream ${s.stream_id}`}</NetworkText>
                         </TableCell>
-                        <TableCell className="py-1 text-muted-foreground truncate max-w-[80px]" title={s.m3u_account}>
-                          {s.m3u_account || '-'}
+                        <TableCell className="py-1 text-muted-foreground truncate max-w-[80px]" title={privateText(s.m3u_account)}>
+                          <NetworkText>{s.m3u_account || '-'}</NetworkText>
                         </TableCell>
                         <TableCell className="py-1">
                           <div className="flex items-center gap-1.5">
@@ -531,11 +563,18 @@ function StepContent({ step }) {
                           {s.bitrate || '-'}
                         </TableCell>
                         <TableCell className="py-1 text-muted-foreground">
-                          {s.video_codec || '-'}
+                          {s.video_codec || '-'} / {s.audio_codec || '-'}
                         </TableCell>
                         <TableCell className="py-1 max-w-[220px] text-xs">
                           <QualityReasonValue stream={s} />
+                          <ProviderCheckResult stream={s} />
                         </TableCell>
+                        {hasSilentAudio && (
+                          <TableCell className="py-1"><SilentAudioResult stream={s} fallback="-" /></TableCell>
+                        )}
+                        {hasAudioHealth && (
+                          <TableCell className="py-1"><AudioHealthResult stream={s} fallback="-" /></TableCell>
+                        )}
                         {details.checked_streams.some(stream => stream.visual_probe_ran) && (
                           <TableCell className="py-1">
                             <span
@@ -547,7 +586,7 @@ function StepContent({ step }) {
                           </TableCell>
                         )}
                         <TableCell className="py-1 text-right font-mono text-xs">
-                          {s.score !== undefined && s.score !== null ? s.score.toFixed(2) : '-'}
+                          <StreamScore score={s.score} breakdown={s.score_breakdown} audioCodec={s.audio_codec} />
                         </TableCell>
                         {details.checked_streams.some(s => s.loop_probe_ran) && (
                           <TableCell className="py-1 text-right">
@@ -613,7 +652,7 @@ function AutomationChannel({ channel, cIdx }) {
           <div className="absolute -bottom-1 -right-1 w-3 h-3 bg-green-500 border-2 border-background rounded-full" />
         </div>
         <div className="flex flex-col gap-0.5">
-          <span className="font-bold text-base tracking-tight">{channel.channel_name}</span>
+          <span className="font-bold text-base tracking-tight"><NetworkText interactive={false}>{channel.channel_name}</NetworkText></span>
           <div className="flex items-center gap-2">
             <Badge variant="outline" className="text-[9px] uppercase font-bold tracking-wider px-1.5 py-0 h-4 bg-primary/5 border-primary/20 text-primary/80">
               {channel.profile_name} Profile
@@ -683,7 +722,7 @@ function ChannelVisibilityChanges({ events }) {
                     </div>
                   )}
                   <div className="min-w-0">
-                    <div className="truncate text-sm font-semibold">{event.channel_name}</div>
+                    <div className="truncate text-sm font-semibold"><NetworkText>{event.channel_name}</NetworkText></div>
                     <div className="text-xs text-muted-foreground">
                       ID {event.channel_id || event.channel_ref || 'unknown'}
                     </div>
@@ -694,7 +733,7 @@ function ChannelVisibilityChanges({ events }) {
                     {isHidden ? 'Hidden' : 'Restored'}
                   </Badge>
                   <Badge variant="secondary" className="max-w-full truncate text-xs">
-                    {formatVisibilityReason(event.reason)}
+                    <NetworkText>{formatVisibilityReason(event.reason)}</NetworkText>
                   </Badge>
                   <span className="text-xs text-muted-foreground">
                     {event.good_streams_count} good / {event.dead_streams_count} dead / {event.total_streams} total
@@ -709,13 +748,21 @@ function ChannelVisibilityChanges({ events }) {
   )
 }
 
-function ChangelogEntry({ entry, onExport, exportingScope }) {
+export function ChangelogEntry({ entry, onExport, exportingScope }) {
   const { timestamp, action, details, subentries } = entry
   const hasSubentries = subentries && subentries.length > 0
   const runContextBadges = getChangelogRunContextBadges(details)
   const staleWarnings = getChangelogStaleWarnings(details)
   const visibilityMetrics = getChangelogVisibilityMetrics(details)
   const visibilityEvents = getChangelogVisibilityEvents(details)
+  const preflightSummary = getChangelogPreflightSummary(entry)
+  const singleChannelItems = action === 'single_channel_check'
+    ? (subentries || []).filter(group => group.group === 'check').flatMap(group => group.items || [])
+    : null
+  const singleChannelName = singleChannelItems && (
+    details.channel_name || singleChannelItems[0]?.channel_name
+    || (details.channel_id != null ? `Channel ${details.channel_id}` : 'Channel unavailable')
+  )
 
   return (
     <Card className={`min-w-0 max-w-full overflow-hidden shadow-md transition-shadow hover:shadow-lg dark:bg-card/40 ${action === 'automation_run' ? 'border-2 border-blue-500 dark:border-green-500' : 'border-muted/60'}`}>
@@ -770,6 +817,13 @@ function ChangelogEntry({ entry, onExport, exportingScope }) {
           </div>
         </div>
 
+        {singleChannelItems && (
+          <div className="min-w-0 space-y-1 pt-2">
+            <CardTitle className="wrap-break-word text-lg leading-snug"><NetworkText>{singleChannelName}</NetworkText></CardTitle>
+            {details.program_name && <CardDescription className="wrap-break-word">{details.program_name}</CardDescription>}
+          </div>
+        )}
+
         {runContextBadges.length > 0 && (
           <div className="mt-3 flex min-w-0 flex-wrap gap-2 border-t pt-3">
             {runContextBadges.map(item => (
@@ -779,11 +833,13 @@ function ChangelogEntry({ entry, onExport, exportingScope }) {
                 className="min-w-0 max-w-full justify-start gap-1 whitespace-normal text-left leading-snug"
               >
                 <span className="shrink-0 text-[10px] uppercase tracking-tight text-muted-foreground">{item.label}</span>
-                <span className="min-w-0 wrap-break-word font-semibold">{item.value}</span>
+                <span className="min-w-0 wrap-break-word font-semibold"><NetworkText>{item.value}</NetworkText></span>
               </Badge>
             ))}
           </div>
         )}
+
+        <ChangelogPreflightSummary summary={preflightSummary} showIdentity={!singleChannelItems} />
 
         {staleWarnings.length > 0 && (
           <div className="mt-3 flex min-w-0 flex-wrap gap-2 border-t pt-3">
@@ -794,7 +850,7 @@ function ChangelogEntry({ entry, onExport, exportingScope }) {
                 className="min-w-0 max-w-full justify-start gap-1 whitespace-normal border-amber-500/70 bg-amber-500/10 text-left leading-snug text-amber-700 dark:text-amber-300"
               >
                 <span className="shrink-0 text-[10px] uppercase text-amber-800/80 dark:text-amber-200/80">{item.label}</span>
-                <span className="min-w-0 wrap-break-word font-semibold">{item.value}</span>
+                <span className="min-w-0 wrap-break-word font-semibold"><NetworkText>{item.value}</NetworkText></span>
               </Badge>
             ))}
           </div>
@@ -947,7 +1003,7 @@ function ChangelogEntry({ entry, onExport, exportingScope }) {
                               onError={(e) => e.target.style.display = 'none'}
                             />
                           )}
-                          <span className="text-sm font-medium">{assignment.channel_name}</span>
+                          <span className="text-sm font-medium"><NetworkText>{assignment.channel_name}</NetworkText></span>
                           <span className="text-xs text-muted-foreground ml-2">
                             ({assignment.stream_count} {assignment.stream_count === 1 ? 'stream' : 'streams'})
                           </span>
@@ -959,7 +1015,7 @@ function ChangelogEntry({ entry, onExport, exportingScope }) {
                             <ul className="list-none text-sm space-y-1">
                               {assignment.streams.map((stream, streamIdx) => (
                                 <li key={streamIdx} className="text-muted-foreground">
-                                  - {stream.name || stream.stream_name || `Stream ${stream.id || stream.stream_id}`}
+                                  - <NetworkText>{stream.name || stream.stream_name || `Stream ${stream.id || stream.stream_id}`}</NetworkText>
                                 </li>
                               ))}
                               {assignment.stream_count > assignment.streams.length && (
@@ -985,7 +1041,25 @@ function ChangelogEntry({ entry, onExport, exportingScope }) {
         </CardContent>
       )}
 
-      {hasSubentries && (
+      {singleChannelItems && (
+        <CardContent className="pt-0">
+          <Accordion type="multiple" className="w-full">
+            {singleChannelItems.map((item, itemIndex) => (
+              <ChannelItem
+                key={item.channel_id ?? itemIndex}
+                item={item}
+                groupType="check"
+                groupIndex={0}
+                itemIndex={itemIndex}
+                summaryLabel={`${preflightSummary ? 'Additional stream metrics' : 'Stream results'} (${item.stats?.stream_details?.length || 0})`}
+              />
+            ))}
+          </Accordion>
+          {singleChannelItems.length === 0 && <p className="text-sm text-muted-foreground">No stream results were recorded for this check.</p>}
+        </CardContent>
+      )}
+
+      {hasSubentries && !singleChannelItems && (
         <CardContent className="pt-0">
           <Accordion type="multiple" className="w-full">
             <AccordionItem value="main-reason">

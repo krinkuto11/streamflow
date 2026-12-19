@@ -1,12 +1,18 @@
 """Classification responsibilities for the shared StreamCheckerService instance."""
 
 import logging
+import math
 from typing import Any, Dict, List, Optional, Set, Tuple
+from apps.stream.audio_codec_scoring import audio_codec_points
 from apps.core.log_sanitizer import audit_ref as _audit_ref
 from apps.automation.automation_config_manager import get_automation_config_manager
 from apps.core.stream_stats_utils import calculate_channel_averages, is_stream_dead as utils_is_stream_dead
 
 logger = logging.getLogger("apps.stream.stream_checker_service")
+
+
+def _positive_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0
 
 
 class CheckerClassificationMixin:
@@ -27,6 +33,10 @@ class CheckerClassificationMixin:
             second argument.  Only non-zero thresholds are included.
         """
         config: Dict[str, Any] = {}
+        from apps.core.probe_completion import normalize_minimum_probe_completion_percent
+        config['minimum_probe_completion_percent'] = normalize_minimum_probe_completion_percent(
+            stream_checking.get('minimum_probe_completion_percent', 80),
+        )
         min_res = stream_checking.get('min_resolution', 'any')
         if min_res in ('2160p', '4k'):
             config['min_resolution_width'], config['min_resolution_height'] = 3840, 2160
@@ -53,6 +63,7 @@ class CheckerClassificationMixin:
         # with it set to False do not silently keep blanks alive.
         config['treat_blank_as_dead'] = stream_checking.get('blank_check_enabled') is True
         config['treat_freeze_as_dead'] = stream_checking.get('freeze_check_enabled') is True
+        config['require_audio_track'] = stream_checking.get('require_audio_track') is True
 
         return config
 
@@ -101,6 +112,11 @@ class CheckerClassificationMixin:
                 if profile:
                     stream_checking = profile.get('stream_checking', {})
                     if stream_checking.get('enabled', False):
+                        profile_config['minimum_probe_completion_percent'] = (
+                            self._build_threshold_config_from_profile(stream_checking)[
+                                'minimum_probe_completion_percent'
+                            ]
+                        )
                         # Construct config from profile settings
                         # Convert min_res string (e.g., '1080p') to dimensions
                         min_res = stream_checking.get('min_resolution', '0x0')
@@ -120,6 +136,10 @@ class CheckerClassificationMixin:
 
                         if 'min_fps' in stream_checking:
                             profile_config['min_fps'] = stream_checking['min_fps']
+
+                        profile_config['require_audio_track'] = (
+                            stream_checking.get('require_audio_track') is True
+                        )
 
                         # Use profile config if available
                         check_config = profile_config
@@ -155,6 +175,7 @@ class CheckerClassificationMixin:
         reason_detail = getattr(result, 'reason_detail', reason)
         details = getattr(result, 'details', {}) or {}
 
+        stream_data['failed_quality_check'] = result[0]
         stream_data['quality_reason'] = reason
         stream_data['quality_reason_detail'] = reason_detail
         stream_data['quality_reason_context'] = details
@@ -167,10 +188,26 @@ class CheckerClassificationMixin:
             stream_data['quality_reason'] = incomplete_reason
             stream_data['quality_reason_detail'] = incomplete_reason
             stream_data['quality_reason_context'] = incomplete_context
-        if result and reason != 'none':
+        if stream_data['failed_quality_check']:
             stream_data['dead_reason'] = reason
             stream_data['dead_reason_detail'] = reason_detail
             stream_data['dead_reason_context'] = details
+        else:
+            for key in ('dead_reason', 'dead_reason_detail', 'dead_reason_context'):
+                stream_data.pop(key, None)
+
+
+    def _classify_cached_for_ranking(self, stream_data, channel_id, threshold_config, *, silence_failure=None):
+        """Apply current profile thresholds without changing the last probe or dead tracker."""
+        result = self._is_stream_dead(stream_data, channel_id, threshold_config=threshold_config)
+        if not result[0] and silence_failure:
+            result = silence_failure
+        if result[0] or stream_data.get('quality_reason') in ('low_quality', 'blank', 'freeze'):
+            self._apply_quality_classification(stream_data, result)
+        else:
+            # Keep diagnostics from the original measurement (such as an incomplete
+            # bitrate probe) when the cached metrics pass the current thresholds.
+            stream_data['failed_quality_check'] = False
 
 
     def _calculate_channel_averages(self, analyzed_streams: List[Dict], dead_stream_ids: set) -> Dict[str, str]:
@@ -374,8 +411,13 @@ class CheckerClassificationMixin:
         """
         # Dead streams always get a score of 0
         stream_data.pop('playback_stability_score', None)
-        _dead, _ = self._is_stream_dead(stream_data)
-        if _dead:
+        stream_data.pop('score_breakdown', None)
+        # Channel checks already classified this measurement against the selected
+        # profile. Only standalone score requests need the default thresholds.
+        failed = stream_data.get('failed_quality_check')
+        if failed is None:
+            failed, _ = self._is_stream_dead(stream_data)
+        if failed:
             return 0.0
 
         # Use per-profile weights if provided, otherwise fall back to global config
@@ -392,15 +434,20 @@ class CheckerClassificationMixin:
             }
             prefer_h265 = scoring_weights.get('prefer_h265', True)
 
-        score = 0.0
+        profile = scoring_weights or {}
+        fps_target = profile.get('target_fps')
+        fps_target = fps_target if _positive_number(fps_target) else 60
+        bitrate_target = profile.get('bitrate_saturation_kbps')
+        bitrate_target = bitrate_target if _positive_number(bitrate_target) else 8000
+        bitrate_score = fps_score = 0.0
+        width = height = 0
 
         # Bitrate score (0-1, normalized to typical range 1000-8000 kbps)
         bitrate = stream_data.get('bitrate_kbps', 0)
         if self._bitrate_payload_value(bitrate) is None:
             bitrate = stream_data.get('scoring_bitrate_kbps', 0)
-        if isinstance(bitrate, (int, float)) and bitrate > 0:
-            bitrate_score = min(bitrate / 8000, 1.0)
-            score += bitrate_score * weights.get('bitrate', 0.40)
+        if _positive_number(bitrate):
+            bitrate_score = min(bitrate / bitrate_target, 1.0)
 
         # Resolution score (0-1)
         resolution = stream_data.get('resolution', 'N/A')
@@ -421,13 +468,11 @@ class CheckerClassificationMixin:
                     resolution_score = 0.3
             except (ValueError, AttributeError):
                 pass
-        score += resolution_score * weights.get('resolution', 0.35)
 
         # FPS score (0-1)
         fps = stream_data.get('fps', 0)
-        if isinstance(fps, (int, float)) and fps > 0:
-            fps_score = min(fps / 60, 1.0)
-            score += fps_score * weights.get('fps', 0.15)
+        if _positive_number(fps):
+            fps_score = min(fps / fps_target, 1.0)
 
         # Codec score (0-1)
         codec = str(stream_data.get('video_codec') or '').lower()
@@ -437,17 +482,45 @@ class CheckerClassificationMixin:
                 codec_score = 1.0 if prefer_h265 else 0.8
             elif 'h264' in codec or 'avc' in codec:
                 codec_score = 0.8 if prefer_h265 else 1.0
+            elif codec in ('av1', 'av01') and profile.get('score_av1') is True:
+                codec_score = 1.0
             elif codec != 'n/a':
                 codec_score = 0.5
-        score += codec_score * weights.get('codec', 0.10)
 
         # HDR score (0-1)
         # Give full score for HDR10 or HLG, zero for SDR
         hdr_format = stream_data.get('hdr_format')
         hdr_score = 1.0 if hdr_format in ['HDR10', 'HLG'] else 0.0
-        score += hdr_score * weights.get('hdr', 0.10)
+        contributions = {
+            'bitrate': bitrate_score * weights.get('bitrate', 0.40),
+            'resolution': resolution_score * weights.get('resolution', 0.35),
+            'fps': fps_score * weights.get('fps', 0.15),
+            'codec': codec_score * weights.get('codec', 0.10),
+            'hdr': hdr_score * weights.get('hdr', 0.10),
+        }
+        audio_weights = profile.get('audio_codecs')
+        if isinstance(audio_weights, dict) and audio_weights:
+            contributions['audio'] = audio_codec_points(stream_data, audio_weights)
+        total = sum(contributions.values())
+        score = self._apply_playback_stability_score(total, stream_data, scoring_weights)
+        latency = stream_data.get('startup_time_ms')
+        target = profile.get('startup_target_ms')
+        if profile.get('use_startup_time') is True and _positive_number(latency):
+            target = target if _positive_number(target) else 3000
+            score *= 1 - 0.25 * max(0.0, 1 - target / latency)
 
-        return round(self._apply_playback_stability_score(score, stream_data, scoring_weights), 2)
+        measured_bitrate = stream_data.get('bitrate_kbps')
+        density = None
+        if _positive_number(measured_bitrate) and width > 0 and height > 0 and _positive_number(fps):
+            density = round(measured_bitrate * 1000 / (width * height * fps), 4)
+        stream_data['score_breakdown'] = {
+            'contributions': {key: round(value, 4) for key, value in contributions.items()},
+            'sort_mode': priority_mode,
+            'bits_per_pixel_frame': density,
+            'historical_bitrate': bitrate_score > 0 and not _positive_number(measured_bitrate),
+            'startup_time_ms': latency if _positive_number(latency) else None,
+        }
+        return round(score, 2)
 
     @staticmethod
     def _apply_playback_stability_score(score: float, stream_data: Dict, scoring_weights: Optional[Dict]) -> float:

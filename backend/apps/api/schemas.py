@@ -3,12 +3,39 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from apps.core.exceptions import ValidationError
+from apps.stream.audio_codec_scoring import normalize_scoring_weights
+from apps.stream.audio_health import DEFAULTS as AUDIO_HEALTH_DEFAULTS
+from apps.stream.provider_checks import validate_overrides
+from apps.stream.silence_settings import normalize_silence_settings
 
 
 def _ensure_dict(payload: Any, *, message: str) -> Dict[str, Any]:
     if not isinstance(payload, dict):
         raise ValidationError(message)
     return payload
+
+
+@dataclass(frozen=True)
+class M3URefreshResolutionSchema:
+    account_id: int
+    attempt_id: str
+    confirmed_finished: bool
+
+    @classmethod
+    def from_payload(cls, payload: Any) -> "M3URefreshResolutionSchema":
+        from uuid import UUID
+
+        data = _ensure_dict(payload, message='Resolution data is required')
+        account_id = data.get('account_id')
+        if type(account_id) is not int or account_id <= 0:
+            raise ValidationError('account_id must be a positive integer')
+        try:
+            attempt_id = str(UUID(data.get('attempt_id', '')))
+        except (ValueError, TypeError, AttributeError):
+            raise ValidationError('attempt_id must identify the pending refresh start') from None
+        if data.get('confirmed_finished') is not True:
+            raise ValidationError('Confirm that both live and VOD refresh tasks have finished or stopped in Dispatcharr')
+        return cls(account_id=account_id, attempt_id=attempt_id, confirmed_finished=True)
 
 
 def _parse_bool(value: Any, *, field_name: str) -> bool:
@@ -56,6 +83,13 @@ def _ensure_non_empty_list(value: Any, *, field_name: str) -> List[Any]:
 
 
 def _normalize_profile_payload(data: Dict[str, Any]) -> Dict[str, Any]:
+    if "scoring_weights" in data:
+        try:
+            weights = normalize_scoring_weights(data["scoring_weights"], strict=True)
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from None
+        data = {**data, "scoring_weights": weights}
+
     stream_checking = data.get("stream_checking")
     if stream_checking is None:
         return data
@@ -72,6 +106,9 @@ def _normalize_profile_payload(data: Dict[str, Any]) -> Dict[str, Any]:
         "treat_blank_as_dead",
         "freeze_check_enabled",
         "treat_freeze_as_dead",
+        "require_audio_track",
+        "silent_audio_check_enabled",
+        *AUDIO_HEALTH_DEFAULTS,
     ):
         if bool_field not in normalized_stream_checking:
             continue
@@ -79,6 +116,15 @@ def _normalize_profile_payload(data: Dict[str, Any]) -> Dict[str, Any]:
             normalized_stream_checking[bool_field],
             field_name=f"stream_checking.{bool_field}",
         )
+
+    try:
+        validate_overrides(normalized_stream_checking.get("provider_overrides", {}))
+        silence = normalize_silence_settings(normalized_stream_checking, strict=True)
+    except ValueError as exc:
+        raise ValidationError(f"stream_checking.{exc}") from None
+    # Preserve omitted keys in legacy profiles and partial updates.
+    for key in silence.keys() & normalized_stream_checking.keys():
+        normalized_stream_checking[key] = silence[key]
 
     if "max_loop_duration" in normalized_stream_checking:
         raw_value = normalized_stream_checking["max_loop_duration"]

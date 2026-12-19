@@ -42,6 +42,25 @@ OpenStream monitoring configuration:
 
 ---
 
+## Playback Stability
+
+`GET /api/playback-stability/status` returns the latest 200 valid sources at most.
+Use `POST /api/playback-stability/history` to query the full retained history.
+This read-only request takes a JSON object so search terms stay out of URLs.
+An empty object selects the first page in most recent order.
+
+| Field | Default | Accepted values |
+|---|---|---|
+| `search` | `""` | Up to 160 characters. Case-insensitive substring of the source name or provider label, including the account ID. |
+| `sort` | `recent` | `recent`, `stream_name`, `provider`, `observed_seconds`, `stalled_seconds`, `failovers`, `score` |
+| `order` | `desc` | `asc` or `desc` |
+| `page` | `1` | Positive integer, clamped to the last available page. |
+
+The response includes the status fields, `total_streams` before filtering,
+`matched_streams` after filtering, `page`, `page_size` (50) and the selected
+`streams`. Sources without enough evidence for a score sort last by stability.
+Invalid fields and values return HTTP 400.
+
 ## Health
 
 | Method | Path | Description |
@@ -157,6 +176,15 @@ precondition returns HTTP `409` with code `shadow_config_revision_conflict` and
 a redacted current configuration. `included_channel_ids` and
 `included_channel_uuids` provide an explicit monitor allowlist; both empty means
 all active viewer channels, and exclusions always take precedence.
+
+`max_concurrent_watchers` sets the number of channels Shadow Monitor can
+watch at once (1–10, default 2). Multiple viewers on a channel share a slot.
+`GET /api/shadow-blank-monitor/status` returns the saved limit, the admitted
+channels in `watched_channels`, and the last scan's
+`watcher_limit_skipped_count` and `watcher_limit_skipped_channels`.
+Each skipped entry contains `channel_id`, `channel_ref` and `channel_name`.
+Only eligible channels with real viewers count toward this warning.
+Channels outside Monitor Scope are reported separately in `excluded_active_channels`.
 
 ---
 

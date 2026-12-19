@@ -69,6 +69,12 @@ class TestOpenStreamQuarantine(unittest.TestCase):
         self.service.session_manager = MagicMock()
         self.service.screenshot_service = MagicMock()
         self.service.monitors = {}
+        self.addCleanup(self.service.stop_session_monitors, 'sess1')
+        # Never launch a real UDP listener, even if a future regression tries.
+        popen = patch('apps.stream.stream_monitoring_service.subprocess.Popen')
+        self.popen = popen.start()
+        self.addCleanup(popen.stop)
+        self.addCleanup(self.popen.assert_not_called)
         # StreamMonitoringService is a process-wide singleton, so isolate the
         # ranking/Dispatcharr side effects with a patch that self-restores rather
         # than a bare attribute assignment that would leak into later tests.
@@ -114,8 +120,16 @@ class TestOpenStreamQuarantine(unittest.TestCase):
     def test_ffmpeg_slow_speed_still_quarantines(self):
         """Guard is scoped to openstream: ffmpeg sessions keep the old behavior."""
         self._make_session('ffmpeg')
-        self.service._evaluate_session_streams('sess1')
+        monitor = self.service.monitors['sess1'][101]
+        monitor.port_a = 10101
+        # Assert the removal request without leaving a Dispatcharr worker
+        # accessing the test database after the fixture closes it.
+        with patch.object(self.service, '_remove_stream_from_dispatcharr') as remove:
+            self.service._evaluate_session_streams('sess1')
+        remove.assert_called_once_with('sess1', 101, 'slow-speed')
         self.service.session_manager.quarantine_stream.assert_called_once()
+        monitor.stop.assert_called_once()
+        self.assertNotIn(101, self.service.monitors['sess1'])
 
     def test_openstream_skips_screenshots(self):
         session, _ = self._make_session('openstream')

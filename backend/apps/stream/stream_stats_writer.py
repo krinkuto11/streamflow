@@ -3,8 +3,46 @@
 import logging
 from typing import Any, Dict, Optional
 from apps.core.api_utils import batch_update_stream_stats
+from apps.stream.silence_policy import SILENT_AUDIO_STATS_FIELDS
 
 logger = logging.getLogger(__name__)
+
+_AUDIO_FIELDS = ("audio_codec", "audio_sample_rate", "audio_channels", "channel_layout", "audio_bitrate")
+
+
+def _apply_audio_presence(payload: Dict[str, Any], stream_data: Dict[str, Any]) -> None:
+    """Keep unknown (explicit null) distinct from omitted (no new measurement)."""
+    if stream_data.get("cached") is True or stream_data.get("status") == "cached":
+        # A mixed batch can also contain scores recalculated from cached stats.
+        # Replaying those old tracks could overwrite a later probe.
+        for key in (*_AUDIO_FIELDS, "video_codec"):
+            payload.pop(key, None)
+        return
+    if "provider_check_fingerprint" in stream_data:
+        payload["provider_check_fingerprint"] = stream_data["provider_check_fingerprint"]
+    if "silent_audio_probe_ran" in stream_data or "audio_stream_present" in stream_data:
+        # Dispatcharr merges stats. A fresh probe without usable evidence
+        # ends the previous streak, including when detection was turned off.
+        for field in SILENT_AUDIO_STATS_FIELDS:
+            payload[field] = stream_data.get(field)
+        payload["silent_audio_confirmation_count"] = stream_data.get("silent_audio_confirmation_count", 0)
+    if "audio_stream_present" not in stream_data:
+        return
+    present = stream_data["audio_stream_present"]
+    payload["audio_stream_present"] = present
+    if "audio_codec" in stream_data:
+        # A newly selected track can have incomplete metadata. Clear fields
+        # filtered above so older codec bonuses and channel counts cannot leak.
+        for key in _AUDIO_FIELDS:
+            payload.setdefault(key, None)
+    if present is False:
+        # Dispatcharr merges stats. Clear obsolete audio attributes even when
+        # the generic N/A and None filters removed them from the new probe.
+        for key in _AUDIO_FIELDS:
+            payload[key] = None
+        if not payload.get("video_codec"):
+            # Null falls back to the legacy "codec" field, which may be stale.
+            payload["video_codec"] = "N/A"
 
 
 class StreamStatsWriterMixin:
@@ -43,6 +81,13 @@ class StreamStatsWriterMixin:
             "ffmpeg_output_bitrate": bitrate_value,
             "bitrate_source": stream_data.get("bitrate_source"),
             "quality_score": stream_data.get("score"),
+            "probe_completion_basis": stream_data.get("probe_completion_basis"),
+            "probe_media_seconds": stream_data.get("probe_media_seconds"),
+            "probe_elapsed_seconds": stream_data.get("elapsed_time"),
+            "probe_expected_seconds": stream_data.get("ffmpeg_duration"),
+            "minimum_probe_completion_percent": stream_data.get("minimum_probe_completion_percent"),
+            "ffmpeg_exit_code": stream_data.get("ffmpeg_exit_code"),
+            "ffmpeg_error_detected": stream_data.get("ffmpeg_error_detected"),
             "quality_reason": stream_data.get("quality_reason"),
             "quality_reason_detail": stream_data.get("quality_reason_detail"),
             "quality_reason_context": stream_data.get("quality_reason_context"),
@@ -108,7 +153,9 @@ class StreamStatsWriterMixin:
             "bitrate_recheck_required",
             "bitrate_recheck_attempted",
         }
-        PRESERVE_NULL = set()
+        if "startup_time_ms" in stream_data:
+            stream_stats_payload["startup_time_ms"] = stream_data["startup_time_ms"]
+        PRESERVE_NULL = {"startup_time_ms"}
         if not preserve_existing_bitrate:
             PRESERVE_NULL.add("ffmpeg_output_bitrate")
         stream_stats_payload = {
@@ -119,6 +166,7 @@ class StreamStatsWriterMixin:
             if k in stream_stats_payload or stream_data.get(k) is False:
                 stream_stats_payload[k] = stream_data.get(k) if stream_data.get(k) is not None else False
         
+        _apply_audio_presence(stream_stats_payload, stream_data)
         if not stream_stats_payload:
             logger.debug(f"No data to update for stream {stream_id}. Skipping.")
             return False
@@ -165,6 +213,13 @@ class StreamStatsWriterMixin:
             "ffmpeg_output_bitrate": bitrate_value,
             "bitrate_source": stream_data.get("bitrate_source"),
             "quality_score": stream_data.get("score"),
+            "probe_completion_basis": stream_data.get("probe_completion_basis"),
+            "probe_media_seconds": stream_data.get("probe_media_seconds"),
+            "probe_elapsed_seconds": stream_data.get("elapsed_time"),
+            "probe_expected_seconds": stream_data.get("ffmpeg_duration"),
+            "minimum_probe_completion_percent": stream_data.get("minimum_probe_completion_percent"),
+            "ffmpeg_exit_code": stream_data.get("ffmpeg_exit_code"),
+            "ffmpeg_error_detected": stream_data.get("ffmpeg_error_detected"),
             "quality_reason": stream_data.get("quality_reason"),
             "quality_reason_detail": stream_data.get("quality_reason_detail"),
             "quality_reason_context": stream_data.get("quality_reason_context"),
@@ -230,6 +285,8 @@ class StreamStatsWriterMixin:
             "bitrate_recheck_required",
             "bitrate_recheck_attempted",
         }
+        if "startup_time_ms" in stream_data:
+            stream_stats_payload["startup_time_ms"] = stream_data["startup_time_ms"]
         QUALITY_FIELDS = {
             "quality_reason",
             "quality_reason_detail",
@@ -250,6 +307,7 @@ class StreamStatsWriterMixin:
         for k in PRESERVE_FALSE:
             if k in stream_stats_payload or stream_data.get(k) is False:
                 stream_stats_payload[k] = stream_data.get(k) if stream_data.get(k) is not None else False
+        _apply_audio_presence(stream_stats_payload, stream_data)
         
         if not stream_stats_payload:
             logger.debug(f"No data to update for stream {stream_id}. Skipping.")

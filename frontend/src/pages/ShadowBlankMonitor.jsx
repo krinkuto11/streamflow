@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { NetworkText } from '@/components/NetworkPrivacy.jsx'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
 import { Button } from '@/components/ui/button.jsx'
 import { Badge } from '@/components/ui/badge.jsx'
@@ -9,6 +10,7 @@ import { Switch } from '@/components/ui/switch.jsx'
 import { Separator } from '@/components/ui/separator.jsx'
 import { useToast } from '@/hooks/use-toast.js'
 import { shadowBlankMonitorAPI } from '@/services/api.js'
+import { createShadowMonitorPoller } from '@/lib/shadow-monitor-poller.js'
 import {
   formatViewerClientCount,
   formatWatcherClientCount,
@@ -16,6 +18,8 @@ import {
 } from '@/lib/viewer-activity-display.js'
 import {
   shadowMonitorNumberFields,
+  validShadowNumber,
+  watcherLimitField,
 } from '@/lib/shadow-monitor-config-fields.js'
 import {
   buildShadowMonitorConfigPayload,
@@ -79,6 +83,38 @@ const offlineImageWarningLabels = {
   no_valid_reference_hash: 'Offline image detection has no valid reference pHash.',
 }
 
+export function WatcherLimitWarning({ status }) {
+  const count = status?.watcher_limit_skipped_count
+  const limit = status?.max_concurrent_watchers
+  if (!status?.enabled || !status.running || status.configuration_required) return null
+  if (!Number.isInteger(count) || count < 1 || !validShadowNumber(watcherLimitField, limit)) return null
+
+  const names = (status.watcher_limit_skipped_channels || [])
+    .map(channel => channel.channel_name || channel.channel_ref)
+    .filter(Boolean)
+    .slice(0, 3)
+  return (
+    <div role="alert" className="flex items-start gap-3 rounded-md border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-900 dark:text-amber-100">
+      <AlertCircle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
+      <div className="min-w-0 space-y-1">
+        <p className="font-medium">Watcher limit reached</p>
+        <p>The last scan skipped {count} eligible {count === 1 ? 'channel' : 'channels'} at the saved limit of {limit}.</p>
+        {names.length > 0 && (
+          <p className="break-words font-medium">
+            <NetworkText interactive={false}>{names.join(' · ')}</NetworkText>
+            {count > names.length && ` and ${count - names.length} more`}
+          </p>
+        )}
+        {limit === watcherLimitField.max ? (
+          <p>The limit is at its maximum. Narrow Monitor Scope or wait for a slot to open.</p>
+        ) : (
+          <p>To monitor more channels, increase <a className="font-medium underline" href="#max_concurrent_watchers">Max concurrent watchers</a> in Configuration and select Save.</p>
+        )}
+      </div>
+    </div>
+  )
+}
+
 export default function ShadowBlankMonitor() {
   const [config, setConfig] = useState(null)
   const [editedConfig, setEditedConfig] = useState(null)
@@ -96,11 +132,18 @@ export default function ShadowBlankMonitor() {
   const dirtyFieldsRef = useRef(new Set())
   const { toast } = useToast()
 
-  useEffect(() => {
-    loadData()
-    const interval = setInterval(loadStatus, 5000)
-    return () => clearInterval(interval)
-  }, [])
+  const pollerRef = useRef(null)
+  const conflictRef = useRef(false)
+
+  const beginAction = name => {
+    pollerRef.current?.stop()
+    setActionLoading(name)
+  }
+
+  const endAction = () => {
+    setActionLoading('')
+    pollerRef.current?.start()
+  }
 
   const watchedChannels = status?.watched_channels || []
   const excludedActiveChannels = status?.excluded_active_channels || []
@@ -130,65 +173,68 @@ export default function ShadowBlankMonitor() {
     )
     : null
 
-  const loadData = async () => {
-    try {
-      const [configResponse, statusResponse] = await Promise.all([
-        shadowBlankMonitorAPI.getConfig(),
-        shadowBlankMonitorAPI.getStatus(),
-      ])
-      const nextConfig = configResponse.data || {}
-      configRef.current = nextConfig
-      editedConfigRef.current = nextConfig
-      dirtyFieldsRef.current = new Set()
-      setConfig(nextConfig)
-      setEditedConfig(nextConfig)
-      setIncludedIds((nextConfig.included_channel_ids || []).join(', '))
-      setIncludedUuids((nextConfig.included_channel_uuids || []).join(', '))
-      setExcludedIds((nextConfig.excluded_channel_ids || []).join(', '))
-      setExcludedUuids((nextConfig.excluded_channel_uuids || []).join(', '))
-      setOfflineImageHashes((nextConfig.offline_image_reference_hashes || []).join(', '))
-      setStatus(statusResponse.data || {})
-      return true
-    } catch (err) {
-      console.error('Failed to load shadow monitor data:', err)
-      toast({
-        title: 'Error',
-        description: 'Failed to load shadow monitor status',
-        variant: 'destructive',
-      })
-      return false
-    } finally {
-      setLoading(false)
-    }
+  const applyConfig = nextConfig => {
+    configRef.current = nextConfig
+    editedConfigRef.current = nextConfig
+    dirtyFieldsRef.current = new Set()
+    setConfig(nextConfig)
+    setEditedConfig(nextConfig)
+    setIncludedIds((nextConfig.included_channel_ids || []).join(', '))
+    setIncludedUuids((nextConfig.included_channel_uuids || []).join(', '))
+    setExcludedIds((nextConfig.excluded_channel_ids || []).join(', '))
+    setExcludedUuids((nextConfig.excluded_channel_uuids || []).join(', '))
+    setOfflineImageHashes((nextConfig.offline_image_reference_hashes || []).join(', '))
   }
 
-  const loadStatus = async () => {
-    try {
-      const response = await shadowBlankMonitorAPI.getStatus()
-      const nextStatus = response.data || {}
-      setStatus(nextStatus)
-
-      const currentConfig = configRef.current || {}
-      const currentEditedConfig = editedConfigRef.current || {}
-      const synced = syncShadowMonitorConfigFromStatus({
-        status: nextStatus,
-        config: currentConfig,
-        editedConfig: currentEditedConfig,
-        dirtyFields: dirtyFieldsRef.current,
-      })
-
-      if (synced.changedConfig) {
-        configRef.current = synced.config
-        setConfig(synced.config)
-      }
-      if (synced.changedEditedConfig) {
-        editedConfigRef.current = synced.editedConfig
-        setEditedConfig(synced.editedConfig)
-      }
-    } catch (err) {
-      console.error('Failed to load shadow monitor status:', err)
+  useEffect(() => {
+    let warned = false
+    const poller = createShadowMonitorPoller({
+      api: shadowBlankMonitorAPI,
+      onConfig: nextConfig => {
+        applyConfig(nextConfig)
+        setLoading(false)
+        if (conflictRef.current) {
+          conflictRef.current = false
+          toast({
+            title: 'Configuration changed',
+            description: 'A newer Shadow Monitor configuration was loaded. Review your changes and save again.',
+            variant: 'destructive',
+          })
+        }
+      },
+      onStatus: nextStatus => {
+        warned = false
+        setStatus(nextStatus)
+        const synced = syncShadowMonitorConfigFromStatus({
+          status: nextStatus,
+          config: configRef.current || {},
+          editedConfig: editedConfigRef.current || {},
+          dirtyFields: dirtyFieldsRef.current,
+        })
+        if (synced.changedConfig) {
+          configRef.current = synced.config
+          setConfig(synced.config)
+        }
+        if (synced.changedEditedConfig) {
+          editedConfigRef.current = synced.editedConfig
+          setEditedConfig(synced.editedConfig)
+        }
+      },
+      onError: error => {
+        console.error('Failed to load shadow monitor status:', error)
+        if (!warned) {
+          warned = true
+          toast({ title: 'Shadow monitor unavailable', description: 'Retrying in 5 seconds.', variant: 'destructive' })
+        }
+      },
+    })
+    pollerRef.current = poller
+    poller.start()
+    return () => {
+      poller.stop()
+      pollerRef.current = null
     }
-  }
+  }, [toast])
 
   const updateConfigValue = (field, value) => {
     dirtyFieldsRef.current = new Set(dirtyFieldsRef.current).add(field)
@@ -204,7 +250,7 @@ export default function ShadowBlankMonitor() {
 
   const saveConfig = async (extra = {}) => {
     try {
-      setActionLoading('save')
+      beginAction('save')
       const sourceConfig = editedConfigRef.current || editedConfig || {}
       const payload = buildShadowMonitorConfigPayload({
         sourceConfig,
@@ -217,29 +263,13 @@ export default function ShadowBlankMonitor() {
         extra,
       })
       const response = await shadowBlankMonitorAPI.updateConfig(payload)
-      const nextConfig = response.data || {}
-      configRef.current = nextConfig
-      editedConfigRef.current = nextConfig
-      dirtyFieldsRef.current = new Set()
-      setConfig(nextConfig)
-      setEditedConfig(nextConfig)
-      setIncludedIds((nextConfig.included_channel_ids || []).join(', '))
-      setIncludedUuids((nextConfig.included_channel_uuids || []).join(', '))
-      setExcludedIds((nextConfig.excluded_channel_ids || []).join(', '))
-      setExcludedUuids((nextConfig.excluded_channel_uuids || []).join(', '))
-      setOfflineImageHashes((nextConfig.offline_image_reference_hashes || []).join(', '))
-      await loadStatus()
+      applyConfig(response.data || {})
       toast({ title: 'Saved', description: 'Shadow monitor configuration updated' })
     } catch (err) {
       if (isShadowConfigRevisionConflict(err)) {
-        const reloaded = await loadData()
-        if (reloaded) {
-          toast({
-            title: 'Configuration changed',
-            description: 'A newer Shadow Monitor configuration was loaded. Review your changes and save again.',
-            variant: 'destructive',
-          })
-        }
+        conflictRef.current = true
+        setLoading(true)
+        pollerRef.current?.requestConfig()
         return
       }
       toast({
@@ -248,28 +278,18 @@ export default function ShadowBlankMonitor() {
         variant: 'destructive',
       })
     } finally {
-      setActionLoading('')
+      endAction()
     }
   }
 
   const learnOfflineImage = async (channelRef = null) => {
     try {
-      setActionLoading('learn-offline-image')
+      beginAction('learn-offline-image')
       const response = await shadowBlankMonitorAPI.learnOfflineImage({
         ...(channelRef ? { channel_ref: channelRef } : {}),
       })
       const result = response.data || {}
-      const nextConfig = result.config || config || {}
-      configRef.current = nextConfig
-      editedConfigRef.current = nextConfig
-      dirtyFieldsRef.current = new Set()
-      setConfig(nextConfig)
-      setEditedConfig(nextConfig)
-      setIncludedIds((nextConfig.included_channel_ids || []).join(', '))
-      setIncludedUuids((nextConfig.included_channel_uuids || []).join(', '))
-      setExcludedIds((nextConfig.excluded_channel_ids || []).join(', '))
-      setExcludedUuids((nextConfig.excluded_channel_uuids || []).join(', '))
-      setOfflineImageHashes((nextConfig.offline_image_reference_hashes || []).join(', '))
+      applyConfig(result.config || config || {})
       setStatus(result.status || status || {})
       toast({
         title: result.deduplicated ? 'Already learned' : 'Learned',
@@ -284,15 +304,16 @@ export default function ShadowBlankMonitor() {
         variant: 'destructive',
       })
     } finally {
-      setActionLoading('')
+      endAction()
     }
   }
 
   const runAction = async (name, action, success) => {
     try {
-      setActionLoading(name)
+      beginAction(name)
       await action()
-      await loadData()
+      setLoading(true)
+      pollerRef.current?.requestConfig()
       toast({ title: 'Success', description: success })
     } catch (err) {
       toast({
@@ -301,7 +322,7 @@ export default function ShadowBlankMonitor() {
         variant: 'destructive',
       })
     } finally {
-      setActionLoading('')
+      endAction()
     }
   }
 
@@ -334,6 +355,8 @@ export default function ShadowBlankMonitor() {
     loopSwitchGateSatisfied,
   } = displayState
   const canLearnOfflineImage = actionLoading === '' && watchedChannels.length > 0
+  const invalidNumbers = shadowMonitorNumberFields.filter(field =>
+    !validShadowNumber(field, editedConfig[field.key] ?? field.defaultValue))
   const watcherUserAgent = String(editedConfig.watcher_user_agent || '')
   const watcherUserAgentSelectValue = getWatcherUserAgentSelectValue(watcherUserAgent)
   const watcherUserAgentPreset = getWatcherUserAgentPreset(watcherUserAgent)
@@ -349,7 +372,7 @@ export default function ShadowBlankMonitor() {
         <div className="flex flex-wrap gap-2">
           <Button
             onClick={() => saveConfig()}
-            disabled={actionLoading !== ''}
+            disabled={actionLoading !== '' || invalidNumbers.length > 0}
           >
             {actionLoading === 'save' ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
             Save
@@ -405,6 +428,8 @@ export default function ShadowBlankMonitor() {
           </div>
         </div>
       ) : null}
+
+      <WatcherLimitWarning status={status} />
 
       {excludedActiveCount > 0 ? (
         <div className="flex items-start gap-3 rounded-md border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-900 dark:text-amber-100">
@@ -486,7 +511,7 @@ export default function ShadowBlankMonitor() {
         </Card>
       </div>
 
-      <div className="grid min-w-0 gap-4 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]">
+      <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]">
         <Card className="w-[calc(100vw-3rem)] min-w-0 max-w-full overflow-hidden sm:w-full">
           <CardHeader>
             <CardTitle>Configuration</CardTitle>
@@ -587,6 +612,18 @@ export default function ShadowBlankMonitor() {
                 />
               </div>
 
+              <div className="flex min-w-0 items-center justify-between gap-3 rounded-md border p-3 md:col-span-2">
+                <div className="min-w-0 flex-1">
+                  <Label htmlFor="demote_faulty_stream_on_switch" className="text-sm font-medium">Move Faulty Stream Down</Label>
+                  <p className="text-xs text-muted-foreground">After a verified switch, move the previous stream to the end of the channel in Dispatcharr. Other streams keep their order. Dry Run leaves the channel unchanged.</p>
+                </div>
+                <Switch
+                  id="demote_faulty_stream_on_switch"
+                  checked={Boolean(editedConfig.demote_faulty_stream_on_switch)}
+                  onCheckedChange={(value) => updateConfigValue('demote_faulty_stream_on_switch', value)}
+                />
+              </div>
+
               <div className="rounded-md border p-3 md:col-span-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <Label className="text-sm font-medium">Continuous Monitoring</Label>
@@ -598,24 +635,32 @@ export default function ShadowBlankMonitor() {
               </div>
             </div>
 
-            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+            <div className="grid gap-4 md:grid-cols-2">
               {shadowMonitorNumberFields.map(field => (
-                <div key={field.key} className="space-y-2">
+                <div key={field.key} className="min-w-0 space-y-2">
                   <Label htmlFor={field.key}>{field.label}</Label>
                   <div className="flex items-center gap-2">
                     <Input
                       id={field.key}
+                      className="min-w-0 scroll-mt-24"
                       type="number"
                       min={field.min}
                       max={field.max}
-                      value={editedConfig[field.key] ?? ''}
-                      onChange={(event) => updateConfigValue(field.key, Number(event.target.value))}
+                      step={1}
+                      required
+                      aria-invalid={invalidNumbers.includes(field)}
+                      aria-describedby={field.key + '-hint'}
+                      value={editedConfig[field.key] ?? field.defaultValue}
+                      onChange={event => updateConfigValue(field.key, event.target.value === '' ? '' : event.target.valueAsNumber)}
                     />
                     <span className="w-16 shrink-0 text-xs text-muted-foreground">{field.suffix}</span>
                   </div>
-                  {field.help ? (
-                    <p className="text-xs text-muted-foreground">{field.help}</p>
-                  ) : null}
+                  <div id={field.key + '-hint'} className="space-y-1 text-xs">
+                    {invalidNumbers.includes(field) && (
+                      <p role="alert" className="text-destructive">Enter a whole number from {field.min} to {field.max}.</p>
+                    )}
+                    <p className="text-muted-foreground">{field.help}</p>
+                  </div>
                 </div>
               ))}
             </div>
@@ -685,7 +730,7 @@ export default function ShadowBlankMonitor() {
               <Button
                 variant="outline"
                 onClick={() => saveConfig({ watcher_api_key: '', clear_watcher_api_key: true })}
-                disabled={actionLoading !== '' || !hasKey}
+                disabled={actionLoading !== '' || !hasKey || invalidNumbers.length > 0}
               >
                 Clear Key
               </Button>
@@ -738,7 +783,7 @@ export default function ShadowBlankMonitor() {
             <div className="space-y-2">
               <p className="text-sm font-medium">Monitor Scope</p>
               <p className="text-xs text-muted-foreground">
-                Leave both include fields empty to follow every active viewer channel. When either field is set, Shadow monitors only matching channels; excludes still win.
+                Leave both include fields empty to make every active viewer channel eligible. Exclusions take precedence. The watcher limit still applies.
               </p>
             </div>
             <div className="grid gap-4 md:grid-cols-2">
@@ -785,11 +830,11 @@ export default function ShadowBlankMonitor() {
           </CardContent>
         </Card>
 
-        <div className="space-y-4">
+        <div className="min-w-0 space-y-4">
           <Card>
             <CardHeader>
               <CardTitle>Watched Now</CardTitle>
-              <CardDescription>Channels with active non-watcher clients</CardDescription>
+              <CardDescription>Channels selected for monitoring in the last scan</CardDescription>
             </CardHeader>
             <CardContent>
               {watchedChannels.length === 0 ? (
@@ -828,12 +873,12 @@ export default function ShadowBlankMonitor() {
                     const nextProbeAt = channel.next_probe_at
                     return (
                       <div key={channel.channel_ref} className="rounded-md border p-3">
-                        <div className="flex items-center justify-between gap-3">
+                        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                           <div className="min-w-0">
                             <p className="truncate text-sm font-medium">{channel.channel_name || channel.channel_ref}</p>
                             <p className="mt-1 truncate font-mono text-xs text-muted-foreground">{channel.channel_ref}</p>
                           </div>
-                          <div className="flex shrink-0 flex-wrap justify-end gap-2">
+                          <div className="flex flex-wrap gap-2 sm:shrink-0 sm:justify-end">
                             <Badge variant="outline">{formatViewerClientCount(channel.real_client_count)}</Badge>
                             {(channel.watcher_client_count || 0) > 0 && (
                               <Badge variant="secondary">{formatWatcherClientCount(channel.watcher_client_count)}</Badge>

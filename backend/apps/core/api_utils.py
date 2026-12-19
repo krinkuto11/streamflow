@@ -16,6 +16,8 @@ import time
 from typing import Dict, List, Optional, Any, Tuple, Callable
 import requests
 from apps.core import http_transport
+from apps.core.dispatcharr_gate import DispatcharrPaused
+from apps.core.retry_after import retry_after_seconds
 from apps.core.operation_timing import STREAM_OPERATION_TIMINGS
 from pathlib import Path
 from dotenv import load_dotenv, set_key
@@ -122,9 +124,19 @@ def fetch_data_from_url(url: str) -> Optional[Any]:
         else:
             log_exception(logger, e, f"fetch_data_from_url ({url})")
             return None
+    except DispatcharrPaused:
+        return None
     except requests.exceptions.RequestException as e:
         log_exception(logger, e, f"fetch_data_from_url ({url})")
         return None
+
+def _wait_before_retry(exc, status, attempt):
+    delay = retry_after_seconds(exc.response) if status in {429, 503} else None
+    if delay is not None and delay > 60:
+        # The shared gate retains the actual deadline. Release this worker.
+        raise exc
+    time.sleep(delay if delay is not None else min(8.0, 2.0 ** (attempt + 1)))
+
 
 def patch_request(url: str, payload: Dict[str, Any], max_retries: int = 2) -> requests.Response:
     """Write an absolute-field PATCH with bounded auth/transient retries."""
@@ -138,17 +150,13 @@ def patch_request(url: str, payload: Dict[str, Any], max_retries: int = 2) -> re
                     response = http_transport.patch(url, json=payload, headers=_get_auth_headers(), timeout=30)
             response.raise_for_status()
             return response
+        except DispatcharrPaused:
+            raise
         except requests.exceptions.RequestException as exc:
             status = getattr(getattr(exc, "response", None), "status_code", None)
             if (status is not None and status < 500 and status != 429) or attempt >= max_retries:
                 raise
-            delay = min(8.0, 2.0 ** (attempt + 1))
-            if status == 429:
-                try:
-                    delay = min(30.0, max(0.0, float(exc.response.headers.get("Retry-After", delay))))
-                except (TypeError, ValueError):
-                    pass
-            time.sleep(delay)
+            _wait_before_retry(exc, status, attempt)
     raise RuntimeError("PATCH retry loop did not return a response")
 
 
@@ -179,6 +187,8 @@ def post_request(
                     response = http_transport.post(url, json=payload, headers=_get_auth_headers(), timeout=30)
             response.raise_for_status()
             return response
+        except DispatcharrPaused:
+            raise
         except requests.exceptions.RequestException as exc:
             status = getattr(getattr(exc, "response", None), "status_code", None)
             transient = status is None or status >= 500 or status == 429
@@ -197,7 +207,7 @@ def post_request(
                 ) from exc
             if not transient or attempt >= max_retries:
                 raise
-            time.sleep(min(8.0, 2.0 ** (attempt + 1)))
+            _wait_before_retry(exc, status, attempt)
     raise RuntimeError("POST retry loop did not return a response")
 
 def fetch_channel_streams(channel_id: int) -> Optional[List[Dict[str, Any]]]:
@@ -244,18 +254,33 @@ def get_channel_assignment_lock(channel_id: int) -> threading.RLock:
         return lock
 
 
-def _fetch_authoritative_channel_stream_ids(channel_id: int) -> Optional[List[int]]:
+def _fetch_authoritative_channel_stream_ids(
+    channel_id: int, *, expected_channel_uuid: Optional[str] = None, refresh_cache: bool = True,
+) -> Optional[List[int]]:
     """Read the full ordered assignment directly from Dispatcharr, including UDI misses."""
     url = f"{_get_base_url()}/api/channels/channels/{channel_id}/"
     channel = fetch_data_from_url(url)
     if not isinstance(channel, dict) or not isinstance(channel.get('streams'), list):
         logger.error("Could not read authoritative assignment for channel %s", channel_id)
         return None
+    if expected_channel_uuid is not None:
+        # A reorder must not write or cache a different channel or silently
+        # coerce malformed Dispatcharr IDs (e.g. True or 1.5) into integers.
+        if (
+            channel.get("uuid") != expected_channel_uuid
+            or channel.get("id") != channel_id
+            or any(type(sid) is not int or sid <= 0 for sid in (channel["id"], *channel["streams"]))
+            or len(set(channel["streams"])) != len(channel["streams"])
+        ):
+            logger.warning("Unexpected channel identity or assignment for channel %s", channel_id)
+            return None
     try:
         stream_ids = [int(stream_id) for stream_id in channel['streams']]
     except (TypeError, ValueError):
         logger.error("Invalid authoritative assignment for channel %s", channel_id)
         return None
+    if not refresh_cache:
+        return stream_ids
     try:
         cached_channel = dict(channel)
         cached_channel['streams'] = stream_ids
@@ -265,13 +290,20 @@ def _fetch_authoritative_channel_stream_ids(channel_id: int) -> Optional[List[in
     return stream_ids
 
 
-def _verify_channel_assignment_after_patch(channel_id: int, expected_ids: List[int]) -> bool:
+def _verify_channel_assignment_after_patch(
+    channel_id: int, expected_ids: List[int], *, expected_channel_uuid: Optional[str] = None,
+) -> bool:
     """Confirm that Dispatcharr applied the exact ordered list before reporting success."""
     actual_ids = None
     for attempt in range(2):
         if attempt:
             time.sleep(0.2)
-        actual_ids = _fetch_authoritative_channel_stream_ids(channel_id)
+        if expected_channel_uuid is None:
+            actual_ids = _fetch_authoritative_channel_stream_ids(channel_id)
+        else:
+            actual_ids = _fetch_authoritative_channel_stream_ids(
+                channel_id, expected_channel_uuid=expected_channel_uuid,
+            )
         if actual_ids == expected_ids:
             return True
     logger.error(
@@ -313,6 +345,62 @@ def _verify_missing_stream_ids(
         logger.error("Invalid Dispatcharr stream ID response for channel %s", channel_id)
         return None
     return verified_ids
+
+
+def move_channel_stream_to_end(
+    channel_id: int,
+    stream_id: int,
+    *,
+    expected_channel_uuid: str,
+    expected_stream_ids: List[int],
+    before_write: Optional[Callable[[], bool]] = None,
+) -> bool:
+    """Move one stream to the end of a channel without changing membership.
+
+    Compare the order from switch time with a fresh Dispatcharr read. Skip
+    changes made during verification instead of undoing another writer's work.
+    Dispatcharr has no conditional write, so an external edit in the remaining
+    interval between this read and the PATCH can still race the reorder.
+    """
+    if not expected_channel_uuid or any(type(sid) is not int or sid <= 0 for sid in (channel_id, stream_id)):
+        return False
+    with get_channel_assignment_lock(channel_id):
+        url = f"{_get_base_url()}/api/channels/channels/{channel_id}/"
+        current = _fetch_authoritative_channel_stream_ids(
+            channel_id, expected_channel_uuid=expected_channel_uuid, refresh_cache=False,
+        )
+        if current is None or current != expected_stream_ids:
+            return False
+        if len(current) < 2 or stream_id not in current or current[-1] == stream_id:
+            return False
+        desired = [sid for sid in current if sid != stream_id] + [stream_id]
+        # Exactly one PATCH attempt: no auth replay or transient retry, so the
+        # before_write check always immediately precedes the only write.
+        try:
+            headers = _get_auth_headers()
+            if before_write is not None and not before_write():
+                return False
+            with CONTROL_PLANE_TIMINGS.measure("dispatcharr_write"):
+                response = http_transport.patch(
+                    url,
+                    json={"streams": desired},
+                    headers=headers,
+                    allow_redirects=False,
+                    timeout=30,
+                )
+        except Exception as exc:
+            logger.warning("Could not reorder channel %s: %s", channel_id, exc)
+            return False
+        if response is None or response.status_code not in (200, 204):
+            logger.warning(
+                "Could not reorder channel %s: status %s",
+                channel_id,
+                getattr(response, "status_code", None),
+            )
+            return False
+        return _verify_channel_assignment_after_patch(
+            channel_id, desired, expected_channel_uuid=expected_channel_uuid,
+        )
 
 
 def update_channel_streams(
@@ -566,19 +654,52 @@ def refresh_m3u_playlists(
     Raises:
         Exception: If the API request fails.
     """
-    base_url = _get_base_url()
-    if account_id:
-        url = f"{base_url}/api/m3u/refresh/{account_id}/"
-    else:
-        url = f"{base_url}/api/m3u/refresh/"
-    
     try:
-        resp = post_request(url, {})
-        logger.info("M3U refresh request accepted by Dispatcharr")
-        return resp
+        base_url = _get_base_url().rstrip('/')
+        guard = get_m3u_refresh_guard(base_url)
+
+        def start_account(target_id):
+            response = guard.start(target_id, lambda: post_request(
+                f'{base_url}/api/m3u/refresh/{target_id}/', {},
+            ))
+            logger.info("M3U refresh request accepted by Dispatcharr")
+            return response
+
+        if account_id is None:
+            # Split bulk starts so a pending individual operation cannot be
+            # bypassed by the refresh-all endpoint (or vice versa).
+            accounts = fetch_data_from_url(f'{base_url}/api/m3u/accounts/')
+            if not isinstance(accounts, list) or not accounts:
+                raise requests.exceptions.RequestException('Could not verify M3U accounts; bulk refresh was not sent')
+            responses, failed = [], []
+            for account in accounts:
+                if not account.get('is_active', True) or str(account.get('name', '')).lower() == 'custom':
+                    continue
+                try:
+                    responses.append(start_account(int(account['id'])))
+                except requests.exceptions.RequestException:
+                    failed.append(account['id'])
+            if failed:
+                raise requests.exceptions.RequestException(
+                    f'M3U refresh could not start for account IDs {failed}; other eligible accounts were processed'
+                )
+            if not responses:
+                raise requests.exceptions.RequestException('No eligible accounts for bulk refresh')
+            return responses[-1]
+        account_id = int(account_id)
+        return start_account(account_id)
     except Exception as e:
         logger.error(f"Failed to refresh M3U playlists: {e}")
         raise
+
+
+def get_m3u_refresh_guard(base_url: Optional[str] = None):
+    from apps.core.m3u_refresh_guard import M3URefreshGuard
+
+    base_url = (base_url if base_url is not None else _get_base_url()).rstrip('/')
+    return M3URefreshGuard(base_url, lambda account_id: fetch_data_from_url(
+        f'{base_url}/api/m3u/accounts/{account_id}/',
+    ))
 
 
 def get_m3u_accounts() -> Optional[List[Dict[str, Any]]]:
@@ -781,17 +902,18 @@ def create_channel_from_stream(
 
 def add_streams_to_channel(
     channel_id: int, stream_ids: List[int], valid_stream_ids: Optional[set] = None,
-    allow_dead_streams: bool = False
+    allow_dead_streams: bool = False, *, preserve_custom_streams: bool = False,
 ) -> int:
     with get_channel_assignment_lock(channel_id):
         return _add_streams_to_channel_locked(
-            channel_id, stream_ids, valid_stream_ids, allow_dead_streams
+            channel_id, stream_ids, valid_stream_ids, allow_dead_streams,
+            preserve_custom_streams=preserve_custom_streams,
         )
 
 
 def _add_streams_to_channel_locked(
     channel_id: int, stream_ids: List[int], valid_stream_ids: Optional[set] = None,
-    allow_dead_streams: bool = False
+    allow_dead_streams: bool = False, *, preserve_custom_streams: bool = False,
 ) -> int:
     """
     Add new streams to an existing channel.
@@ -861,10 +983,26 @@ def _add_streams_to_channel_locked(
             )
     
     if valid_new_stream_ids:
-        updated_streams = _dedupe_stream_ids(current_stream_ids + valid_new_stream_ids)
+        custom_ids = []
+        if preserve_custom_streams:
+            udi = get_udi_manager()
+            for stream_id in current_stream_ids:
+                if stream_id not in valid_stream_ids:
+                    continue
+                stream = udi.get_stream_by_id(stream_id)
+                if stream is None:
+                    raise RuntimeError(f"Cannot verify custom status for stream {stream_id}")
+                if stream.get('is_custom'):
+                    custom_ids.append(stream_id)
+
+        protected_ids = set(custom_ids)
+        updated_streams = [sid for sid in current_stream_ids if sid not in protected_ids]
+        updated_streams.extend(valid_new_stream_ids)
+        updated_streams.extend(custom_ids)
         if not update_channel_streams(
             channel_id, updated_streams, valid_stream_ids, allow_dead_streams,
             expected_current_stream_ids=current_stream_ids,
+            **({"protected_stream_ids": protected_ids} if protected_ids else {}),
         ):
             raise RuntimeError(f"Dispatcharr rejected stream assignment for channel {channel_id}")
         logger.info(

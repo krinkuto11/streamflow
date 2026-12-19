@@ -1,3 +1,4 @@
+import { NetworkText, PrivacyToggle } from '@/components/NetworkPrivacy.jsx'
 import { useEffect, useRef, useState } from 'react'
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { Link, useLocation } from 'react-router-dom'
@@ -121,13 +122,14 @@ export function Sidebar({ isCollapsed, setIsCollapsed, navigationDisabled = fals
   const renderNavigation = (mobile = false) => {
     const compact = !mobile && isCollapsed
     return <>
-        <div className={cn('flex h-20 shrink-0 items-center justify-between gap-2 border-b px-4', compact && 'justify-center px-2')}>
+        <div className={cn('flex h-20 shrink-0 items-center justify-between gap-2 border-b px-4', compact && 'flex-col justify-center gap-0 px-1')}>
           <div className={cn('min-w-0', compact && 'hidden')}>
             <div className="text-lg font-bold tracking-tight text-foreground">
               <span className="text-primary">Stream</span>Flow
             </div>
             <div className="text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground">for Dispatcharr</div>
           </div>
+          {!mobile && <PrivacyToggle />}
           {mobile ? <Button variant="ghost" size="icon" className="h-11 w-11 shrink-0" aria-label="Close navigation" onClick={() => setIsOpen(false)}>
             <X className="h-5 w-5" />
           </Button> : <Button
@@ -167,7 +169,7 @@ export function Sidebar({ isCollapsed, setIsCollapsed, navigationDisabled = fals
             <span className={cn('text-xs text-muted-foreground', compact && 'hidden')}>Appearance</span>
             <ThemeToggle />
           </div>
-          {publicIp && <div className={cn('text-[11px] text-muted-foreground', compact && 'hidden')}>Public IP <span className="block truncate font-mono text-foreground">{publicIp}</span></div>}
+          {publicIp && <div className={cn('text-[11px] text-muted-foreground', compact && 'hidden')}>Public IP <span className="block truncate font-mono text-foreground"><NetworkText>{publicIp}</NetworkText></span></div>}
           {version && <div className="truncate text-[10px] text-muted-foreground" title={version}>v{version}</div>}
         </div>
     </>
@@ -180,6 +182,7 @@ export function Sidebar({ isCollapsed, setIsCollapsed, navigationDisabled = fals
           <span className="mr-2 text-primary">StreamFlow</span>
           <span className="text-muted-foreground">/</span> {currentItem.text}
         </span>
+        <PrivacyToggle />
         <Button variant="ghost" size="icon" className="h-11 w-11" aria-label="Open all navigation" aria-haspopup="dialog" aria-expanded={isOpen} onClick={openNavigation}>
           <Menu className="h-5 w-5" />
         </Button>

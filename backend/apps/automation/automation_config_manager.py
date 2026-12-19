@@ -17,6 +17,7 @@ from typing import Dict, List, Optional, Any, Union
 from threading import RLock
 
 from apps.core.logging_config import setup_logging
+from apps.stream.audio_codec_scoring import normalize_scoring_weights
 
 logger = setup_logging(__name__)
 
@@ -296,10 +297,16 @@ class AutomationConfigManager:
 
     def _normalize_profile_settings(self, extra_settings: Any) -> Dict[str, Any]:
         extra = dict(self._normalize_extra_settings(extra_settings))
+        if 'scoring_weights' in extra:
+            extra['scoring_weights'] = normalize_scoring_weights(extra['scoring_weights'])
         checking = extra.get('stream_checking')
         if isinstance(checking, dict):
+            from apps.core.probe_completion import normalize_minimum_probe_completion_percent
             extra['stream_checking'] = {
                 **checking,
+                'minimum_probe_completion_percent': normalize_minimum_probe_completion_percent(
+                    checking.get('minimum_probe_completion_percent', 80),
+                ),
                 'provider_stream_limit': self._coerce_non_negative_int(
                     checking.get('provider_stream_limit', 0),
                 ),

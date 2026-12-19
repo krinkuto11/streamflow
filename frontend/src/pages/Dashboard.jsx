@@ -1,3 +1,4 @@
+import { NetworkText } from '@/components/NetworkPrivacy.jsx'
 import { useState, useEffect, useRef } from 'react'
 import { Link } from 'react-router-dom'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
@@ -9,7 +10,7 @@ import { Label } from '@/components/ui/label.jsx'
 import { Switch } from '@/components/ui/switch.jsx'
 import { useVisiblePolling } from '@/hooks/use-visible-polling.js'
 import { useToast } from '@/hooks/use-toast.js'
-import { automationAPI, streamCheckerAPI, shadowBlankMonitorAPI, viewerActivityAPI, m3uAPI, dispatcharrAPI, environmentAPI } from '@/services/api.js'
+import { automationAPI, streamCheckerAPI, viewerActivityAPI, m3uAPI, dispatcharrAPI, environmentAPI } from '@/services/api.js'
 import { getDashboardRunMetrics } from '@/lib/dashboard-run-counts.js'
 import { getQueueEtaDisplay } from '@/lib/queue-eta-display.js'
 import { getCheckerConcurrencyDisplay } from '@/lib/provider-progress-display.js'
@@ -122,7 +123,6 @@ export default function Dashboard() {
   const [status, setStatus] = useState(null)
   const [automationConfig, setAutomationConfig] = useState(null)
   const [streamCheckerStatus, setStreamCheckerStatus] = useState(null)
-  const [shadowMonitorStatus, setShadowMonitorStatus] = useState(null)
   const [viewerActivityStatus, setViewerActivityStatus] = useState(null)
   const [playlists, setPlaylists] = useState([])
   const [loading, setLoading] = useState(true)
@@ -133,7 +133,6 @@ export default function Dashboard() {
   const [udiSyncing, setUdiSyncing] = useState(false)
   const [dashboardNow, setDashboardNow] = useState(() => Date.now())
   const statusPollInFlight = useRef(false)
-  const liveContextInFlight = useRef(false)
   const activeRunRef = useRef(false)
   // debug_mode gates the fault injection panel (Phase 5 — not yet built)
   const [debugMode, setDebugMode] = useState(false)
@@ -216,19 +215,8 @@ export default function Dashboard() {
   }
 
   const loadLiveContext = async (signal) => {
-    if (liveContextInFlight.current) return
-    liveContextInFlight.current = true
-    try {
-      const [shadowResult, viewersResult] = await Promise.allSettled([
-        shadowBlankMonitorAPI.getStatus(signal ? { signal } : undefined),
-        viewerActivityAPI.getStatus(signal ? { signal } : undefined),
-      ])
-      if (signal?.aborted) return
-      if (shadowResult.status === 'fulfilled') setShadowMonitorStatus(shadowResult.value.data)
-      if (viewersResult.status === 'fulfilled') setViewerActivityStatus(viewersResult.value.data)
-    } finally {
-      liveContextInFlight.current = false
-    }
+    const { data } = await viewerActivityAPI.getStatus({ signal })
+    if (!signal.aborted) setViewerActivityStatus(data)
   }
 
   const loadUdiStats = async (signal) => {
@@ -780,8 +768,9 @@ export default function Dashboard() {
     udiSyncing,
   })
   const showStopRunAction = displayRunningRun || isProcessing
-  const shadowWatchedCount = shadowMonitorStatus?.watched_count || shadowMonitorStatus?.watched_channels?.length || 0
-  const shadowLastEvent = shadowMonitorStatus?.recent_events?.[0]
+  const shadowMonitorStatus = viewerActivityStatus?.shadow_monitor
+  const shadowWatchedCount = shadowMonitorStatus?.watched_count || 0
+  const shadowLastEvent = shadowMonitorStatus?.last_event_type
   const viewerChannels = viewerActivityStatus?.channels || []
   const realWatchedCount = viewerActivityStatus?.real_watched_count || 0
   const watcherOnlyCount = viewerActivityStatus?.watcher_only_count || 0
@@ -1221,7 +1210,7 @@ export default function Dashboard() {
           <CardHeader><CardTitle>Automation Configuration</CardTitle></CardHeader>
           <CardContent>
             <dl className="space-y-3 text-sm">
-              {shadowLastEvent && <div className="flex flex-wrap justify-between gap-2"><dt className="text-muted-foreground">Last shadow event:</dt><dd>{formatShadowEvent(shadowLastEvent.type)}</dd></div>}
+              {shadowLastEvent && <div className="flex flex-wrap justify-between gap-2"><dt className="text-muted-foreground">Last shadow event:</dt><dd>{formatShadowEvent(shadowLastEvent)}</dd></div>}
               <div className="flex justify-between items-center">
                 <dt className="text-muted-foreground">Active Profiles:</dt>
                 <dd><Badge variant="secondary">{status?.profiles_count || 0}</Badge></dd>
@@ -1346,13 +1335,13 @@ export default function Dashboard() {
                   <div key={playlist.id} className="flex min-w-0 items-center justify-between gap-3 rounded-lg border p-3">
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <h4 className="font-medium">{playlist.name}</h4>
+                        <h4 className="font-medium"><NetworkText>{playlist.name}</NetworkText></h4>
                         <Badge variant={isEnabled ? "default" : "secondary"}>
                           {isEnabled ? "Enabled" : "Disabled"}
                         </Badge>
                       </div>
                       {playlist.url && (
-                        <p className="text-xs text-muted-foreground mt-1 truncate max-w-md">{playlist.url}</p>
+                        <p className="text-xs text-muted-foreground mt-1 truncate max-w-md"><NetworkText>{playlist.url}</NetworkText></p>
                       )}
                     </div>
                     <Switch

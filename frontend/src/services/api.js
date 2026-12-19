@@ -28,8 +28,6 @@ api.interceptors.request.use(
 // Response interceptor for error handling
 api.interceptors.response.use(
   (response) => {
-    const method = (response.config?.method || 'get').toLowerCase();
-    if (!['get', 'head', 'options'].includes(method)) statusCache.clear();
     const accepted = statusCache.accept(response);
     if (accepted) return accepted;
     const headers = axios.AxiosHeaders.from(response.config.headers);
@@ -47,6 +45,8 @@ api.interceptors.response.use(
 export const automationAPI = {
   // Status and Control
   getStatus: (options) => api.get('/automation/status', options),
+  getRefreshAttempts: () => api.get('/m3u-refresh/attempts'),
+  resolveRefreshAttempt: (resolution) => api.post('/m3u-refresh/attempts/resolve', resolution),
   start: () => api.post('/automation/start'),
   stop: () => api.post('/automation/stop'),
   abortRun: () => api.post('/automation/abort-run'),
@@ -390,6 +390,7 @@ export const playbackStabilityAPI = {
   getConfig: (options) => api.get('/playback-stability/config', options),
   updateConfig: (config) => api.put('/playback-stability/config', config),
   getStatus: (options) => api.get('/playback-stability/status', options),
+  getHistory: (view, options) => api.post('/playback-stability/history', view, options),
 };
 
 export const profileAPI = {

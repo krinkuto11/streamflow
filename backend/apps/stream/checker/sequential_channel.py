@@ -14,6 +14,21 @@ logger = logging.getLogger("apps.stream.stream_checker_service")
 
 
 class CheckerSequentialChannelMixin:
+    def _probe_sequential_stream(self, *, stream, udi, **params):
+        # Production sequential probes use the same admission and exact URL
+        # reservation as parallel/one-off checks, including bitrate retries.
+        if getattr(type(udi), 'supports_provider_profile_access', False) is not True:
+            return self._checker_analyze_stream(**params)
+        for key in ('stream_url', 'stream_id', 'stream_name'):
+            params.pop(key, None)
+        results = self._run_capacity_limited_stream_probes([stream], udi=udi, **params)
+        if results:
+            return results[0]
+        return {'stream_id': stream['id'], 'stream_name': stream.get('name'),
+                'stream_url': stream.get('url'), 'status': 'SKIPPED_PROVIDER_LIMIT',
+                'provider_limit_skipped': True, 'cached': False,
+                'skipped_reason': 'provider_permissions_unverified'}
+
     def _check_channel_sequential(
         self,
         channel_id: int,
@@ -513,16 +528,21 @@ class CheckerSequentialChannelMixin:
                     stream_url = udi.apply_profile_url_transformation(stream)
 
                 bitrate_recheck_enabled = self._is_bitrate_recheck_enabled()
-                analyzed = self._checker_analyze_stream(
+                analyzed = self._probe_sequential_stream(
+                        stream=stream, udi=udi,
                     stream_url=stream_url,
                     stream_id=stream['id'],
                     stream_name=stream.get('name', 'Unknown'),
                     ffmpeg_duration=analysis_params.get('ffmpeg_duration', 20),
+                    minimum_probe_completion_percent=_threshold_config.get(
+                        'minimum_probe_completion_percent', 80,
+                    ),
                     timeout=analysis_params.get('timeout', 30),
                     retries=analysis_params.get('retries', 1),
                     retry_delay=analysis_params.get('retry_delay', 10),
                     user_agent=analysis_params.get('user_agent', 'VLC/3.0.14'),
                     stream_startup_buffer=analysis_params.get('stream_startup_buffer', 10),
+                    **({'measure_startup_time': True} if (scoring_weights or {}).get('use_startup_time') is True else {}),
                     blank_check_enabled=blank_check_enabled,
                     blank_check_min_duration=analysis_params.get('blank_check_min_duration', 2.0),
                     blank_check_pixel_threshold=analysis_params.get('blank_check_pixel_threshold', 0.10),
@@ -536,17 +556,33 @@ class CheckerSequentialChannelMixin:
                     retry_missing_bitrate=bitrate_recheck_enabled,
                 )
 
+                if analyzed.get('provider_limit_skipped'):
+                    stream_statuses[stream['id']].update(
+                        status='skipped', reason=analyzed.get('skipped_reason'),
+                        reason_detail=analyzed.get('skipped_reason'),
+                    )
+                    if analyzed.get('cached'):
+                        analyzed['score'] = self._calculate_stream_score(
+                            analyzed, priority_m3u_ids, priority_mode, scoring_weights)
+                        analyzed_streams.append(analyzed)
+                    continue
+
                 def recheck_sequential_bitrate(_stream, _initial):
-                    return self._checker_analyze_stream(
+                    return self._probe_sequential_stream(
+                        stream=stream, udi=udi,
                         stream_url=stream_url,
                         stream_id=stream['id'],
                         stream_name=stream.get('name', 'Unknown'),
                         ffmpeg_duration=analysis_params.get('ffmpeg_duration', 20),
+                        minimum_probe_completion_percent=_threshold_config.get(
+                            'minimum_probe_completion_percent', 80,
+                        ),
                         timeout=analysis_params.get('timeout', 30),
                         retries=0,
                         retry_delay=0,
                         user_agent=analysis_params.get('user_agent', 'VLC/3.0.14'),
                         stream_startup_buffer=analysis_params.get('stream_startup_buffer', 10),
+                        **({'measure_startup_time': True} if (scoring_weights or {}).get('use_startup_time') is True else {}),
                         blank_check_enabled=False,
                         freeze_check_enabled=False,
                         hardware_acceleration=analysis_params.get('hardware_acceleration'),
@@ -756,8 +792,10 @@ class CheckerSequentialChannelMixin:
                         'stream_url': stream.get('url', ''),
                         'resolution': stream_stats.get('resolution', '0x0'),
                         'fps': stream_stats.get('source_fps', 0),
+                        'startup_time_ms': stream_stats.get('startup_time_ms'),
                         'video_codec': stream_stats.get('video_codec', 'N/A'),
                         'audio_codec': stream_stats.get('audio_codec', 'N/A'),
+                        'audio_stream_present': stream_stats.get('audio_stream_present'),
                         'hdr_format': stream_stats.get('hdr_format'),
                         'bitrate_kbps': current_cached_bitrate,
                         'scoring_bitrate_kbps': (
@@ -840,16 +878,21 @@ class CheckerSequentialChannelMixin:
                     if udi:
                         stream_url = udi.apply_profile_url_transformation(stream)
 
-                    analyzed = self._checker_analyze_stream(
+                    analyzed = self._probe_sequential_stream(
+                        stream=stream, udi=udi,
                         stream_url=stream_url,
                         stream_id=stream['id'],
                         stream_name=stream.get('name', 'Unknown'),
                         ffmpeg_duration=analysis_params.get('ffmpeg_duration', 20),
+                        minimum_probe_completion_percent=_threshold_config.get(
+                            'minimum_probe_completion_percent', 80,
+                        ),
                         timeout=analysis_params.get('timeout', 30),
                         retries=analysis_params.get('retries', 1),
                         retry_delay=analysis_params.get('retry_delay', 10),
                         user_agent=analysis_params.get('user_agent', 'VLC/3.0.14'),
                         stream_startup_buffer=analysis_params.get('stream_startup_buffer', 10),
+                        **({'measure_startup_time': True} if (scoring_weights or {}).get('use_startup_time') is True else {}),
                         blank_check_enabled=blank_check_enabled,
                         blank_check_min_duration=analysis_params.get('blank_check_min_duration', 2.0),
                         blank_check_pixel_threshold=analysis_params.get('blank_check_pixel_threshold', 0.10),
@@ -860,11 +903,21 @@ class CheckerSequentialChannelMixin:
                         freeze_check_ratio_threshold=analysis_params.get('freeze_check_ratio_threshold', 0.80),
                         hardware_acceleration=analysis_params.get('hardware_acceleration')
                     )
+                    if analyzed.get('provider_limit_skipped'):
+                        if analyzed.get('cached'):
+                            analyzed['score'] = self._calculate_stream_score(
+                                analyzed, priority_m3u_ids, priority_mode, scoring_weights)
+                            analyzed_streams.append(analyzed)
+                        continue
                     self._update_stream_stats(analyzed)
-                    # This legacy retry path uses global quality weights. Keep
-                    # that baseline intact and apply only eligible history.
-                    score = self._calculate_stream_score(analyzed, priority_m3u_ids, priority_mode)
-                    score = round(self._apply_playback_stability_score(score, analyzed, scoring_weights), 2)
+                    # Older profiles used global weights on this legacy recovery path.
+                    if any(key in (scoring_weights or {}) for key in (
+                        'target_fps', 'bitrate_saturation_kbps', 'score_av1', 'use_startup_time',
+                    )):
+                        score = self._calculate_stream_score(analyzed, priority_m3u_ids, priority_mode, scoring_weights)
+                    else:
+                        score = self._calculate_stream_score(analyzed, priority_m3u_ids, priority_mode)
+                        score = round(self._apply_playback_stability_score(score, analyzed, scoring_weights), 2)
                     analyzed['score'] = score
                     analyzed_streams.append(analyzed)
 
@@ -1134,6 +1187,7 @@ class CheckerSequentialChannelMixin:
                     stream_stat = {
                         'stream_id': stream_id,
                         'stream_name': analyzed.get('stream_name'),
+                        'score_breakdown': analyzed.get('score_breakdown'),
                         'resolution': formatted_stats['resolution'],
                         'fps': formatted_stats['fps'],
                         'video_codec': formatted_stats['video_codec'],

@@ -9,10 +9,6 @@ on:
         default: ''
   release:
     types: [published]
-  pull_request:
-    types: [closed]
-    branches-ignore:
-      - main
   push:
     branches:
       - dev
@@ -28,11 +24,6 @@ permissions:
 
 jobs:
   build:
-    if: |
-      github.event_name == 'workflow_dispatch' ||
-      github.event_name == 'push' ||
-      github.event_name == 'release' ||
-      (github.event_name == 'pull_request' && github.event.pull_request.merged == true && github.base_ref != 'main')
     runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
@@ -93,7 +84,17 @@ jobs:
         npm run build
 
     - name: Set up Docker Buildx
+      id: buildx
+      continue-on-error: true
       uses: docker/setup-buildx-action@v4
+
+    # Hosted runners can exhaust Docker Hub's shared limits. This is the
+    # same multi-platform BuildKit digest used by the last successful build.
+    - name: Retry Buildx with a verified BuildKit image from Google's mirror
+      if: steps.buildx.outcome == 'failure'
+      uses: docker/setup-buildx-action@v4
+      with:
+        driver-opts: image=mirror.gcr.io/moby/buildkit@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
 
     - name: Cache Docker layers
       uses: actions/cache@v6
@@ -177,11 +178,6 @@ jobs:
 
   merge:
     runs-on: ubuntu-latest
-    if: |
-      github.event_name == 'workflow_dispatch' ||
-      github.event_name == 'push' ||
-      github.event_name == 'release' ||
-      (github.event_name == 'pull_request' && github.base_ref != 'main' && github.event.pull_request.merged == true)
     needs:
       - build
     steps:
@@ -194,6 +190,9 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
+        with:
+          # Manifest assembly only needs imagetools and no extra BuildKit container.
+          driver: docker
 
       - name: Set image tag based on branch
         id: set_tag

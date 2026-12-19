@@ -212,3 +212,22 @@ describe('shadow monitor decision history helpers', () => {
     })).toBe('Last pre-probe passed in 124ms')
   })
 })
+
+describe('faulty stream demotion detail', () => {
+  it('reports whether the faulty stream was moved to the end of the channel', () => {
+    const base = {
+      type: 'switch_success',
+      details: { origin_stream_ref: 'stream-old', target_stream_ref: 'stream-new' },
+    }
+
+    expect(getShadowEventDetailParts({
+      ...base,
+      details: { ...base.details, origin_stream_demoted: true },
+    })).toContain('faulty stream moved to end')
+    expect(getShadowEventDetailParts({
+      ...base,
+      details: { ...base.details, origin_stream_demoted: false },
+    })).toContain('faulty stream not moved')
+    expect(getShadowEventDetailParts(base).join(' ')).not.toMatch(/faulty stream/)
+  })
+})

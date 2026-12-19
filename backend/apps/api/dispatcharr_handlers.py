@@ -2,11 +2,14 @@
 
 import os
 import threading
+import time
 from typing import Any, Callable, Dict, Optional
 
 import requests
 from flask import jsonify
 
+from apps.core.auth import _clear_token_validation_cache
+from apps.core.dispatcharr_gate import DispatcharrHeaders, DispatcharrPaused, gate
 from apps.core.logging_config import setup_logging
 from apps.core.dispatcharr_access import DispatcharrAccessError, probe_admin_access
 from apps.background.setup_startup import initialize_setup_data
@@ -23,6 +26,31 @@ def get_dispatcharr_config_response(*, get_dispatcharr_config: Callable[[], Any]
     except Exception as exc:
         logger.error(f"Error getting Dispatcharr config: {exc}")
         return jsonify({"error": "Internal Server Error"}), 500
+
+
+def _refresh_saved_connection(*, udi, base, generation, on_initialized):
+    """Wait out a server deadline in the background. Only refresh the latest save."""
+    for _ in range(3):
+        while generation == gate.generation:
+            delay = gate.retry_after(base)
+            if not delay:
+                break
+            time.sleep(min(5, delay))
+        if generation != gate.generation:
+            return False
+        if initialize_setup_data(udi=udi, force_refresh=True, on_initialized=on_initialized):
+            return True
+        if not gate.retry_after(base):
+            return False
+    return False
+
+
+def _throttled_response(base):
+    delay = gate.retry_after(base)
+    response = jsonify({"success": False, "retry_after": delay,
+                        "error": f"Dispatcharr is limiting requests. Retry in {delay} seconds."})
+    response.headers["Retry-After"] = str(delay)
+    return response, 429
 
 
 def update_dispatcharr_config_response(
@@ -53,37 +81,43 @@ def update_dispatcharr_config_response(
         if api_key == "" and config_manager.get_api_key() and not data.get("clear_api_key"):
             api_key = None
 
-        success = config_manager.update_config(
-            base_url=base_url,
-            auth_mode=auth_mode,
-            username=username,
-            password=password,
-            api_key=api_key,
-            stream_fetch_page_size=stream_fetch_page_size,
-            stream_fetch_max_workers=stream_fetch_max_workers,
-        )
+        if (api_key is not None and config_manager.api_key_managed_externally() is True
+                or password is not None and config_manager.password_managed_externally() is True):
+            return jsonify({"error": "Update this secret in the container environment or secret file."}), 409
 
-        if not success:
-            return jsonify({"error": "Failed to save configuration"}), 500
+        # No worker may dispatch with a partially updated (URL, key) pair.
+        with gate.lock:
+            success = config_manager.update_config(
+                base_url=base_url,
+                auth_mode=auth_mode,
+                username=username,
+                password=password,
+                api_key=api_key,
+                stream_fetch_page_size=stream_fetch_page_size,
+                stream_fetch_max_workers=stream_fetch_max_workers,
+            )
 
-        if base_url is not None:
-            os.environ["DISPATCHARR_BASE_URL"] = base_url.strip()
-        if username is not None:
-            os.environ["DISPATCHARR_USER"] = username.strip()
-        if password is not None and not config_manager.password_managed_externally():
-            os.environ["DISPATCHARR_PASS"] = password
-        if api_key is not None and not config_manager.api_key_managed_externally():
-            os.environ["DISPATCHARR_API_KEY"] = api_key
+            if not success:
+                return jsonify({"error": "Failed to save configuration"}), 500
 
-        os.environ["DISPATCHARR_TOKEN"] = ""
+            if base_url is not None:
+                os.environ["DISPATCHARR_BASE_URL"] = base_url.strip()
+            if username is not None:
+                os.environ["DISPATCHARR_USER"] = username.strip()
+            # A UI secret in os.environ would become an external override on the next save.
+            os.environ["DISPATCHARR_TOKEN"] = ""
+            base = config_manager.get_base_url()
+            gate.connection_changed(base, verify_key=config_manager.get_auth_mode() == "api_key")
+            generation = gate.generation
+            _clear_token_validation_cache()
 
         if config_manager.is_configured():
             try:
                 logger.info("Dispatcharr credentials updated, triggering background UDI Manager initialize...")
                 udi = get_udi_manager()
                 threading.Thread(
-                    target=initialize_setup_data,
-                    kwargs={"udi": udi, "force_refresh": True, "on_initialized": on_initialized},
+                    target=_refresh_saved_connection,
+                    kwargs={"udi": udi, "base": base, "generation": generation, "on_initialized": on_initialized},
                     daemon=True,
                 ).start()
                 logger.info("UDI Manager initialization started in background")
@@ -103,6 +137,7 @@ def test_dispatcharr_connection_response(
     *,
     payload: Optional[Dict[str, Any]],
     get_dispatcharr_config: Callable[[], Any],
+    on_recovered: Optional[Callable[[], Any]] = None,
 ):
     """Test Dispatcharr connection with provided or existing credentials."""
     try:
@@ -128,17 +163,26 @@ def test_dispatcharr_connection_response(
                 )
 
             try:
+                saved = (test_base_url == config_manager.get_base_url()
+                         and config_manager.get_auth_mode() == "api_key"
+                         and test_api_key == config_manager.get_api_key())
+                paused = saved and gate.status(config_manager)["paused"]
                 probe_admin_access(
                     test_base_url,
-                    headers={
+                    headers=DispatcharrHeaders({
                         "Authorization": f"ApiKey {test_api_key}",
                         "X-API-Key": test_api_key,
                         "Accept": "application/json",
-                    },
+                    }, manual=True, preview=not saved),
                     get=requests.get,
                     timeout=10,
                 )
+                if paused and on_recovered and not gate.status(config_manager)["paused"]:
+                    _clear_token_validation_cache()
+                    on_recovered()
                 return jsonify({"success": True, "message": "Connection successful"})
+            except DispatcharrPaused:
+                return _throttled_response(test_base_url)
             except DispatcharrAccessError as exc:
                 return jsonify({"success": False, "code": exc.code, "error": str(exc)}), 403
             except requests.exceptions.Timeout:
@@ -154,6 +198,8 @@ def test_dispatcharr_connection_response(
             except requests.exceptions.ConnectionError:
                 return jsonify({"success": False, "error": "Could not connect to Dispatcharr. Please check the URL."}), 400
             except requests.exceptions.HTTPError as exc:
+                if exc.response.status_code == 429:
+                    return _throttled_response(test_base_url)
                 if exc.response.status_code == 401:
                     return jsonify({"success": False, "error": "Invalid API key"}), 401
                 return jsonify({"success": False, "error": f"HTTP error: {exc.response.status_code}"}), 400
@@ -175,9 +221,9 @@ def test_dispatcharr_connection_response(
         login_url = f"{test_base_url}/api/accounts/token/"
 
         try:
-            resp = requests.post(
-                login_url,
-                headers={"Content-Type": "application/json"},
+            resp = gate.send(
+                requests.post, login_url,
+                headers=DispatcharrHeaders({"Content-Type": "application/json"}, preview=True),
                 json={"username": test_username, "password": test_password},
                 timeout=10,
             )
@@ -188,13 +234,16 @@ def test_dispatcharr_connection_response(
             if token:
                 probe_admin_access(
                     test_base_url,
-                    headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+                    headers=DispatcharrHeaders({"Authorization": f"Bearer {token}", "Accept": "application/json"},
+                                               preview=True),
                     get=requests.get,
                     timeout=10,
                 )
                 return jsonify({"success": True, "message": "Connection successful"})
 
             return jsonify({"success": False, "error": "No token received from Dispatcharr"}), 400
+        except DispatcharrPaused:
+            return _throttled_response(test_base_url)
         except DispatcharrAccessError as exc:
             return jsonify({"success": False, "code": exc.code, "error": str(exc)}), 403
         except requests.exceptions.Timeout:
@@ -210,6 +259,8 @@ def test_dispatcharr_connection_response(
         except requests.exceptions.ConnectionError:
             return jsonify({"success": False, "error": "Could not connect to Dispatcharr. Please check the URL."}), 400
         except requests.exceptions.HTTPError as exc:
+            if exc.response.status_code == 429:
+                return _throttled_response(test_base_url)
             if exc.response.status_code == 401:
                 return jsonify({"success": False, "error": "Invalid username or password"}), 401
             return jsonify({"success": False, "error": f"HTTP error: {exc.response.status_code}"}), 400

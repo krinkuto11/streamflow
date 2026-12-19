@@ -79,6 +79,7 @@ describe('operatorHelpSections', () => {
     const shadowMonitor = operatorHelpSections.find(section => section.id === 'shadow-monitor')
     expect(shadowMonitor.items.join(' ')).toMatch(/Timing, cooldown, and switch-budget values/)
     expect(shadowMonitor.items.join(' ')).toMatch(/internal Continuous safeguards/)
+    expect(shadowMonitor.items.join(' ')).toContain('Max concurrent watchers')
     expect(shadowMonitor.items.join(' ')).toMatch(/Silent Audio/)
     expect(shadowMonitor.items.join(' ')).toMatch(/fMP4/)
     expect(shadowMonitor.items.join(' ')).toMatch(/MPEGTS/)
@@ -154,6 +155,11 @@ describe('operatorHelpSections', () => {
     }
 
     const setup = getOperatorHelpDetailTopic('setup')
+    const silence = getOperatorHelpDetailTopic('automation-periods').settings.find(setting => setting.name === 'Detect silent audio')
+    expect(silence.location).toContain('Settings -> Profiles -> Edit profile -> Stream Checking')
+    expect(silence.defaultValue).toContain('Report Only')
+    expect(silence.useWhen).toContain('Changelog')
+    expect(silence.risk).toContain('Allow Automatic Revive')
     expect(setup.settings.find(setting => setting.name === 'API_HOST').controlType).toBe('Container setting')
     expect(setup.settings.find(setting => setting.name === 'Startup cache readiness').controlType).toBe('Status/API')
 
@@ -287,6 +293,13 @@ describe('operatorHelpSections', () => {
     expect(shadowSettings.find(setting => setting.name === 'Watcher API Key').useWhen).toMatch(/reserved for Shadow/i)
     expect(shadowSettings.find(setting => setting.name === 'Watcher User Agent').defaultValue).toMatch(/TiviMate/i)
     expect(shadowSettings.find(setting => setting.name === 'Watcher User Agent').effect).toMatch(/unique marker/i)
+    expect(shadowSettings.find(setting => setting.name === 'Max concurrent watchers')).toMatchObject({
+      controlType: 'Visible UI setting',
+      defaultValue: '2 channels',
+      location: 'Shadow Monitor -> Configuration card -> Max concurrent watchers',
+      effect: expect.stringContaining('1 to 10'),
+      useWhen: expect.stringContaining('Watcher limit reached'),
+    })
     expect(shadowSettings.find(setting => setting.name === 'Viewer Grace').defaultValue).toBe('5 seconds')
     expect(shadowSettings.find(setting => setting.name === 'Viewer Grace').effect).toMatch(/real viewer disappears/i)
     expect(shadowSettings.find(setting => setting.name === 'Viewer Grace').risk).toMatch(/provider\/profile capacity/i)
@@ -368,6 +381,7 @@ describe('operatorHelpSections', () => {
     )
 
     expect(references.map(reference => `${reference.topicId}:${reference.settingName}`)).toEqual([
+      'automation-periods:Minimum Probe Completion (%)',
       'automation-periods:Provider Stream Cap',
       'automation-periods:Run all due periods',
       'automation-periods:Catch-up cap',

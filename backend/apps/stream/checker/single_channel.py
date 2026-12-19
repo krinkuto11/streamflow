@@ -7,10 +7,29 @@ from datetime import datetime
 from typing import Dict, List, Optional
 from apps.core.log_sanitizer import stream_ref
 from apps.stream.quality_report_fields import VISUAL_PROBE_REPORT_FIELDS
+from apps.stream.silence_policy import SILENT_AUDIO_REPORT_FIELDS
+from apps.stream.preflight_inspection import public_inspection
 from apps.core.stream_stats_utils import extract_stream_stats, format_stream_stats_for_display, calculate_channel_averages
 from .refresh_scope import _resolve_single_channel_m3u_refresh_scope
 
 logger = logging.getLogger("apps.stream.stream_checker_service")
+
+
+def _include_removed_silent_streams(details, checked):
+    """Keep the decision when Remove or a stream limit dropped the stream."""
+    removed = {
+        row["stream_id"]: row for row in checked
+        if row.get("silent_audio_confirmed") is True
+        and row.get("silent_audio_action") in ("demote", "remove")
+        and row.get("quality_reason_detail") == "silent_audio"
+        and row.get("stream_id") is not None
+    }
+    if removed:
+        for index, detail in enumerate(details):
+            current = removed.pop(detail["stream_id"], None)
+            if current is not None:
+                details[index] = current
+        details.extend(removed.values())
 
 
 class CheckerSingleChannelMixin:
@@ -964,6 +983,12 @@ class CheckerSingleChannelMixin:
                 'stream_details': [],
                 'skipped_streams': check_result.get('skipped_streams', []) if checking_enabled else [],
             }
+            if checking_enabled and profile_progress_context.get('run_mode') == 'teamarr_preflight':
+                # Keep the bounded public snapshot, including removed candidates and
+                # original measurement times, with the changelog's channel stats.
+                inspection = public_inspection(check_result.get('preflight_inspection'))
+                if inspection is not None:
+                    check_stats['preflight_inspection'] = inspection
 
             # Sort streams by persisted quality_score descending so the
             # highest-ranked streams (including any that were loop-probed)
@@ -1003,6 +1028,8 @@ class CheckerSingleChannelMixin:
                     'resolution': stream_stats.get('resolution', '0x0'),
                     'fps': stream_stats.get('source_fps', 0),
                     'video_codec': stream_stats.get('video_codec', 'N/A'),
+                    'audio_codec': stream_stats.get('audio_codec', 'N/A'),
+                    'audio_stream_present': stream_stats.get('audio_stream_present'),
                     'bitrate_kbps': stream_stats.get('ffmpeg_output_bitrate', 0),
                     'blank_probe_ran': stream_stats.get('blank_probe_ran', False),
                     'blank_detected': stream_stats.get('blank_detected', False),
@@ -1018,7 +1045,11 @@ class CheckerSingleChannelMixin:
                 if analyzed and analyzed.get('score') is not None:
                     score = analyzed.get('score')
                 else:
-                    score = self._calculate_stream_score(score_data)
+                    weights = (profile or {}).get('scoring_weights') or {}
+                    if weights.get('audio_codecs'):
+                        score = self._calculate_stream_score(score_data, scoring_weights=weights)
+                    else:
+                        score = self._calculate_stream_score(score_data)
 
                 # M3U account: use the name already resolved during the check
                 if analyzed and analyzed.get('m3u_account'):
@@ -1036,8 +1067,10 @@ class CheckerSingleChannelMixin:
                     'resolution': formatted_stats['resolution'],
                     'bitrate': formatted_stats['bitrate'],
                     'video_codec': formatted_stats['video_codec'],
+                    'audio_codec': formatted_stats['audio_codec'],
                     'fps': formatted_stats['fps'],
                     'score': score,
+                    'score_breakdown': ((analyzed or {}).get('score_breakdown') or score_data.get('score_breakdown')),
                     'm3u_account': m3u_account_name,
                     'hdr_format': extracted_stats.get('hdr_format')
                 }
@@ -1070,6 +1103,12 @@ class CheckerSingleChannelMixin:
                 for field in VISUAL_PROBE_REPORT_FIELDS:
                     if field in visual_source:
                         stream_detail[field] = visual_source.get(field)
+                # The audio probe runs independently of the visual probe. Never
+                # attribute an older Dispatcharr measurement to a new result.
+                if analyzed:
+                    for field in (*SILENT_AUDIO_REPORT_FIELDS, 'audio_health', 'provider_check'):
+                        if field in analyzed:
+                            stream_detail[field] = analyzed[field]
                 self._copy_bitrate_recheck_report_fields(stream_detail, analyzed)
 
                 # Loop detection: prefer in-memory analyzed dict (authoritative, always
@@ -1142,6 +1181,11 @@ class CheckerSingleChannelMixin:
                         stream_detail['quality_reason_detail'] = quality_reason_detail
 
                 check_stats['stream_details'].append(stream_detail)
+
+            if checking_enabled:
+                _include_removed_silent_streams(
+                    check_stats['stream_details'], check_result.get('checked_streams') or []
+                )
 
             abort_result = self._abort_channel_check_if_requested(
                 channel_id,

@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Any, Set
 import requests
 from apps.core import http_transport
+from apps.core.dispatcharr_gate import DispatcharrPaused
 from apps.core.retry_after import retry_after_seconds
 
 from apps.core.logging_config import setup_logging, log_api_request, log_api_response
@@ -169,7 +170,7 @@ class UDIFetcher:
             "slowest": slowest,
         }
         
-    def test_connection(self) -> bool:
+    def test_connection(self, *, fresh=False) -> bool:
         """Test connection to Dispatcharr API with short timeout.
         
         Returns:
@@ -183,7 +184,7 @@ class UDIFetcher:
             # Uses 5 second timeout in _validate_token
             headers = _get_auth_headers()
             if headers.get("X-API-Key") or headers.get("Authorization", "").startswith("ApiKey "):
-                return _validate_auth_headers(headers)
+                return _validate_auth_headers(headers, fresh=fresh)
             token = headers.get("Authorization", "").replace("Bearer ", "")
             return _validate_token(token)
         except Exception:
@@ -381,6 +382,8 @@ class UDIFetcher:
                 retryable = status_code in {429, 500, 502, 503, 504}
                 if retryable and attempt < GET_RETRY_ATTEMPTS:
                     delay = retry_after_seconds(e.response) if status_code in {429, 503} else None
+                    if delay is not None and delay > 60:
+                        return None  # The shared gate retains the full deadline.
                     if delay is None:
                         delay = GET_RETRY_BACKOFF_SECONDS * attempt
                     logger.warning(
@@ -390,6 +393,8 @@ class UDIFetcher:
                     time.sleep(delay)
                     continue
                 logger.error(f"Error fetching {url}: {e}")
+                return None
+            except DispatcharrPaused:
                 return None
             except requests.exceptions.RequestException as e:
                 self._record_request_timing(
@@ -452,6 +457,8 @@ class UDIFetcher:
                     resp.raise_for_status()
                     return resp.json()
             logger.error(f"Error POSTing to {url}: {e}")
+            return None
+        except DispatcharrPaused:
             return None
         except requests.exceptions.RequestException as e:
             self._record_request_timing(

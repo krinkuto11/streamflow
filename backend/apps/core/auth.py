@@ -10,7 +10,6 @@ imports (fetcher ← manager ← api_utils, both of which depend on auth).
 """
 
 import json
-import hashlib
 import os
 import threading
 import time
@@ -22,6 +21,7 @@ from dotenv import load_dotenv, set_key
 
 from apps.config.dispatcharr_config import get_dispatcharr_config
 from apps.core.logging_config import setup_logging, log_api_request, log_api_response
+from apps.core.dispatcharr_gate import DispatcharrHeaders, cache_identity, gate
 from apps.core.retry_after import retry_after_seconds
 from apps.core.dispatcharr_access import DispatcharrAccessError, probe_admin_access
 
@@ -62,16 +62,16 @@ def _validate_token(token: str) -> bool:
     if not token:
         return False
     return _validate_auth_headers(
-        {
+        DispatcharrHeaders({
             "Authorization": f"Bearer {token}",
             "Accept": "application/json",
             "Content-Type": "application/json",
-        },
+        }),
         cache_key=f"bearer:{token}",
     )
 
 
-def _validate_auth_headers(headers: Dict[str, str], cache_key: Optional[str] = None) -> bool:
+def _validate_auth_headers(headers: Dict[str, str], cache_key: Optional[str] = None, *, fresh=False) -> bool:
     """Return True if Dispatcharr accepts the provided auth headers."""
     base_url = _get_base_url()
     if not base_url or not headers:
@@ -81,11 +81,12 @@ def _validate_auth_headers(headers: Dict[str, str], cache_key: Optional[str] = N
     if not cache_key:
         return False
 
+    cache_key = cache_identity(f"{base_url}:{gate.generation}:{cache_key}")
     now = time.time()
     cached_time = _token_validation_cache.get(cache_key)
-    if cached_time is not None:
+    if not fresh and cached_time is not None:
         age = now - cached_time
-        if age < TOKEN_VALIDATION_TTL:
+        if age < TOKEN_VALIDATION_TTL and not gate.paused(base_url):
             logger.debug(f"Dispatcharr auth validation cached (age: {age:.1f}s)")
             return True
         logger.debug(f"Dispatcharr auth validation cache expired (age: {age:.1f}s)")
@@ -122,13 +123,15 @@ def _login() -> bool:
         if config.get_auth_mode() == 'api_key':
             return _login_once()
         identity = (config.get_base_url(), config.get_username(), config.get_password())
-        key = hashlib.sha256(repr(identity).encode('utf-8')).hexdigest()
+        key = cache_identity(repr(identity))
         if key != _login_retry_key:
             _login_retry_key = key
             _login_retry_deadline = 0.0
         wait = max(0.0, _login_retry_deadline - time.monotonic())
         if wait:
             logger.info('Waiting %.1f seconds before retrying throttled Dispatcharr login', wait)
+            if wait > 60:
+                return False
             time.sleep(wait)
         success = _login_once()
         if success:
@@ -163,9 +166,9 @@ def _login_once() -> bool:
     try:
         log_api_request(logger, "POST", login_url, json={"username": username, "password": "***"})
         start = time.time()
-        resp = requests.post(
-            login_url,
-            headers={"Content-Type": "application/json"},
+        resp = gate.send(
+            requests.post, login_url,
+            headers=DispatcharrHeaders({"Content-Type": "application/json"}, preview=True),
             json={"username": username, "password": password},
             timeout=10,
         )
@@ -213,26 +216,27 @@ def _get_auth_headers() -> Dict[str, str]:
 
     Raises RuntimeError if login fails or the token is missing after login.
     """
+    generation = gate.generation
     config = get_dispatcharr_config()
     if config.get_auth_mode() == "api_key":
         api_key = config.get_api_key()
         if not api_key:
             raise RuntimeError("Dispatcharr API key is not configured")
-        return {
+        return DispatcharrHeaders({
             "Authorization": f"ApiKey {api_key}",
             "X-API-Key": api_key,
             "Accept": "application/json",
             "Content-Type": "application/json",
-        }
+        }, generation=generation)
 
     current_token = os.getenv("DISPATCHARR_TOKEN")
 
     if current_token:
-        return {
+        return DispatcharrHeaders({
             "Authorization": f"Bearer {current_token}",
             "Accept": "application/json",
             "Content-Type": "application/json",
-        }
+        }, generation=generation)
 
     logger.info("DISPATCHARR_TOKEN not found — attempting login...")
     with _token_refresh_lock:
@@ -247,11 +251,11 @@ def _get_auth_headers() -> Dict[str, str]:
             else:
                 raise RuntimeError("Dispatcharr login failed — check DISPATCHARR_USER / DISPATCHARR_PASS")
 
-    return {
+    return DispatcharrHeaders({
         "Authorization": f"Bearer {current_token}",
         "Accept": "application/json",
         "Content-Type": "application/json",
-    }
+    }, generation=generation)
 
 
 def _refresh_token() -> bool:

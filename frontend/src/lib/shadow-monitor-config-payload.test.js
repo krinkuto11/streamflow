@@ -12,6 +12,8 @@ describe('shadow monitor config payload helpers', () => {
       sourceConfig: {
         config_revision: 17,
         enabled: true,
+        max_concurrent_watchers: 4,
+        channel_cooldown_seconds: 900,
         watcher_api_key: '',
       },
       configRevision: 17,
@@ -24,6 +26,8 @@ describe('shadow monitor config payload helpers', () => {
     })).toEqual({
       config_revision: 17,
       enabled: true,
+      max_concurrent_watchers: 4,
+      channel_cooldown_seconds: 900,
       watcher_api_key: '',
       expected_config_revision: 17,
       included_channel_ids: [10, 20],

@@ -25,6 +25,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional
 from apps.config.dispatcharr_config import get_dispatcharr_config
 from apps.core.api_utils import change_channel_stream
 from apps.core.atomic_json import atomic_write_json, load_json_with_backup
+from apps.core.dispatcharr_gate import gate
 from apps.core.exceptions import ConflictError, ValidationError
 from apps.core.logging_config import setup_logging
 from apps.core.secret_sources import external_secret_source, read_external_secret
@@ -180,6 +181,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "continuous_probe_interval_seconds": 120,
     "next_stream_pre_probe_enabled": False,
     "next_stream_pre_probe_duration_seconds": 8,
+    "demote_faulty_stream_on_switch": False,
     "confirmation_count": 2,
     "channel_cooldown_seconds": 300,
     "viewer_left_grace_seconds": 5,
@@ -331,6 +333,13 @@ def _ref(kind: str, value: Any) -> str:
     return f"{kind}-{digest}"
 
 
+def _coerce_strict_bool(value: Any) -> bool:
+    """Parse a boolean setting; strings like "false" or "0" are False."""
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return value is True or (type(value) is int and value == 1)
+
+
 def _coerce_int(value: Any, default: int, bounds: tuple[int, int]) -> int:
     try:
         parsed = int(value)
@@ -446,6 +455,7 @@ def normalize_config(payload: Optional[Dict[str, Any]], current: Optional[Dict[s
     config["loop_detection_enabled"] = bool(config.get("loop_detection_enabled"))
     config["persistent_watcher_enabled"] = bool(config.get("persistent_watcher_enabled"))
     config["next_stream_pre_probe_enabled"] = bool(config.get("next_stream_pre_probe_enabled"))
+    config["demote_faulty_stream_on_switch"] = _coerce_strict_bool(config.get("demote_faulty_stream_on_switch"))
     config["watch_mode"] = DEFAULT_CONFIG["watch_mode"]
     # The shadow monitor protects active viewers through Dispatcharr's local
     # channel proxy. It should not pause just because quality checks are active.
@@ -537,6 +547,7 @@ class ShadowBlankMonitorService:
         self._events: deque[Dict[str, Any]] = deque(maxlen=MAX_EVENTS)
         self._watched: Dict[str, Dict[str, Any]] = {}
         self._last_excluded_active_targets: List[Dict[str, Any]] = []
+        self._watcher_limit_skipped: List[Dict[str, Any]] = []
         self._watcher_absences: Dict[str, Dict[str, Any]] = {}
         self._viewer_absences: Dict[str, Dict[str, Any]] = {}
         self._viewer_left_finalized: Dict[str, Dict[str, Any]] = {}
@@ -599,6 +610,8 @@ class ShadowBlankMonitorService:
                 raise
         self._config = candidate
         self._config_revision = next_revision
+        # A previous scan cannot explain capacity under a different configuration.
+        self._watcher_limit_skipped = []
 
     def _save_config(self) -> None:
         """Persist the current config for compatibility with internal callers."""
@@ -762,6 +775,12 @@ class ShadowBlankMonitorService:
                 disallowed_cancel_events, watcher_sessions = (
                     self._detach_disallowed_targets_locked(candidate)
                 )
+                # The next scan rebuilds the selection. Don't report a count
+                # above the new limit while old workers wind down.
+                for key in list(self._watched)[candidate["max_concurrent_watchers"]:]:
+                    self._watched.pop(key)
+                    self._watcher_absences.pop(key, None)
+                    self._viewer_absences.pop(key, None)
                 cancel_events = list(dict.fromkeys(
                     cancel_events + disallowed_cancel_events
                 ))
@@ -1145,6 +1164,7 @@ class ShadowBlankMonitorService:
                 probe_cancel_events = list(self._probe_cancel_events.values())
                 self._service_stop_probe_events.update(probe_cancel_events)
                 self._watched = {}
+                self._watcher_limit_skipped = []
                 self._watcher_absences = {}
                 self._viewer_absences = {}
                 thread = self._thread
@@ -1170,6 +1190,18 @@ class ShadowBlankMonitorService:
         for session in watcher_sessions:
             self._terminate_persistent_watcher_session(session)
         return True
+
+    def get_viewer_snapshot(self):
+        """Read the client marker and dashboard context together, without diagnostics."""
+        with self._lock:
+            return self._config.get("watcher_user_agent") or "", {
+                "enabled": bool(self._config.get("enabled")),
+                "running": bool(self._thread and self._thread.is_alive()),
+                "dry_run": bool(self._config.get("dry_run")),
+                "watched_count": len(self._watched),
+                "watched_channels": [self._public_target(t) for t in self._watched.values()],
+                "last_event_type": self._events[0].get("type") if self._events else None,
+            }
 
     def get_status(self) -> Dict[str, Any]:
         with self._lock:
@@ -1201,6 +1233,7 @@ class ShadowBlankMonitorService:
                 "silent_audio_detection_enabled": bool(self._config.get("silent_audio_detection_enabled")),
                 "offline_image_detection_enabled": bool(self._config.get("offline_image_detection_enabled")),
                 "next_stream_pre_probe_enabled": bool(self._config.get("next_stream_pre_probe_enabled")),
+                "demote_faulty_stream_on_switch": bool(self._config.get("demote_faulty_stream_on_switch")),
                 "loop_detection_enabled": bool(self._config.get("loop_detection_enabled")),
                 "loop_probe_duration_seconds": int(self._config.get("loop_probe_duration_seconds") or 0),
                 "loop_switch_requires_pre_probe": LOOP_SWITCH_REQUIRES_PRE_PROBE,
@@ -1214,6 +1247,9 @@ class ShadowBlankMonitorService:
                 "last_error": self._last_error,
                 "watched_count": len(watched_channels),
                 "watched_channels": watched_channels,
+                "max_concurrent_watchers": self._config["max_concurrent_watchers"],
+                "watcher_limit_skipped_count": len(self._watcher_limit_skipped),
+                "watcher_limit_skipped_channels": [dict(row) for row in self._watcher_limit_skipped],
                 "excluded_active_count": len(excluded_active_channels),
                 "excluded_active_channels": excluded_active_channels,
                 "cooldowns": cooldowns,
@@ -1283,10 +1319,16 @@ class ShadowBlankMonitorService:
                 config,
                 include_channel_ids=include_channel_ids,
                 include_channel_uuids=include_channel_uuids,
+                apply_watcher_limit=True,
+                single_pass=force,
             )
+            with self._lock:
+                if not self._config_snapshot_is_current_locked(config):
+                    return self.get_status()
             if not force and self._stop_event.is_set():
                 with self._lock:
                     self._watched = {}
+                    self._watcher_limit_skipped = []
                     self._last_excluded_active_targets = []
                     self._watcher_absences = {}
                     self._viewer_absences = {}
@@ -1295,14 +1337,17 @@ class ShadowBlankMonitorService:
                 self._sync_persistent_watchers(targets, config)
             self._probe_targets(
                 udi,
-                targets[: config["max_concurrent_watchers"]],
+                targets,
                 config,
                 single_pass=force,
                 allow_orphaned_watcher_reprobe=force and bool(include_channel_ids or include_channel_uuids),
             )
             self._last_error = None
         except Exception as exc:
-            self._last_error = SHADOW_MONITOR_SCAN_ERROR_MESSAGE
+            with self._lock:
+                if self._config_snapshot_is_current_locked(config):
+                    self._watcher_limit_skipped = []
+                    self._last_error = SHADOW_MONITOR_SCAN_ERROR_MESSAGE
             logger.error(f"Shadow blank monitor scan failed: {exc}", exc_info=True)
         finally:
             if restore_stop_event:
@@ -1311,6 +1356,31 @@ class ShadowBlankMonitorService:
                         self._stop_event.set()
         return self.get_status()
 
+    def _select_watcher_targets_locked(self, targets, config, *, single_pass):
+        """Allocate one slot per channel across continuous probes and persistent watchers."""
+        limit = config["max_concurrent_watchers"]
+        candidates = {t["channel_uuid"]: t for t in targets}
+        busy = self._active_probes.union(self._persistent_watchers)
+        # A probe from a previous scan may still be shutting down. Manual
+        # scans never retire persistent sessions, even outside the scan scope.
+        pinned = busy if single_pass else self._active_probes
+        reserved = pinned - candidates.keys()
+        available = max(0, limit - len(reserved))
+
+        # A running probe occupies its slot through viewer grace. For free
+        # slots prefer real viewers and avoid restarting a healthy watcher.
+        ordered = sorted(candidates.values(), key=lambda t: (
+            t["channel_uuid"] not in pinned,
+            not t.get("real_client_count"),
+            t["channel_uuid"] not in busy,
+        ))
+        self._watcher_limit_skipped = [
+            {key: t.get(key) for key in ("channel_id", "channel_ref", "channel_name")}
+            for t in ordered[available:]
+            if t.get("real_client_count") and not t.get("viewer_left_grace_active")
+        ]
+        return ordered[:available]
+
     def discover_active_targets(
         self,
         udi: Any,
@@ -1318,6 +1388,8 @@ class ShadowBlankMonitorService:
         *,
         include_channel_ids: Any = None,
         include_channel_uuids: Any = None,
+        apply_watcher_limit: bool = False,
+        single_pass: bool = False,
     ) -> List[Dict[str, Any]]:
         proxy_status = udi.get_proxy_status() or {}
         channels = udi.get_channels() if hasattr(udi, "get_channels") else []
@@ -1734,15 +1806,16 @@ class ShadowBlankMonitorService:
                     scope_config,
                 )[0]
             ]
-            watched = {
-                channel_uuid: target
-                for channel_uuid, target in watched.items()
-                if self._target_allowed_by_config_locked(
-                    channel_uuid,
-                    target,
-                    scope_config,
-                )[0]
-            }
+            if apply_watcher_limit:
+                if not self._config_snapshot_is_current_locked(config) or self._stop_event.is_set():
+                    return []
+                targets = self._select_watcher_targets_locked(
+                    targets, config, single_pass=single_pass,
+                )
+            else:
+                # Direct discovery callers request the complete eligible set.
+                self._watcher_limit_skipped = []
+            watched = {target["channel_uuid"]: dict(target) for target in targets}
             next_absences = {
                 channel_uuid: absence
                 for channel_uuid, absence in next_absences.items()
@@ -1978,7 +2051,9 @@ class ShadowBlankMonitorService:
                 self._record_event("quality_check_active", target, {})
                 continue
 
-            with self._lock:
+            # Serialize admission with the launch and registration of a
+            # persistent watcher, which temporarily releases the state lock.
+            with self._config_mutation_lock, self._lock:
                 if not self._config_snapshot_is_current_locked(config):
                     continue
                 allowed, _reason = self._target_allowed_by_config_locked(
@@ -1989,6 +2064,9 @@ class ShadowBlankMonitorService:
                 if not allowed:
                     continue
                 if channel_uuid in self._active_probes:
+                    continue
+                # A manual scan may overlap the worker after discovery.
+                if not self._watcher_slot_available_locked(channel_uuid):
                     continue
                 cancel_event = threading.Event()
                 self._active_probes.add(channel_uuid)
@@ -2590,7 +2668,8 @@ class ShadowBlankMonitorService:
             self._handle_viewer_left_or_grace(channel_uuid, target, config, fresh_status)
             return
 
-        fresh_stream_id = self._extract_stream_id(fresh_status) or target.get("stream_id")
+        reported_stream_id = self._extract_stream_id(fresh_status)
+        fresh_stream_id = reported_stream_id or target.get("stream_id")
         guard_details = self._watcher_recovery_guard_details(
             channel_uuid,
             target,
@@ -2770,6 +2849,26 @@ class ShadowBlankMonitorService:
         switch_details["origin_stream_ref"] = switch_event_target["stream_ref"]
 
         switch_details["switch_channel_ref"] = _ref("channel", channel_uuid)
+        # Verification may take tens of seconds. Keep the order seen at the
+        # switch so the later channel read can detect concurrent edits.
+        assignment = None
+        generation = gate.generation
+        demote = (
+            config.get("demote_faulty_stream_on_switch")
+            and origin_stream_source != "dispatcharr_proxy_status_stale_unresolved"
+        )
+        if demote and reported_stream_id is not None:
+            try:
+                channel = udi.get_channel_by_id(switch_event_target["channel_id"])
+                if (
+                    channel
+                    and channel.get("id") == switch_event_target["channel_id"]
+                    and channel.get("uuid") == channel_uuid
+                ):
+                    assignment = list(channel.get("streams") or [])
+            except Exception:
+                # Missing metadata must not prevent recovery of live playback.
+                logger.warning("Cannot snapshot stream order for %s", switch_details["switch_channel_ref"])
         # Dispatcharr's change_stream route is UUID-based even though proxy
         # status also carries StreamFlow's numeric channel id.
         switch_channel_id = channel_uuid or target.get("channel_id")
@@ -2812,6 +2911,26 @@ class ShadowBlankMonitorService:
             verification_details = dict(verification_details)
             verification_details.pop("accepted", None)
             switch_details.update(verification_details)
+        if success and demote:
+            # Proxy output can recover without a confirmed change to the
+            # requested ID. That is a playback success, but not proof that
+            # the origin stream is no longer the active source.
+            switch_details["origin_stream_demoted"] = bool(
+                observed_stream_id == alternative
+                and assignment
+                and alternative in assignment
+                and alternative != event_origin_stream_id
+                and self._demote_faulty_stream(
+                    switch_event_target.get("channel_id"),
+                    event_origin_stream_id,
+                    reason,
+                    channel_uuid=channel_uuid,
+                    target=target,
+                    config=config,
+                    expected_stream_ids=assignment,
+                    generation=generation,
+                )
+            )
         self._record_event(
             "switch_success" if success else "switch_failed",
             switch_event_target,
@@ -2820,6 +2939,84 @@ class ShadowBlankMonitorService:
                 "post_switch_verification": bool(success),
             },
         )
+
+    def _demote_faulty_stream(
+        self,
+        channel_id: Any,
+        stream_id: Any,
+        reason: str,
+        *,
+        channel_uuid: Any,
+        target: Dict[str, Any],
+        config: Dict[str, Any],
+        expected_stream_ids: List[int],
+        generation: int,
+    ) -> bool:
+        """Move the stream the monitor switched away from to the end of the channel.
+
+        The next tune of the channel then no longer starts on the faulty
+        stream. The stream is never removed, so a later quality check can
+        promote it again once it recovers. The configuration, scope and
+        cancellation are re-checked immediately before the write, and the write
+        is refused if Dispatcharr's channel is not the one that was switched
+        (UUID check). Returns True when Dispatcharr confirms the new order.
+        """
+        if not channel_uuid or any(type(sid) is not int or sid <= 0 for sid in (channel_id, stream_id)):
+            return False
+
+        def still_allowed() -> bool:
+            with self._config_mutation_lock:
+                with self._lock:
+                    snapshot_is_current = self._config_snapshot_is_current_locked(config)
+                    allowed, _reason = self._target_allowed_by_config_locked(
+                        channel_uuid,
+                        target,
+                        self._config,
+                    )
+                    still_enabled = bool(self._config.get("demote_faulty_stream_on_switch"))
+                    dry_run = bool(self._config.get("dry_run"))
+                    cancelled = self._probe_cancelled(config)
+                    same_channel = (
+                        target.get("channel_id") == channel_id
+                        and target.get("channel_uuid") == channel_uuid
+                    )
+            return bool(
+                snapshot_is_current and allowed and still_enabled and not dry_run and not cancelled
+                and same_channel and generation == gate.generation
+            )
+
+        try:
+            from apps.core.api_utils import move_channel_stream_to_end
+
+            if not still_allowed():
+                return False
+            # Dispatcharr I/O runs outside the monitor's locks so a slow
+            # Dispatcharr cannot hold up switches on other channels, config
+            # saves or shutdown. The config is checked again right before the
+            # write.
+            demoted = bool(move_channel_stream_to_end(
+                channel_id,
+                stream_id,
+                expected_channel_uuid=channel_uuid,
+                expected_stream_ids=expected_stream_ids,
+                before_write=still_allowed,
+            ))
+            if demoted:
+                logger.info(
+                    "Shadow monitor moved faulty %s to the end of %s after %s",
+                    _ref("stream", stream_id),
+                    _ref("channel", channel_id),
+                    reason,
+                )
+            return demoted
+        except Exception as exc:
+            logger.warning(
+                "Shadow monitor could not demote faulty %s on %s: %s",
+                _ref("stream", stream_id),
+                _ref("channel", channel_id),
+                exc,
+            )
+            return False
 
     def _switch_stream_with_config_fence(
         self,
@@ -4253,6 +4450,10 @@ class ShadowBlankMonitorService:
             return count - 1
         return count
 
+    def _watcher_slot_available_locked(self, channel_uuid: str) -> bool:
+        busy = self._active_probes.union(self._persistent_watchers)
+        return channel_uuid in busy or len(busy) < self._config["max_concurrent_watchers"]
+
     def _start_persistent_watcher(
         self,
         channel_uuid: str,
@@ -4280,6 +4481,7 @@ class ShadowBlankMonitorService:
                     snapshot_is_current
                     and allowed
                     and self._persistent_watcher_expected(config)
+                    and self._watcher_slot_available_locked(channel_uuid)
                     and not self._stop_event.is_set()
                 )
             if not eligible:
@@ -4319,7 +4521,10 @@ class ShadowBlankMonitorService:
                     target,
                     self._config,
                 )
-                if not snapshot_is_current or not allowed or self._stop_event.is_set():
+                if (
+                    not snapshot_is_current or not allowed or self._stop_event.is_set()
+                    or not self._watcher_slot_available_locked(channel_uuid)
+                ):
                     registered = False
                 else:
                     self._persistent_watchers[channel_uuid] = session
@@ -6038,9 +6243,14 @@ class ShadowBlankMonitorService:
             value = current.get("id") or current.get("stream_id")
         elif value is None:
             value = current
+        # A malformed status must not identify an unrelated stream by
+        # truncating a float or treating a boolean as ID 1.
+        if type(value) is not int and not (isinstance(value, str) and value.isdecimal()):
+            return None
         try:
-            return int(value) if value is not None else None
-        except (TypeError, ValueError):
+            stream_id = int(value)
+            return stream_id if stream_id > 0 else None
+        except ValueError:
             return None
 
     @staticmethod

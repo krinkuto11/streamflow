@@ -30,17 +30,47 @@ Profiles live in `automation_config.json` under `profiles`. A profile has three 
 - `enabled` — run the M3U refresh step
 - `playlists` — list of playlist IDs to update (empty = all)
 
+### Playlist refresh protection
+
+If Dispatcharr may have accepted a refresh start but its HTTP reply is lost,
+StreamFlow stores that uncertainty in its database before allowing any further
+start. The protection survives restarts and applies to automatic, manual,
+single-channel and bulk refresh requests for the same Dispatcharr account.
+Other accounts can still refresh. A failed run can remain due without sending
+another POST for the protected account.
+
+Inspect unresolved starts under **Settings → Scheduling → Playlist refresh
+protection**. Select **Reload refresh status** to read the current account
+status directly from Dispatcharr. A successful or idle live-import status does
+not establish completion of the separately queued VOD work in Dispatcharr 0.33.
+
+After verifying in Dispatcharr that both the live import and any VOD tasks have
+finished or stopped, select the confirmation checkbox and **Allow future
+refreshes**. This removes protection for that specific start; it does not trigger
+a refresh. The action is rejected while a current start request may still be
+in flight, Dispatcharr reports a busy account, its status is unavailable, or
+the displayed attempt has changed. Protection does not expire automatically.
+
+The HTTP start acknowledgement still has a 30-second timeout (backend-only).
+Refresh-completion monitoring has a separate timeout; increasing that wait or
+switching **Settings → Scheduling → Automation Run Policy → Retry failed M3U
+providers** off does not resolve an ambiguous start. To let Dispatcharr own the
+schedule while investigating, disable **Settings → Profiles → edit profile →
+Playlist Updating** for the affected profile.
+
 ### `stream_matching`
 
 ```json
 {
   "enabled": true,
-  "validate_existing_streams": false
+  "validate_existing_streams": false,
+  "preserve_custom_streams": false
 }
 ```
 
 - `enabled` — run the stream matching step
 - `validate_existing_streams` — when `true`, remove streams currently assigned to the channel if they no longer match any of the channel's patterns
+- `preserve_custom_streams` — when `true`, custom streams (`is_custom`), such as a fallback stream added by a Dispatcharr plugin, are never removed by validation or by the stream checker (dead-stream removal, stream limit and quality reordering). They are kept at the end of the channel's stream list
 
 ### `stream_checking`
 
@@ -71,6 +101,17 @@ Profiles live in `automation_config.json` under `profiles`. A profile has three 
 | `min_bitrate`       | Discard streams below this bitrate (kbps)                             |
 | `require_hdr`       | `"any"` / `"hdr"` / `"sdr"`                                           |
 | `blank_check_enabled` | Run blank-screen detection during the quality probe                 |
+| `require_audio_track` | Mark streams low quality when the probe finds video but no audio track (default `false`) |
+| `silent_audio_check_enabled` | Decode all audio tracks during normal quality checks (default `false`) |
+| `silent_audio_noise_db` | Quiet level in dB, integer −90 to −20 (default −50) |
+| `silent_audio_min_duration_seconds` | Minimum continuous quiet interval, 1–120 whole seconds (default 10) |
+| `silent_audio_ratio_threshold` | Required share on every track, 0.01–1 (default 0.9, shown as 90% in the UI) |
+| `silent_audio_confirmations` | Required consecutive fresh measurements, integer 1–10 (default 2) |
+| `silent_audio_action` | [Silent audio policy](stream-checking.md#silent-audio) with `report_only` (default), `demote`, or `remove`. The last option can remove confirmed streams even when general dead stream removal is disabled. |
+| `audio_health_enabled` | Enable [Audio health](stream-checking.md#audio-health) reports during fresh Quality Checks (default `false`) |
+| `audio_health_stereo_enabled` | Check stereo tracks for a silent left or right channel (default `true` when Audio health is on) |
+| `audio_health_levels_enabled` | Report mean and peak levels in dBFS (default `true` when Audio health is on) |
+| `audio_health_lufs_enabled` | Also report integrated sample loudness in LUFS (default `false`) |
 | `m3u_priority`      | Ordered list of M3U account IDs; earlier IDs have higher playlist rank |
 | `m3u_priority_mode` | Stream ordering mode: `"absolute"`, `"same_resolution"`, `"playlist_score"`, `"score_playlist"`, `"equal"`, or `"quality"` |
 | `grace_period`      | If `true`, skip recently-checked streams within the grace window      |
@@ -98,6 +139,20 @@ Controls how quality dimensions are weighted when scoring streams. Values should
   "prefer_h265": true
 }
 ```
+
+Open **Settings ? Profiles**, edit a profile and choose **Stream Checking ? Stream Quality Scoring**.
+**Apply sports preset** sets the FPS, resolution, bitrate and codec weights to 40%, 35%, 15% and 10%.
+It sets the full-points targets to 50 fps and 8000 kbps, gives AV1 full codec points and sets the HDR weight to zero.
+You can edit these values before saving. Choose **M3U Priority Settings ? Priority Mode ? Score Only** to rank directly by the resulting score.
+
+**Measure and score video startup time** opens one additional connection within the existing provider slot.
+It measures milliseconds from launching FFmpeg to receiving its first decoded video frame.
+The default target is 3000 ms. Below the target the score is unchanged. Above it the score is multiplied by
+`1 - 0.25 ? (1 - target / measured time)`. A missing measurement has no effect on the score.
+
+Expand a measured score in **Stream Checker**, **Changelog** or **Teamarr Preflight** for its components and sort order.
+Bits per pixel per frame uses the measured stream bitrate divided by width, height and frame rate.
+It is a diagnostic for comparing measurements. It does not determine sharpness or identify an upscale.
 
 ---
 
@@ -156,6 +211,8 @@ Each channel can have multiple periods, each with a different profile:
 ```
 
 Configured from the UI under **Scheduling → Channels**.
+
+Each scheduled run matches, validates, and checks channels assigned to the periods selected for that run. If several selected periods include the same channel, StreamFlow uses the highest-priority one that enables each phase. For example, the quality check uses the stream limit and ordering from the period selected for checking. Equal priorities are resolved by the lower period ID.
 
 ---
 

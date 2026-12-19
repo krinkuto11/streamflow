@@ -1,7 +1,8 @@
 """Inventory responsibilities for the shared StreamCheckerService instance."""
 
 import logging
-from typing import Any, Callable, Dict, List, Optional
+from apps.core.provider_profile_access import checking_accounts
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 logger = logging.getLogger("apps.stream.stream_checker_service")
 
@@ -9,7 +10,11 @@ logger = logging.getLogger("apps.stream.stream_checker_service")
 class CheckerInventoryMixin:
     def _preflight_source_is_dead(self, stream, udi, accounts):
         """A newer failure on any active credential route invalidates reuse."""
-        urls = {stream.get('url')}
+        access = None
+        if getattr(type(udi), 'supports_provider_profile_access', False) is True:
+            access = udi.get_provider_profile_access()
+        urls = {stream.get('url')} if access is None or access.allowed_ids is None else set()
+        accounts = checking_accounts(udi, accounts)
         account_id = self._get_stream_m3u_account_id(stream)
         for account in accounts:
             if str(account.get('id')) != str(account_id):
@@ -131,6 +136,73 @@ class CheckerInventoryMixin:
 
 
     @staticmethod
+    def _custom_stream_ids(streams: List[Dict[str, Any]]) -> List[int]:
+        """Return assigned custom stream IDs (``is_custom``), in channel order."""
+        ids: List[int] = []
+        for stream in streams or []:
+            if not isinstance(stream, dict) or not stream.get('is_custom'):
+                continue
+            try:
+                ids.append(int(stream.get('id')))
+            except (TypeError, ValueError):
+                continue
+        return ids
+
+
+    def _split_preserved_custom_streams(
+        self,
+        streams: List[Dict[str, Any]],
+        enabled: bool,
+    ) -> Tuple[List[Dict[str, Any]], List[int]]:
+        """Separate preserved custom streams from the streams the checker evaluates.
+
+        With ``stream_matching.preserve_custom_streams`` on, custom streams (for
+        example a fallback/slate added by a Dispatcharr plugin) must not be probed,
+        scored, marked dead or counted against the stream limit. They are returned
+        separately so the write-back can append them after the real streams.
+        Any stale dead marker left from an earlier run is cleared so no other write
+        path can drop them.
+        """
+        if not enabled:
+            return streams, []
+        custom_ids = self._custom_stream_ids(streams)
+        if not custom_ids:
+            return streams, []
+        custom_set = set(custom_ids)
+        normal_streams = []
+        for stream in streams:
+            try:
+                is_preserved = int(stream.get('id')) in custom_set
+            except (AttributeError, TypeError, ValueError):
+                is_preserved = False
+            if not is_preserved:
+                normal_streams.append(stream)
+                continue
+            url = stream.get('url')
+            tracker = getattr(self, 'dead_streams_tracker', None)
+            if url and tracker is not None and tracker.is_dead(url):
+                tracker.mark_as_alive(url)
+        return normal_streams, custom_ids
+
+
+    @staticmethod
+    def _append_custom_stream_ids(
+        reordered_ids: List[int],
+        custom_stream_ids: List[int],
+    ) -> List[int]:
+        """Return ``reordered_ids`` without custom streams, then custom streams last.
+
+        Used when a profile enables ``stream_matching.preserve_custom_streams`` so a
+        fallback stream added by a Dispatcharr plugin is never probed away, cut by
+        the stream limit or re-ranked above real streams.
+        """
+        custom = set(custom_stream_ids or [])
+        if not custom:
+            return list(reordered_ids)
+        return [sid for sid in reordered_ids if sid not in custom] + list(custom_stream_ids)
+
+
+    @staticmethod
     def _limit_write_back_stream_ids(
         stream_ids: List[int],
         stream_limit: int,
@@ -199,6 +271,7 @@ class CheckerInventoryMixin:
         stream_limit: int,
         provider_stream_limit: int,
         dead_stream_ids: set,
+        fallback_stream_ids: Optional[set] = None,
     ) -> List[Dict]:
         """Apply assignment limits after scoring, reserving active viewers."""
         if stream_limit <= 0:
@@ -212,6 +285,14 @@ class CheckerInventoryMixin:
         candidate_ids = self._merge_protected_stream_order(
             current_stream_ids, candidate_ids, protected_stream_ids,
         )
+        if fallback_stream_ids:
+            # Provider diversity is a soft preference. Fill from usable sources
+            # before using a retained failure to introduce another provider.
+            usable = [sid for sid in candidate_ids if sid not in fallback_stream_ids or sid in protected_stream_ids]
+            if len(usable) >= stream_limit:
+                candidate_ids = usable
+            else:
+                protected_stream_ids = protected_stream_ids.union(usable)
         selected = set(self._limit_write_back_stream_ids(
             candidate_ids, stream_limit, protected_stream_ids,
             provider_stream_limit=provider_stream_limit,
@@ -319,6 +400,8 @@ class CheckerInventoryMixin:
             return False
 
         try:
+            if getattr(type(udi), 'supports_provider_profile_access', False) is True:
+                udi.get_provider_profile_access(force=True)
             limiter.udi_manager = udi
         except Exception as exc:
             logger.error(

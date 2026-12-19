@@ -5,11 +5,35 @@ Stream Monitoring is a live health tracking system that runs independently of th
 
 ---
 
+## Playback Stability
+
+Open **Settings → Monitoring → Playback Stability** to see recorded playback history.
+The **Provider** column next to **Stream source** shows the current Dispatcharr M3U
+account name and ID, for example `North (3)`. If the name is unavailable, the table
+shows `Unknown (3)`. A dash means the source has no usable account ID.
+
+Search by stream name, provider name or account ID. Include the parentheses
+to distinguish `(3)` from `(30)`. Search ignores case and covers the
+entire retained history, including sources on other pages.
+
+Select a column heading to sort, then select it again to reverse the order.
+**Stability** starts with the lowest measured score. **Not enough data** stays
+below measured scores in either direction, including a measured 0%.
+The table shows up to 50 sources per page and keeps your search and sort
+while refreshing. **Reset view** clears the search and shows the most recent
+sources first. These controls only affect the table.
+
 ## 1. FFmpeg Router & Sidecars
 The system employs an efficient "Main + Sidecar" architecture for each monitored stream:
 
 - **Main Monitor (`backend/apps/stream/ffmpeg_stream_monitor.py`)**: Captures high-level telemetry like bitrate, FPS, and speed. It uses health monitoring outputs to detect buffering or terminal failures.
 - **Sidecar Detectors**: Specialized processes spawned alongside the main monitor to perform computationally intensive tasks without blocking the telemetry loop.
+
+The loop detector needs a live primary monitor and a valid local UDP port.
+Quarantining a stream or restarting its monitor stops both FFmpeg processes.
+Stopping a session or the monitoring service also releases its detectors.
+If FFmpeg ignores the initial termination request, StreamFlow kills it and
+waits for the process to exit before releasing the pipes.
 
 ### Sidecar Mechanism Workflow
 ```mermaid

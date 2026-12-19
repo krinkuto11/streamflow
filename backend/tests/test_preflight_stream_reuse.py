@@ -67,6 +67,16 @@ def seed(evidence):
     return run
 
 
+def test_silence_requires_new_measurements_and_disabled_defaults_keep_cached_evidence(evidence):
+    seed(evidence)
+    checking = evidence["profile"]["stream_checking"]
+    checking.update(silent_audio_check_enabled=False, silent_audio_confirmations=2)
+    checking.update(audio_health_enabled=False, audio_health_lufs_enabled=True)
+    assert evidence["prepare"]().target_ids == []
+    checking["silent_audio_check_enabled"] = True
+    assert evidence["prepare"]() is None
+
+
 def test_default_off_and_manual_force_never_reuse(evidence):
     assert normalize_config({})["skip_known_good_streams"] is False
     assert normalize_config({"skip_known_good_streams": "false"})["skip_known_good_streams"] is False

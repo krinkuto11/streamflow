@@ -101,6 +101,7 @@ def get_m3u_accounts_response(
     *,
     get_m3u_accounts: Callable[[], Any],
     has_custom_streams: Callable[[], bool],
+    for_profile: bool = False,
 ):
     """Handle retrieval of active M3U accounts with custom-account filtering."""
     try:
@@ -118,7 +119,14 @@ def get_m3u_accounts_response(
                 if account.get("name", "").lower() != "custom"
             ]
 
-        return jsonify({"accounts": accounts, "global_priority_mode": "disabled"})
+        payload = {"accounts": accounts, "global_priority_mode": "disabled"}
+        if for_profile:
+            from apps.stream.provider_checks import current_provider_choices
+            from apps.udi.fetcher import UDIFetcher
+            choices, scope = current_provider_choices(UDIFetcher)
+            payload["provider_accounts"] = choices
+            payload["provider_scope"] = scope
+        return jsonify(payload)
     except Exception as exc:
         logger.error(f"Error fetching M3U accounts: {exc}")
         return jsonify({"error": "Internal Server Error"}), 500

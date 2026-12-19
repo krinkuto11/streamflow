@@ -1,5 +1,7 @@
 """Shared, secret-free checks for Dispatcharr's administration permission."""
 
+from apps.core.dispatcharr_gate import gate
+
 ADMIN_REQUIRED_MESSAGE = (
     "StreamFlow requires a Dispatcharr administrator (user level 10 or higher). "
     "Use an administrator API key or account so provider URLs and stream updates are available."
@@ -25,7 +27,7 @@ def require_admin_user(payload):
 
 
 def probe_admin_access(base_url, headers, *, get, timeout=10):
-    response = get(
+    response = gate.send(get,
         f"{base_url.rstrip('/')}/api/accounts/users/me/",
         headers=headers,
         timeout=timeout,
@@ -35,5 +37,10 @@ def probe_admin_access(base_url, headers, *, get, timeout=10):
         payload = response.json()
     except ValueError:
         payload = None
-    require_admin_user(payload)
+    try:
+        require_admin_user(payload)
+    except DispatcharrAccessError as exc:
+        if exc.code == "dispatcharr_admin_required" and headers.get("X-API-Key"):
+            gate.reject(base_url.rstrip("/"), headers, "admin_required")
+        raise
     return payload

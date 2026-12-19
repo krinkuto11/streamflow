@@ -1,5 +1,6 @@
 from unittest.mock import Mock
 from datetime import datetime, timedelta
+from pathlib import Path
 import threading
 
 from apps.automation.automated_stream_manager import AutomatedStreamManager
@@ -190,6 +191,8 @@ def test_connectivity_retry_resumes_quality_without_provider_refresh_or_matching
         lambda: stream_checker,
     )
 
+    # This retry belongs to the SQL-backed scheduler, even when tests store files elsewhere.
+    monkeypatch.setattr("apps.automation.automated_stream_manager.CONFIG_DIR", Path("/app/data"))
     manager.run_automation_cycle(forced=False)
 
     manager.refresh_playlists.assert_not_called()

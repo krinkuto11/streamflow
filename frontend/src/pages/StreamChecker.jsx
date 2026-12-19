@@ -1,4 +1,9 @@
-import { useState, useEffect, useRef } from 'react'
+import { StreamScore } from '@/components/StreamScore.jsx'
+import { ProviderCheckResult } from '@/components/ProviderCheckResult.jsx'
+import { SilentAudioResult } from '@/components/SilentAudioResult.jsx'
+import { AudioHealthResult } from '@/components/AudioHealthResult.jsx'
+import { NetworkText, useNetworkText } from '@/components/NetworkPrivacy.jsx'
+import { useState, useEffect, useReducer, useRef } from 'react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
 import { Button } from '@/components/ui/button.jsx'
 import { Badge } from '@/components/ui/badge.jsx'
@@ -22,6 +27,7 @@ import { getExternalStaleDiagnosticsDisplay } from '@/lib/external-stale-diagnos
 import { getQueueEtaDisplay } from '@/lib/queue-eta-display.js'
 import { getCurrentProgressDisplay } from '@/lib/stream-checker-progress-display.js'
 import { loadStreamCheckerPoll } from '@/lib/stream-checker-poll.js'
+import { streamCheckerConfigReducer } from '@/lib/stream-checker-config.js'
 import { selectParallelCheckProgress } from '@/lib/parallel-check-progress.js'
 import { getHardwareAnalysisPathDisplay, getHardwareOperatorNote, getHardwareRuntimeDeviceLabel } from '@/lib/hardware-status-display.js'
 import {
@@ -58,17 +64,19 @@ const DEAD_STREAMS_PER_PAGE = 20
 const PAGINATION_MAX_VISIBLE_PAGES = 5
 
 export default function StreamChecker() {
+  const privateText = useNetworkText()
   const [status, setStatus] = useState(null)
   const [ordinaryProgress, setProgress] = useState(null)
   const [selectedCheckChannel, setSelectedCheckChannel] = useState(null)
   const parallelChecks = status?.parallel_checks || []
   const progress = selectParallelCheckProgress(parallelChecks, ordinaryProgress, selectedCheckChannel)
-  const [config, setConfig] = useState(null)
+  const [{ config, draft }, dispatchConfig] = useReducer(streamCheckerConfigReducer, { config: null, draft: null })
   const [hardwareStatus, setHardwareStatus] = useState(null)
   const [loading, setLoading] = useState(true)
   const [actionLoading, setActionLoading] = useState('')
-  const [configEditing, setConfigEditing] = useState(false)
-  const [editedConfig, setEditedConfig] = useState(null)
+  const configEditing = draft !== null
+  const editedConfig = draft ?? config
+  const cancelConfigEdit = () => dispatchConfig({ type: 'cancel' })
   const [deadStreams, setDeadStreams] = useState([])
   const [deadStreamsLoading, setDeadStreamsLoading] = useState(false)
   const [deadStreamsPagination, setDeadStreamsPagination] = useState({
@@ -111,9 +119,7 @@ export default function StreamChecker() {
       }
       if (progressResult.status === 'fulfilled') setProgress(progressResult.value.data)
       if (configResult?.status === 'fulfilled') {
-        const nextConfig = configResult.value.data
-        setConfig(nextConfig)
-        setEditedConfig(previous => previous ?? nextConfig)
+        dispatchConfig({ type: 'loaded', config: configResult.value.data })
       }
       if (hardwareResult?.status === 'fulfilled') setHardwareStatus(hardwareResult.value.data)
       if (!queueStartInitialized && configResult?.status === 'fulfilled' && configResult.value.data?.queue) {
@@ -156,11 +162,7 @@ export default function StreamChecker() {
   }
 
   const mergeQueueStartConfig = (queueUpdate) => {
-    const merge = (current) => current
-      ? { ...current, queue: { ...(current.queue || {}), ...queueUpdate } }
-      : current
-    setConfig(merge)
-    setEditedConfig(merge)
+    dispatchConfig({ type: 'queueSaved', queue: queueUpdate })
   }
 
   const persistQueueStart = async (nextMode, nextChannelId = queueStartChannelId) => {
@@ -244,15 +246,16 @@ export default function StreamChecker() {
   const handleSaveConfig = async () => {
     try {
       setActionLoading('save-config')
-      await streamCheckerAPI.updateConfig(editedConfig)
+      const { data } = await streamCheckerAPI.updateConfig(editedConfig)
+      const savedConfig = data.config ?? editedConfig
+      dispatchConfig({ type: 'saved', config: savedConfig })
       toast({
         title: "Success",
         description: "Configuration saved successfully"
       })
-      setConfigEditing(false)
-      setQueueStartMode(editedConfig?.queue?.start_mode || 'first')
-      if (editedConfig?.queue?.start_channel_id !== null && editedConfig?.queue?.start_channel_id !== undefined) {
-        setQueueStartChannelId(String(editedConfig.queue.start_channel_id))
+      setQueueStartMode(savedConfig.queue?.start_mode || 'first')
+      if (savedConfig.queue?.start_channel_id != null) {
+        setQueueStartChannelId(String(savedConfig.queue.start_channel_id))
       }
       await loadData()
     } catch (err) {
@@ -267,32 +270,7 @@ export default function StreamChecker() {
   }
 
   const updateConfigValue = (path, value) => {
-    setEditedConfig(prevConfig => {
-      const newConfig = JSON.parse(JSON.stringify(prevConfig)) // Deep clone
-      const keys = path.split('.')
-
-      // Validate keys to prevent prototype pollution
-      const safeKeys = keys.filter(key =>
-        key !== '__proto__' &&
-        key !== 'constructor' &&
-        key !== 'prototype'
-      )
-
-      if (safeKeys.length === 0) {
-        return prevConfig // Return unchanged if all keys were filtered
-      }
-
-      let current = newConfig
-      for (let i = 0; i < safeKeys.length - 1; i++) {
-        const key = safeKeys[i]
-        if (!current[key] || typeof current[key] !== 'object' || Array.isArray(current[key])) {
-          current[key] = {}
-        }
-        current = current[key]
-      }
-      current[safeKeys[safeKeys.length - 1]] = value
-      return newConfig
-    })
+    dispatchConfig({ type: 'change', path, value })
   }
 
   const loadDeadStreams = async (page = deadStreamsPagination.page) => {
@@ -634,7 +612,7 @@ export default function StreamChecker() {
               {queueEtaDisplay.label ? (
                 <span
                   className={`text-sm text-muted-foreground font-medium bg-secondary/50 px-2 py-1 rounded-md ${queueEtaDisplay.pulse ? 'animate-pulse text-primary/70' : ''}`}
-                  title={queueEtaDisplay.title}
+                  title={privateText(queueEtaDisplay.title)}
                 >
                   {queueEtaDisplay.label}
                 </span>
@@ -765,7 +743,7 @@ export default function StreamChecker() {
                         <div key={provider.account_id ?? provider.name} className="grid grid-cols-[minmax(0,1fr)_4rem_4rem_5rem] items-center gap-4 px-3 py-2 text-sm">
                           <div className="min-w-0">
                             <div className="flex items-center gap-2">
-                              <span className="truncate font-medium" title={provider.name}>{provider.name}</span>
+                              <span className="truncate font-medium" title={privateText(provider.name)}><NetworkText>{provider.name}</NetworkText></span>
                               {provider.state === 'waiting_provider_limit' && (
                                 <Badge variant="outline" className="border-amber-500/40 bg-amber-100 text-[10px] text-amber-800 dark:bg-amber-900/30 dark:text-amber-300">
                                   Waiting
@@ -780,7 +758,7 @@ export default function StreamChecker() {
                                 <Badge
                                   variant="outline"
                                   className="shrink-0 text-[10px] text-muted-foreground"
-                                  title={waitReason.title}
+                                  title={privateText(waitReason.title)}
                                 >
                                   {waitReason.text}
                                 </Badge>
@@ -801,7 +779,7 @@ export default function StreamChecker() {
                                           ? 'border-blue-500/30 bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300'
                                           : 'border-border text-muted-foreground'
                                     }`}
-                                    title={slot.title}
+                                    title={privateText(slot.title)}
                                   >
                                     {slot.text}
                                   </span>
@@ -816,7 +794,7 @@ export default function StreamChecker() {
                             {capacityExplanation && (
                               <div
                                 className="mt-1 max-w-full text-[10px] leading-snug text-muted-foreground"
-                                title={capacityExplanation.title}
+                                title={privateText(capacityExplanation.title)}
                               >
                                 <span className="font-medium text-foreground/80">{capacityExplanation.text}</span>
                                 {capacityExplanation.detail && (
@@ -866,10 +844,10 @@ export default function StreamChecker() {
                               <tbody className="divide-y">
                                 {profileMatrixRows.map((slot) => (
                                   <tr key={slot.key}>
-                                    <td className="max-w-48 truncate px-2 py-2" title={slot.accountName}>
-                                      {slot.accountName}
+                                    <td className="max-w-48 truncate px-2 py-2" title={privateText(slot.accountName)}>
+                                      <NetworkText>{slot.accountName}</NetworkText>
                                     </td>
-                                    <td className="max-w-[18rem] px-2 py-2 font-medium" title={slot.title}>
+                                    <td className="max-w-[18rem] px-2 py-2 font-medium" title={privateText(slot.title)}>
                                       <div className="flex min-w-0 items-center gap-1.5">
                                         <span className="truncate">{slot.name}</span>
                                         {slot.sharedRoute && (
@@ -909,7 +887,7 @@ export default function StreamChecker() {
                                               ? 'border-blue-500/30 bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300'
                                               : 'text-muted-foreground'
                                         }`}
-                                        title={slot.routeUnavailableHint || slot.title}
+                                        title={privateText(slot.routeUnavailableHint || slot.title)}
                                       >
                                         {slot.status}
                                       </Badge>
@@ -981,23 +959,30 @@ export default function StreamChecker() {
                           return (
                             <tr key={stream.id} className="hover:bg-muted/50 transition-colors bg-card">
                               <td className="px-3 py-1.5 align-middle">
-                                <div className="font-medium max-w-[200px] truncate" title={stream.name}>
-                                  {stream.name}
+                                <div className="font-medium max-w-[200px] truncate" title={privateText(stream.name)}>
+                                  <NetworkText>{stream.name}</NetworkText>
                                 </div>
                                 {qualityReason && (
-                                  <div className="max-w-[200px] truncate text-[10px] text-muted-foreground" title={qualityReason.title}>
-                                    {qualityReason.text}
+                                  <div className="max-w-[200px] truncate text-[10px] text-muted-foreground" title={privateText(qualityReason.title)}>
+                                    <NetworkText>{qualityReason.text}</NetworkText>
                                   </div>
+                                )}
+                                <ProviderCheckResult stream={stream} />
+                                {!isActive && stream.status !== 'rechecking_bitrate' && (
+                                  <>
+                                    <SilentAudioResult stream={stream} />
+                                    <AudioHealthResult stream={stream} />
+                                  </>
                                 )}
                               </td>
                               <td className="px-3 py-1.5 align-middle">
-                                <div className="text-xs text-muted-foreground max-w-[150px] truncate" title={stream.m3u_account}>
-                                  {stream.m3u_account}
+                                <div className="text-xs text-muted-foreground max-w-[150px] truncate" title={privateText(stream.m3u_account)}>
+                                  <NetworkText>{stream.m3u_account}</NetworkText>
                                 </div>
                                 {stream.reserved_profile_name && (
                                   <div
                                     className="text-[10px] text-muted-foreground/80 max-w-[150px] truncate"
-                                    title={reservedProfileTitle}
+                                    title={privateText(reservedProfileTitle)}
                                   >
                                     {stream.reserved_profile_name}
                                   </div>
@@ -1012,13 +997,13 @@ export default function StreamChecker() {
                                 {stream.status === 'provider_limit_wait_timeout' && <Badge variant="outline" className="text-[10px] text-muted-foreground">Skipped</Badge>}
                                 {stream.status === 'completed' && <Badge variant="outline" className="text-[10px] bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400">Completed</Badge>}
                                 {stream.status === 'incomplete_bitrate' && (
-                                  <div className="mx-auto flex max-w-[180px] flex-col items-center gap-1" title={qualityReason?.title}>
+                                  <div className="mx-auto flex max-w-[180px] flex-col items-center gap-1" title={privateText(qualityReason?.title)}>
                                     <Badge variant="outline" className="text-[10px] border-amber-500/40 bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300">
                                       {getIncompleteBitrateBadgeLabel(stream)}
                                     </Badge>
                                     {qualityReason && (
                                       <span className="max-w-full truncate text-[10px] leading-tight text-amber-700 dark:text-amber-300">
-                                        {qualityReason.text}
+                                        <NetworkText>{qualityReason.text}</NetworkText>
                                       </span>
                                     )}
                                   </div>
@@ -1030,25 +1015,25 @@ export default function StreamChecker() {
                                 {stream.status === 'probing' && <Badge variant="outline" className="text-[10px] bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400 animate-pulse">Probing</Badge>}
                                 {stream.status === 'loop_detected' && <Badge variant="outline" className="text-[10px] bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400">⚠ {stream.loop_duration_secs ? formatDuration(stream.loop_duration_secs) : ''} Loop Found</Badge>}
                                 {stream.status === 'low_quality' && (
-                                  <div className="mx-auto flex max-w-[180px] flex-col items-center gap-1" title={qualityReason?.title}>
+                                  <div className="mx-auto flex max-w-[180px] flex-col items-center gap-1" title={privateText(qualityReason?.title)}>
                                     <Badge variant="outline" className="text-[10px] bg-orange-100 text-orange-800 dark:bg-orange-900/30 dark:text-orange-400">
                                       Low Quality
                                     </Badge>
                                     {qualityReason && (
                                       <span className="max-w-full truncate text-[10px] leading-tight text-orange-700 dark:text-orange-300">
-                                        {qualityReason.text}
+                                        <NetworkText>{qualityReason.text}</NetworkText>
                                       </span>
                                     )}
                                   </div>
                                 )}
                               </td>
                               <td className="px-3 py-1.5 align-middle text-right">
-                                <StreamCountdown active={isActive} startedAt={stream.started_at} duration={progress.stream_duration} />
+                                <StreamCountdown active={isActive} startedAt={stream.started_at} duration={stream.provider_check?.duration_s ?? progress.stream_duration} />
                               </td>
                               <td className="px-3 py-1.5 align-middle text-right text-xs text-muted-foreground whitespace-nowrap">
                                 {showMeasuredSpecs ? (
                                   <div className="flex flex-col items-end gap-0.5">
-                                    <span>{stream.video_codec || 'N/A'} • <span className="text-foreground">{stream.fps || 0} fps </span></span>
+                                    <span>{stream.video_codec || 'N/A'} / {stream.audio_codec || 'N/A'} • <span className="text-foreground">{stream.fps || 0} fps </span></span>
                                     {(stream.resolution || stream.bitrate) && (
                                       <span className="text-[10px] text-muted-foreground/80">
                                         {stream.resolution || 'Unknown'} {stream.bitrate ? `• ${Math.round(stream.bitrate)} kbps` : ''}
@@ -1061,7 +1046,7 @@ export default function StreamChecker() {
                                 ) : '-'}
                               </td>
                               <td className="px-3 py-1.5 align-middle text-right text-xs font-mono">
-                                {(['completed', 'incomplete_bitrate', 'loop_detected'].includes(stream.status)) && stream.score !== undefined ? stream.score.toFixed(2) : '-'}
+                                {(['completed', 'incomplete_bitrate', 'loop_detected'].includes(stream.status)) ? <StreamScore score={stream.score} breakdown={stream.score_breakdown} audioCodec={stream.audio_codec} /> : '-'}
                               </td>
                             </tr>
                           )
@@ -1116,7 +1101,8 @@ export default function StreamChecker() {
           <Button
             variant="outline"
             size="sm"
-            onClick={() => setConfigEditing(!configEditing)}
+            onClick={configEditing ? cancelConfigEdit : () => dispatchConfig({ type: 'edit' })}
+            disabled={!config || actionLoading === 'save-config'}
             className="self-start sm:shrink-0"
           >
             <Settings className="mr-2 h-4 w-4" />
@@ -1726,11 +1712,11 @@ export default function StreamChecker() {
                                   <div className="flex-1 space-y-1">
                                     <div className="flex items-center gap-2">
                                       <Badge variant="destructive">Dead</Badge>
-                                      <span className="font-medium">{stream.stream_name}</span>
+                                      <span className="font-medium"><NetworkText>{stream.stream_name}</NetworkText></span>
                                     </div>
                                     <div className="text-sm text-muted-foreground space-y-1">
                                       <div className="flex items-center gap-2">
-                                        <span className="font-mono text-xs">{stream.url}</span>
+                                        <span className="font-mono text-xs"><NetworkText>{stream.url}</NetworkText></span>
                                       </div>
                                       {stream.marked_dead_at && (
                                         <div className="flex items-center gap-2">
@@ -1835,10 +1821,8 @@ export default function StreamChecker() {
                 <div className="flex justify-end gap-2 pt-4">
                   <Button
                     variant="outline"
-                    onClick={() => {
-                      setEditedConfig(config)
-                      setConfigEditing(false)
-                    }}
+                    onClick={cancelConfigEdit}
+                    disabled={actionLoading === 'save-config'}
                   >
                     Cancel
                   </Button>
