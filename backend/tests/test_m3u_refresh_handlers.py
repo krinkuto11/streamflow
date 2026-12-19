@@ -8,7 +8,8 @@ import pytest
 import requests
 
 from apps.api.m3u_refresh_handlers import m3u_refresh_attempts_response
-from apps.core.m3u_refresh_guard import M3URefreshGuard
+from apps.core.exceptions import ValidationError
+from apps.core.m3u_refresh_guard import M3URefreshGuard, RefreshStartBlocked
 
 
 @pytest.fixture
@@ -50,6 +51,24 @@ def test_invalid_resolution_cannot_remove_protection(pending, change):
     assert code == 400
     assert data['success'] is False
     assert len(guard.pending()) == 1
+
+
+@pytest.mark.parametrize('error, status, code, guidance', [
+    (ValidationError, 400, 'validation_error', 'live and VOD'),
+    (RefreshStartBlocked, 409, 'refresh_start_unresolved', 'reload the current attempt'),
+])
+def test_resolution_errors_keep_diagnostics_private(error, status, code, guidance):
+    guard = Mock()
+    guard.resolve.side_effect = error('private diagnostic detail')
+    data, actual_status = call(guard, 'POST', {
+        'account_id': 9, 'attempt_id': str(uuid4()), 'confirmed_finished': True,
+    })
+    guard.resolve.assert_called_once()
+    assert actual_status == status
+    assert data['success'] is False
+    assert data['code'] == code
+    assert guidance in data['error']
+    assert 'private diagnostic detail' not in str(data)
 
 
 def test_resolution_is_conditional_and_does_not_start_a_refresh(pending):

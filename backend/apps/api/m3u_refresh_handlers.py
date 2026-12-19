@@ -19,10 +19,17 @@ def m3u_refresh_attempts_response(*, method, payload=None, get_guard=None):
             return success_response(message='Protection resolved. Future refresh starts are allowed; no refresh was started by this action.')
         guard = (get_guard or get_m3u_refresh_guard)()
         return success_response(data={'attempts': guard.pending()})
-    except ValidationError as exc:
-        return error_response(str(exc), status_code=400, code='validation_error')
-    except RefreshStartBlocked as exc:
-        return error_response(str(exc), status_code=409, code='refresh_start_unresolved')
+    except ValidationError:
+        return error_response(
+            'Select the current account and refresh attempt, then confirm that both live and VOD '
+            'refresh tasks have finished or stopped in Dispatcharr.',
+            status_code=400, code='validation_error',
+        )
+    except RefreshStartBlocked:
+        return error_response(
+            'Check Dispatcharr for a running refresh and reload the current attempt before trying again.',
+            status_code=409, code='refresh_start_unresolved',
+        )
     except Exception:
         logger.exception('Could not access playlist refresh protection')
         return error_response('Could not access playlist refresh protection', status_code=500, code='internal_error')
