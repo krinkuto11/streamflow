@@ -1,47 +1,47 @@
-# Build for StreamFlow application
-# Includes Flask API in a single container
-# Frontend should be pre-built and copied to build context
+# Production and development use the same Python, FFmpeg and OpenCV builds.
+FROM python:3.11-slim-trixie@sha256:d53230baf257e695b3d3096b8bfe47bb24ebde171eb74b9d3c5164cf017849cf AS base
+ENV PATH="/opt/streamflow-venv/bin:${PATH}" \
+    NVIDIA_VISIBLE_DEVICES="" \
+    NVIDIA_DRIVER_CAPABILITIES=compute,video,utility
+COPY backend/scripts/image_packages.sh /tmp/
+RUN sed -i 's/\r$//' /tmp/image_packages.sh
 
-FROM lscr.io/linuxserver/ffmpeg:8.1.2-cli-ls76@sha256:2e7000921be8de2704a4f27dfd3d988562697a346eaabb937a81046c306f0af7
-ARG DEBIAN_FRONTEND=noninteractive
+FROM base AS media
+RUN sh /tmp/image_packages.sh media
+COPY backend/scripts/build_image_ffmpeg.sh /tmp/
+RUN sed -i 's/\r$//' /tmp/build_image_ffmpeg.sh && sh /tmp/build_image_ffmpeg.sh
 
-# Dispatcharr v0.31.0 uses this FFmpeg base release (67b241d). Keep the binary
-# and linked libraries together; copying only the binary would not be equivalent.
-# Python 3.11 remains isolated from the base image's Python.
-RUN apt-get update && apt-get install --no-install-recommends -y \
-    ca-certificates curl software-properties-common gosu \
-    && add-apt-repository ppa:deadsnakes/ppa \
-    && apt-get update && apt-get install --no-install-recommends -y \
-    python3.11 python3.11-venv \
-    && python3.11 -m venv /opt/streamflow-venv \
-    && apt-get clean && rm -rf /var/lib/apt/lists/*
+FROM base AS vision
+RUN sh /tmp/image_packages.sh vision && python3 -m venv /opt/streamflow-venv
+COPY backend/requirements.lock .
+RUN pip install --no-cache-dir --require-hashes -r requirements.lock
+COPY backend/scripts/build_image_opencv.sh /tmp/
+RUN sed -i 's/\r$//' /tmp/build_image_opencv.sh && sh /tmp/build_image_opencv.sh
 
-ENV PATH="/opt/streamflow-venv/bin:${PATH}"
-# The LinuxServer base exposes every NVIDIA device by default. Preserve the
-# previous StreamFlow CPU default; an explicit Docker template value such as
-# NVIDIA_VISIBLE_DEVICES=all still enables the configured GPU runtime.
-ENV NVIDIA_VISIBLE_DEVICES=""
-
-# Create working directory for backend
+FROM base AS runtime
+# util-linux provides setpriv for the container entrypoint.
+RUN sh /tmp/image_packages.sh runtime && command -v setpriv && rm /tmp/image_packages.sh
+COPY --from=media /out/ /usr/local/
+COPY --from=vision /opt/streamflow-venv /opt/streamflow-venv
 WORKDIR /app
 
-# Copy the compiled production lock first for deterministic caching.
-COPY backend/requirements.lock .
-
-# Install only artifacts whose versions and hashes were reviewed at lock time.
-RUN pip install --no-cache-dir --require-hashes -r requirements.lock
-
-# Fail the build if Python or FFmpeg is missing. The amd64 hashes were measured
-# from the existing Dispatcharr 0.31.0 container on Unraid.
-RUN python3 -c "import sys; assert sys.version_info[:2] == (3, 11)" \
-    && ffmpeg -hide_banner -version \
-    && ffprobe -hide_banner -version \
-    && if [ "$(dpkg --print-architecture)" = amd64 ]; then \
-        printf '%s  %s\n' \
-            66d929368322861e8dcdbeb3f69e4ce8ddf89b6cc2d3c6e364424c00561bf86c /usr/local/bin/ffmpeg \
-            210edb1ee14eb925069b23bca3ea6ccdb5361e4a6c281c6f4fd0346d7de65bdd /usr/local/bin/ffprobe \
-            | sha256sum -c -; \
-    fi
+# Test the final shared libraries without requiring a GPU on the builder.
+RUN --mount=type=bind,from=vision,source=/tmp/build_image_opencv.sh,target=/tmp/verify.sh \
+    set -eu; \
+    python3 -m pip check; \
+    python3 -c "import imutils, sys; assert sys.version_info[:2] == (3, 11)"; \
+    sh /tmp/verify.sh verify; \
+    ffmpeg -version | grep -F 'ffmpeg version 9.1 '; \
+    ffprobe -version | grep -F 'ffprobe version 9.1 '; \
+    ffmpeg -hide_banner -hwaccels | grep -x vaapi; \
+    if [ "$(dpkg --print-architecture)" = amd64 ]; then \
+        ffmpeg -hide_banner -hwaccels | grep -x cuda; \
+        ffmpeg -hide_banner -hwaccels | grep -x qsv; \
+    fi; \
+    ffmpeg -v error -f lavfi -i testsrc2=s=128x72:d=1 -f lavfi -i anullsrc=d=1 \
+        -vf blackdetect,freezedetect -af silencedetect -c:v libx264 -c:a aac /tmp/check.mp4; \
+    ffprobe -v error -show_entries stream=codec_name /tmp/check.mp4 | grep -x codec_name=h264; \
+    rm /tmp/check.mp4
 
 # Copy backend application code
 COPY backend/ ./

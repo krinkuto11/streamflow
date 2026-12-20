@@ -55,18 +55,28 @@ the media toolchain must retain its tested compatibility with Dispatcharr.
 
 ## Regenerating Python locks
 
-StreamFlow keeps human-edited Python inputs separate from generated install locks:
+StreamFlow keeps human-edited Python inputs separate from generated install locks.
 
-- `backend/requirements.txt` lists production dependencies.
+- `backend/requirements-runtime.txt` lists the Python packages shared by the image and standalone installs.
+- `backend/requirements.txt` includes the shared packages and pins the OpenCV wheel for standalone installs and CI.
 - `backend/requirements-dev.txt` lists test and audit tooling.
 - `backend/requirements.lock` is the hashed Python 3.11 production lock used by the image.
 - `backend/requirements-test.lock` is the hashed Python 3.11 CI/test lock.
 
-Regenerate both locks with Python 3.11 and `pip-tools 7.5.3`:
+The production image builds the Python OpenCV extension from the matching
+source archive with [build_image_opencv.sh](../backend/scripts/build_image_opencv.sh).
+It disables OpenCV video I/O to avoid shipping a second copy of FFmpeg. When
+upgrading OpenCV, update the standalone pin, the archive URL, its SHA-256
+checksum and the expected OpenCV version in the script together. Review the
+[PyPI release files](https://pypi.org/project/opencv-python-headless/#files)
+and verify the image on amd64 and arm64. The build checks logo matching,
+image formats and the absence of video capture.
+
+Regenerate both locks with Python 3.11 and `pip-tools 7.5.3`.
 
 ```bash
 python -m pip install pip-tools==7.5.3
-python -m piptools compile backend/requirements.txt \
+python -m piptools compile backend/requirements-runtime.txt \
   --output-file backend/requirements.lock --generate-hashes --strip-extras \
   --resolver backtracking --newline lf --no-emit-index-url --no-emit-trusted-host \
   --allow-unsafe --upgrade
