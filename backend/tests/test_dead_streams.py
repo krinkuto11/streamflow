@@ -257,31 +257,18 @@ class TestDeadStreamCleanup(unittest.TestCase):
         from apps.stream.dead_streams_tracker import DeadStreamsTracker
 
         tracker = DeadStreamsTracker()
-        tracker.db = Mock()
-        tracker.db.get_dead_streams_for_channel.return_value = {
-            'http://example.com/ch16/old.m3u8': {
-                'stream_id': 1,
-                'stream_name': 'Channel 16 Old',
-                'channel_id': 16,
-                'reason': 'offline',
-            },
-            'http://example.com/ch16/current.m3u8': {
-                'stream_id': 2,
-                'stream_name': 'Channel 16 Current',
-                'channel_id': 16,
-                'reason': 'offline',
-            },
-        }
+        stale = 'http://example.com/ch16/old.m3u8'
+        current = 'http://example.com/ch16/current.m3u8'
+        other = 'http://example.com/ch17/other.m3u8'
+        self.assertTrue(tracker.mark_as_dead(stale, 1, 'Channel 16 Old', 16, 'offline'))
+        self.assertTrue(tracker.mark_as_dead(current, 2, 'Channel 16 Current', 16, 'offline'))
+        self.assertTrue(tracker.mark_as_dead(other, 3, 'Channel 17 Other', 17, 'offline'))
 
-        removed_count = tracker.cleanup_removed_streams(
-            {'http://example.com/ch16/current.m3u8'},
-            channel_id=16,
-        )
-
-        self.assertEqual(removed_count, 1)
-        tracker.db.get_dead_streams_for_channel.assert_called_once_with(16, as_dict=True)
-        tracker.db.get_dead_streams.assert_not_called()
-        tracker.db.remove_dead_stream.assert_called_once_with('http://example.com/ch16/old.m3u8')
+        self.assertEqual(tracker.cleanup_removed_streams({current}, channel_id=16), 1)
+        self.assertFalse(tracker.is_dead(stale))
+        self.assertTrue(tracker.is_dead(current))
+        self.assertTrue(tracker.is_dead(other))
+        self.assertEqual(tracker.cleanup_removed_streams({current}, channel_id=16), 0)
 
     @patch('apps.stream.dead_streams_tracker.CONFIG_DIR', Path(tempfile.mkdtemp()))
     def test_cleanup_removed_streams(self):
