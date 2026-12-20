@@ -115,3 +115,28 @@ def test_dev_and_production_build_the_same_runtime():
     runtime = production.split("# Copy backend application code")[0].replace("COPY backend/", "COPY ")
     assert development.startswith(runtime)
     assert 'CMD ["python3", "scripts/healthcheck.py"]' in production
+
+
+def test_ffmpeg_backport_manifest_is_complete_and_pinned():
+    scripts = BACKEND_DIR / "scripts"
+    manifest = (scripts / "ffmpeg-backports.txt").read_text(encoding="ascii")
+    # The shell reader consumes newline-terminated records in application order.
+    assert manifest.endswith("\n")
+    rows = manifest.splitlines()
+    assert rows
+    for row in rows:
+        assert re.fullmatch(r"CVE-\d{4}-\d{4,} [a-f0-9]{40} [a-f0-9]{64}", row)
+    assert len({row.split()[1] for row in rows}) == len(rows)
+    builder = (scripts / "build_image_ffmpeg.sh").read_text(encoding="utf-8")
+    assert f'ffmpeg-backports.txt")" -eq {len(rows)}\n' in builder
+    assert "sha256sum -c -" in builder
+    assert "git apply" in builder
+
+
+def test_media_libraries_have_no_parallel_distribution_copies():
+    packages = (BACKEND_DIR / "scripts" / "image_packages.sh").read_text(encoding="utf-8")
+    for old in ("libsrt1.5-openssl", "libass9", "libcjson1"):
+        assert old not in packages.split()
+    production = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert "COPY backend/scripts/ffmpeg-backports.txt /tmp/" in production
+    assert "sh /tmp/media.sh verify" in production
