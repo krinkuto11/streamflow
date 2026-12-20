@@ -26,6 +26,11 @@ queue-entry tokens, batch/progress generations, and lock ordering.
 | `single_channel.py` | Direct channel refresh/matching/check orchestration |
 | `single_stream.py` | Direct capacity-limited stream checks |
 | `concurrent_channel.py` | Parallel channel orchestration |
+| `channel_selection.py` | Profile precedence, explicit removal policy and source partitioning |
+| `probe_batch.py` | Per-channel callback state and initial and serial probe dispatch |
+| `channel_assignment.py` | Evaluate cached candidates and plan the ordered stream IDs |
+| `stream_reports.py` | Shared current probe fields and direct and batch outcome rows |
+| `provider_reports.py` | Account for late viewer skips and measured sources omitted by rank limits |
 | `concurrent_progress.py` | Profile reservations, atomic live-row snapshots and initial probe callbacks |
 | `bitrate_progress.py` | Serial bitrate recheck callbacks and terminal live-row updates |
 | `heartbeat.py` | Periodic publication of current run snapshots |
@@ -41,6 +46,13 @@ mapping and synchronization objects explicitly. They return callable bundles;
 they do not copy the run state or create locks. Heartbeat thread creation,
 shutdown and joining remain in the channel orchestrator. The initial callbacks,
 heartbeat and bitrate callbacks share the same revision/publication boundaries.
+
+The channel orchestrator owns generation checks, abort handling and the sole
+guarded write. Its result exposes `planned_streams_count` before viewer and
+grace exclusions, scoped to explicit target IDs when supplied. The optional
+`retained_streams_count` comes from the existing Dispatcharr readback or a
+confirmed unchanged assignment. It includes protected and preserved custom
+sources and reflects final filtering, including any revalidation on retry.
 
 Connector/media bindings stay at the facade boundary. Properties return the
 original callable rather than wrapping it, preserving its identity, attributes,

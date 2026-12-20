@@ -1,15 +1,14 @@
 """Single channel responsibilities for the shared StreamCheckerService instance."""
 
 import logging
-import json
 import threading
 from datetime import datetime
 from typing import Dict, List, Optional
 from apps.core.log_sanitizer import stream_ref
-from apps.stream.quality_report_fields import VISUAL_PROBE_REPORT_FIELDS
-from apps.stream.silence_policy import SILENT_AUDIO_REPORT_FIELDS
 from apps.stream.preflight_inspection import public_inspection
-from apps.core.stream_stats_utils import extract_stream_stats, format_stream_stats_for_display, calculate_channel_averages
+from apps.core.stream_stats_utils import calculate_channel_averages
+from .channel_selection import removes_dead_streams, resolve_single_profile
+from .stream_reports import single_stream_row
 from .refresh_scope import _resolve_single_channel_m3u_refresh_scope
 
 logger = logging.getLogger("apps.stream.stream_checker_service")
@@ -157,86 +156,11 @@ class CheckerSingleChannelMixin:
                     'channel_name': channel_name
                 }
 
-            # Check channel settings for matching and checking modes
-            # Check channel settings for matching and checking modes via Automation Profiles
-            automation_config = self._checker_get_automation_config_manager()
-
-            # channel dict is available in local scope
-            channel_group_id = channel.get('channel_group_id')
-
-            # Resolve the automation profile that governs this check.
-            #
-            # Resolution order:
-            #   0. Explicitly forced profile (from ProfilePickerDialog, multi-period channels).
-            #   1. EPG scheduled profile override (channel-level then group-level).
-            #      Only consulted when is_epg_scheduled=True.
-            #   2. Active period-based profile via get_effective_configuration.
-            #   3. Hard halt — no fallback to global automation controls.
-            #
-            # Rationale: the opt-in model requires an explicit profile. Without one
-            # the system cannot know the user's intent (matching flags, checking flags,
-            # scoring weights, loop detection, minimum thresholds, etc.) and must not
-            # act. Global automation controls are a system-wide on/off switch, not a
-            # per-channel configuration, and are never an appropriate fallback here.
-
-            # Step 0: Explicitly chosen profile (from ProfilePickerDialog, multi-period channels).
-            # When the user selected a specific profile via the picker we honour it
-            # directly, skipping the schedule-based resolution entirely.
-            profile = None
-            legacy_default_profile = False
-            if forced_profile_id:
-                profile = automation_config.get_profile(forced_profile_id)
-                if profile:
-                    logger.info(
-                        f"Channel {channel_name}: using explicitly selected profile "
-                        f"'{profile.get('name')}' (id={forced_profile_id})"
-                    )
-                else:
-                    logger.warning(
-                        f"Channel {channel_name}: forced_profile_id={forced_profile_id!r} "
-                        f"not found — falling back to standard resolution"
-                    )
-
-            # Step 1: EPG scheduled profile override (EPG-triggered checks only)
-            if profile is None and is_epg_scheduled:
-                epg_profile = automation_config.get_effective_epg_scheduled_profile(channel_id, channel_group_id)
-                if epg_profile:
-                    profile = epg_profile
-                    logger.info(f"Channel {channel_name}: using EPG scheduled profile '{epg_profile.get('name')}'")
-
-            # Step 2: Active period-based profile
-            if profile is None:
-                config = automation_config.get_effective_configuration(channel_id, channel_group_id)
-                profile = config.get('profile') if config else None
-
-            # Step 3: Hard halt — no profile means no check.
-            # This replaces the former global-controls fallback which silently ran
-            # checks with system-wide defaults, ignoring per-channel intent entirely.
-            if profile is None:
-                try:
-                    existing_profiles = automation_config.get_all_profiles(include_inactive=True)
-                except TypeError:
-                    existing_profiles = automation_config.get_all_profiles()
-                except Exception:
-                    existing_profiles = []
-
-                if not existing_profiles:
-                    logger.info(
-                        f"Channel {channel_name}: using legacy single-channel default profile "
-                        "because no automation profiles are configured"
-                    )
-                    profile = {
-                        'name': 'Legacy Single Channel Default',
-                        'm3u_update': {'enabled': True},
-                        'stream_matching': {'enabled': True},
-                        'stream_checking': {
-                            'enabled': True,
-                            'grace_period': False,
-                            'allow_revive': False,
-                        },
-                    }
-                    legacy_default_profile = True
-
+            profile, legacy_default_profile = resolve_single_profile(
+                self._checker_get_automation_config_manager(), channel_id, channel_name,
+                channel.get("channel_group_id"), forced_profile_id=forced_profile_id,
+                is_epg_scheduled=is_epg_scheduled,
+            )
             if profile is None:
                 logger.warning(
                     f"⛔ Channel {channel_name} (ID: {channel_id}) has no automation "
@@ -704,18 +628,8 @@ class CheckerSingleChannelMixin:
             # Step 5: Re-match and assign streams for this specific channel (if matching is enabled)
             # With stale dead-stream URLs cleaned, streams with new URLs can be re-matched.
             #
-            # Resolve dead_stream_removal_enabled from the profile so the matching step
-            # respects the same policy as the checking step (Bug 3 fix). Previously,
-            # discover_and_assign_streams derived this from the global StreamCheckConfig
-            # which could disagree with the per-profile remove_dead_streams setting.
-            _profile_sc = profile.get('stream_checking', {}) if profile else {}
-            _profile_remove = _profile_sc.get('remove_dead_streams')
-            if isinstance(_profile_remove, bool):
-                _step5_dead_stream_removal_enabled = _profile_remove
-            else:
-                # No per-profile override: default to False (safe: do not remove).
-                _step5_dead_stream_removal_enabled = False
-            _step5_allow_dead_streams = not _step5_dead_stream_removal_enabled
+            # Matching and quality checking must agree on dead stream removal.
+            _step5_allow_dead_streams = not removes_dead_streams(profile.get('stream_checking', {}))
 
             if matching_enabled:
                 logger.info(f"Step 5/6: Re-matching streams for channel {channel_name}...")
@@ -1000,187 +914,11 @@ class CheckerSingleChannelMixin:
                 reverse=True
             )
             for stream in streams_sorted:
-                analyzed = analyzed_lookup.get(stream.get('id'))
-
-                # Extract stats using centralized utility
-                detail_stats_source = self._current_probe_stats_source(stream, analyzed)
-                extracted_stats = extract_stream_stats(detail_stats_source)
-                formatted_stats = format_stream_stats_for_display(extracted_stats)
-
-                # Calculate score for this stream using its stats
-                # The score needs to be calculated from the stream_stats data stored in Dispatcharr
-                stream_stats = stream.get('stream_stats', {})
-                if stream_stats is None:
-                    stream_stats = {}
-                if isinstance(stream_stats, str):
-                    try:
-                        stream_stats = json.loads(stream_stats)
-                        if stream_stats is None:
-                            stream_stats = {}
-                    except json.JSONDecodeError:
-                        stream_stats = {}
-
-                # Build stream data dict for score calculation
-                score_data = {
-                    'stream_id': stream.get('id'),
-                    'stream_name': stream.get('name', 'Unknown'),
-                    'stream_url': stream.get('url', ''),
-                    'resolution': stream_stats.get('resolution', '0x0'),
-                    'fps': stream_stats.get('source_fps', 0),
-                    'video_codec': stream_stats.get('video_codec', 'N/A'),
-                    'audio_codec': stream_stats.get('audio_codec', 'N/A'),
-                    'audio_stream_present': stream_stats.get('audio_stream_present'),
-                    'bitrate_kbps': stream_stats.get('ffmpeg_output_bitrate', 0),
-                    'blank_probe_ran': stream_stats.get('blank_probe_ran', False),
-                    'blank_detected': stream_stats.get('blank_detected', False),
-                    'freeze_probe_ran': stream_stats.get('freeze_probe_ran', False),
-                    'freeze_detected': stream_stats.get('freeze_detected', False),
-                }
-
-                # Calculate score — prefer the in-memory score from the check run
-                # which already reflects loop penalties, priority weights, and profile
-                # settings at the time of the check. Recalculate only as a fallback
-                # for streams not present in the lookup (e.g. pre-existing streams
-                # not re-analyzed in this run).
-                if analyzed and analyzed.get('score') is not None:
-                    score = analyzed.get('score')
-                else:
-                    weights = (profile or {}).get('scoring_weights') or {}
-                    if weights.get('audio_codecs'):
-                        score = self._calculate_stream_score(score_data, scoring_weights=weights)
-                    else:
-                        score = self._calculate_stream_score(score_data)
-
-                # M3U account: use the name already resolved during the check
-                if analyzed and analyzed.get('m3u_account'):
-                    m3u_account_name = analyzed.get('m3u_account')
-                else:
-                    m3u_account_name = None
-                    m3u_account_id = self._get_stream_m3u_account_id(stream)
-                    if m3u_account_id:
-                        m3u_account_name = self._get_m3u_account_name(stream.get('id'), udi)
-
-                # Build stream detail dict — include loop results if persisted
-                stream_detail = {
-                    'stream_id': stream.get('id'),
-                    'stream_name': stream.get('name', 'Unknown'),
-                    'resolution': formatted_stats['resolution'],
-                    'bitrate': formatted_stats['bitrate'],
-                    'video_codec': formatted_stats['video_codec'],
-                    'audio_codec': formatted_stats['audio_codec'],
-                    'fps': formatted_stats['fps'],
-                    'score': score,
-                    'score_breakdown': ((analyzed or {}).get('score_breakdown') or score_data.get('score_breakdown')),
-                    'm3u_account': m3u_account_name,
-                    'hdr_format': extracted_stats.get('hdr_format')
-                }
-
-                quality_reason = None
-                quality_reason_detail = None
-                if analyzed:
-                    quality_reason = analyzed.get('quality_reason')
-                    if quality_reason == 'none':
-                        quality_reason = None
-                    quality_reason_detail = analyzed.get('quality_reason_detail')
-                    if quality_reason_detail == 'none':
-                        quality_reason_detail = None
-
-                dead_reason = None
-                dead_reason_detail = None
-                if analyzed:
-                    dead_reason = analyzed.get('dead_reason') or None
-                    dead_reason_detail = analyzed.get('dead_reason_detail') or quality_reason_detail
-                dead_entry = dead_stream_lookup.get(stream.get('id'))
-                if dead_entry:
-                    dead_reason = dead_reason or dead_entry.get('reason') or dead_entry.get('dead_reason')
-                    dead_reason_detail = dead_reason_detail or dead_entry.get('reason_detail') or dead_entry.get('dead_reason_detail')
-
-                visual_source = (
-                    analyzed
-                    if analyzed and 'visual_probe_ran' in analyzed
-                    else stream_stats
-                )
-                for field in VISUAL_PROBE_REPORT_FIELDS:
-                    if field in visual_source:
-                        stream_detail[field] = visual_source.get(field)
-                # The audio probe runs independently of the visual probe. Never
-                # attribute an older Dispatcharr measurement to a new result.
-                if analyzed:
-                    for field in (*SILENT_AUDIO_REPORT_FIELDS, 'audio_health', 'provider_check'):
-                        if field in analyzed:
-                            stream_detail[field] = analyzed[field]
-                self._copy_bitrate_recheck_report_fields(stream_detail, analyzed)
-
-                # Loop detection: prefer in-memory analyzed dict (authoritative, always
-                # current) over Dispatcharr stream_stats (may lag UDI refresh timing).
-                if analyzed and analyzed.get('loop_probe_ran'):
-                    stream_detail['loop_probe_ran']     = True
-                    stream_detail['loop_detected']      = analyzed.get('loop_detected')
-                    stream_detail['loop_duration_secs'] = analyzed.get('loop_duration_secs')
-                elif stream_stats.get('loop_probe_ran'):
-                    # Fallback: stream not in analyzed_lookup but has persisted loop data
-                    stream_detail['loop_probe_ran']     = True
-                    stream_detail['loop_detected']      = stream_stats.get('loop_detected')
-                    stream_detail['loop_duration_secs'] = stream_stats.get('loop_duration_secs')
-                if analyzed and analyzed.get('blank_probe_ran'):
-                    stream_detail['blank_probe_ran']     = True
-                    stream_detail['blank_detected']      = analyzed.get('blank_detected')
-                    stream_detail['blank_duration_secs'] = analyzed.get('blank_duration_secs')
-                    stream_detail['blank_ratio']         = analyzed.get('blank_ratio')
-                elif stream_stats.get('blank_probe_ran'):
-                    stream_detail['blank_probe_ran']     = True
-                    stream_detail['blank_detected']      = stream_stats.get('blank_detected')
-                    stream_detail['blank_duration_secs'] = stream_stats.get('blank_duration_secs')
-                    stream_detail['blank_ratio']         = stream_stats.get('blank_ratio')
-                if analyzed and analyzed.get('freeze_probe_ran'):
-                    stream_detail['freeze_probe_ran']     = True
-                    stream_detail['freeze_detected']      = analyzed.get('freeze_detected')
-                    stream_detail['freeze_duration_secs'] = analyzed.get('freeze_duration_secs')
-                    stream_detail['freeze_ratio']         = analyzed.get('freeze_ratio')
-                elif stream_stats.get('freeze_probe_ran'):
-                    stream_detail['freeze_probe_ran']     = True
-                    stream_detail['freeze_detected']      = stream_stats.get('freeze_detected')
-                    stream_detail['freeze_duration_secs'] = stream_stats.get('freeze_duration_secs')
-                    stream_detail['freeze_ratio']         = stream_stats.get('freeze_ratio')
-
-                bad_quality_reasons = {'blank', 'freeze', 'low_quality', 'offline', 'error', 'failed', 'timeout'}
-                if analyzed and analyzed.get('reason_detail') == 'viewer_preempted':
-                    stream_detail['status'] = 'viewer_preempted'
-                    stream_detail['reason'] = 'viewer_preempted'
-                    stream_detail['reason_detail'] = analyzed.get('reason_detail')
-                elif dead_reason:
-                    stream_detail['status'] = dead_reason if dead_reason in {'blank', 'freeze', 'low_quality'} else 'dead'
-                    stream_detail['reason'] = dead_reason
-                    stream_detail['reason_detail'] = dead_reason_detail or dead_reason
-                    stream_detail['quality_reason'] = quality_reason or dead_reason
-                    stream_detail['quality_reason_detail'] = quality_reason_detail or dead_reason_detail or dead_reason
-                elif quality_reason in bad_quality_reasons:
-                    stream_detail['status'] = quality_reason if quality_reason in {'blank', 'freeze', 'low_quality'} else 'dead'
-                    stream_detail['reason'] = quality_reason
-                    stream_detail['reason_detail'] = quality_reason_detail or quality_reason
-                    stream_detail['quality_reason'] = quality_reason
-                    stream_detail['quality_reason_detail'] = quality_reason_detail or quality_reason
-                elif stream_detail.get('blank_detected') is True:
-                    stream_detail['status'] = 'blank'
-                    stream_detail['reason'] = 'blank'
-                    stream_detail['reason_detail'] = 'blank'
-                    stream_detail['quality_reason'] = 'blank'
-                    stream_detail['quality_reason_detail'] = 'blank'
-                elif stream_detail.get('freeze_detected') is True:
-                    stream_detail['status'] = 'freeze'
-                    stream_detail['reason'] = 'freeze'
-                    stream_detail['reason_detail'] = 'freeze'
-                    stream_detail['quality_reason'] = 'freeze'
-                    stream_detail['quality_reason_detail'] = 'freeze'
-                elif self._has_incomplete_bitrate_measurement(analyzed):
-                    self._apply_incomplete_bitrate_status(stream_detail, analyzed)
-                else:
-                    stream_detail['status'] = 'completed'
-                    if quality_reason:
-                        stream_detail['quality_reason'] = quality_reason
-                        stream_detail['quality_reason_detail'] = quality_reason_detail
-
-                check_stats['stream_details'].append(stream_detail)
+                sid = stream.get("id")
+                check_stats["stream_details"].append(single_stream_row(
+                    self, stream, analyzed_lookup.get(sid), dead_stream_lookup.get(sid),
+                    profile=profile, udi=udi,
+                ))
 
             if checking_enabled:
                 _include_removed_silent_streams(
@@ -1375,4 +1113,3 @@ class CheckerSingleChannelMixin:
                 udi.clear_automation_busy()
             if operation_reserved_here:
                 self._end_single_channel_check_operation()
-

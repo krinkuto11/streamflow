@@ -408,7 +408,11 @@ def update_channel_streams(
     allow_dead_streams: bool = False,
     protected_stream_ids: Optional[set] = None,
     expected_current_stream_ids: Optional[List[int]] = None,
+    assignment_counts: Optional[Dict[str, int]] = None,
 ) -> bool:
+    """Optionally report the confirmed assignment size without another read."""
+    if assignment_counts is not None:
+        assignment_counts.pop("retained_streams_count", None)
     with get_channel_assignment_lock(channel_id):
         return _update_channel_streams_locked(
             channel_id,
@@ -417,6 +421,7 @@ def update_channel_streams(
             allow_dead_streams=allow_dead_streams,
             protected_stream_ids=protected_stream_ids,
             expected_current_stream_ids=expected_current_stream_ids,
+            assignment_counts=assignment_counts,
         )
 
 
@@ -425,6 +430,7 @@ def _update_channel_streams_locked(
     allow_dead_streams: bool = False,
     protected_stream_ids: Optional[set] = None,
     expected_current_stream_ids: Optional[List[int]] = None,
+    assignment_counts: Optional[Dict[str, int]] = None,
 ) -> bool:
     """
     Update the streams for a given channel ID.
@@ -445,6 +451,7 @@ def _update_channel_streams_locked(
         expected_current_stream_ids (Optional[List[int]]): When supplied, refuse
             to overwrite a channel whose authoritative assignment changed after
             the caller calculated its desired full list.
+        assignment_counts: Optional output for the final count after filtering.
         
     Returns:
         bool: True if update successful, False otherwise.
@@ -452,6 +459,13 @@ def _update_channel_streams_locked(
     Raises:
         Exception: If the API request fails.
     """
+    def confirmed(ids, *, unchanged=False):
+        if not unchanged and not _verify_channel_assignment_after_patch(channel_id, ids):
+            return False
+        if assignment_counts is not None:
+            assignment_counts["retained_streams_count"] = len(ids)
+        return True
+
     # Filter out stream IDs that no longer exist in Dispatcharr
     if valid_stream_ids is None:
         valid_stream_ids = get_valid_stream_ids()
@@ -515,7 +529,7 @@ def _update_channel_streams_locked(
             )
             return False
         if current_stream_ids == filtered_stream_ids:
-            return True
+            return confirmed(current_stream_ids, unchanged=True)
     
     try:
         response = patch_request(url, data)
@@ -525,7 +539,7 @@ def _update_channel_streams_locked(
                 f"{len(filtered_stream_ids)} streams"
             )
 
-            return _verify_channel_assignment_after_patch(channel_id, filtered_stream_ids)
+            return confirmed(filtered_stream_ids)
         else:
             status = response.status_code if response else 'None'
             logger.warning(
@@ -575,9 +589,7 @@ def _update_channel_streams_locked(
                             f"✓ Successfully updated channel {channel_id} with "
                             f"{len(revalidated_stream_ids)} validated streams (after retry)"
                         )
-                        return _verify_channel_assignment_after_patch(
-                            channel_id, revalidated_stream_ids
-                        )
+                        return confirmed(revalidated_stream_ids)
                 else:
                     logger.warning(
                         f"No valid streams remaining for channel {channel_id} after UDI refresh"
