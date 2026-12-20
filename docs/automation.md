@@ -12,6 +12,22 @@ Each step is independently enabled inside an **Automation Profile**. Which profi
 
 A channel only participates in automation if it has at least one period assigned. Channels without a period assignment are never touched.
 
+## Dispatcharr inventory updates
+
+With a UDI refresh schedule configured, StreamFlow checks for added and removed
+channels and streams between full refreshes. The check needs both ID lists from
+Dispatcharr. If records are missing, StreamFlow requests only those IDs one more
+time. It accepts a concurrent deletion only when a fresh inventory confirms the
+exact change. Older servers may omit hidden channels, so StreamFlow still looks
+up channels it has hidden individually.
+
+If the update remains uncertain, the dashboard shows a warning and the age of
+the last successful inventory check. StreamFlow keeps the previous cache and
+tries again on the next eligible tick. Open **Dashboard → System and maintenance
+→ Dispatcharr cache → Reload UDI** for an immediate full refresh. A successful
+inventory check clears the warning. Field edits and assignment changes still
+require a full refresh.
+
 ---
 
 ## Automation Profiles

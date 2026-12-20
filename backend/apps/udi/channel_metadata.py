@@ -19,6 +19,7 @@ class ChannelMetadataMixin:
 
     def _publish_channel(self, channel):
         channel_id = int(channel['id'])
+        self._inventory_revision += 1
         existing = self._channels_by_id.get(channel_id)
         previous_group = existing.get('channel_group_id') if existing else None
         incoming = dict(channel)

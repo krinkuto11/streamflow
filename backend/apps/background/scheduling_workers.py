@@ -265,7 +265,10 @@ def udi_refresh_processor_loop(
                 # refresh_delta() falls back to refresh_all() automatically when
                 # the change ratio exceeds UDI_DELTA_FALLBACK_THRESHOLD.
                 logger.debug("UDI delta refresh tick...")
-                udi.refresh_delta()
+                if not udi.refresh_delta():
+                    logger.warning(
+                        "Scheduled UDI delta was not applied. Will retry on the next eligible tick."
+                    )
 
         except Exception as exc:
             logger.error(f"Error in UDI refresh processor: {exc}", exc_info=True)
