@@ -17,6 +17,7 @@ from apps.core.logging_config import log_function_call, log_function_return, log
 from .concurrent_progress import create_concurrent_progress
 from .bitrate_progress import create_bitrate_progress
 from .heartbeat import create_status_heartbeat
+from .provider_reports import collect_provider_reports
 
 logger = logging.getLogger("apps.stream.stream_checker_service")
 
@@ -588,6 +589,8 @@ class CheckerConcurrentChannelMixin:
             silent_removal_ids = set()
             revived_stream_ids = []
             preempted_stream_ids = set()
+            deferred_ids = set()
+            scheduled_results = []
             total_streams = len(streams_to_check)
             completed_count = [0]  # Use list for mutable closure
 
@@ -792,6 +795,7 @@ class CheckerConcurrentChannelMixin:
 
                 # Another channel can start using a source after inventory.
                 # Protect it before retries and never score its stale cache.
+                scheduled_results = results
                 newly_protected = {
                     item['stream_id'] for item in results
                     if item.get('provider_limit_skipped') and item.get('reason_detail') == 'stream_in_use'
@@ -830,6 +834,8 @@ class CheckerConcurrentChannelMixin:
                     plan = plans[stream_id]
                     silence_policy = plan.policy
                     if analyzed.get('provider_limit_skipped'):
+                        deferred_ids.add(stream_id)
+                        checked_stream_id_set.discard(stream_id)
                         if analyzed.get('reason_detail') == 'viewer_preempted':
                             preempted_stream_ids.add(analyzed.get('stream_id'))
                         logger.warning(
@@ -1148,6 +1154,10 @@ class CheckerConcurrentChannelMixin:
                 # Rebuild batch list with updated scores post-penalty
                 batch_stats_list = []
                 for analyzed in analyzed_streams:
+                    if analyzed.get('provider_limit_skipped'):
+                        # A fresh sibling can trigger this rebuild even if
+                        # the deferred source supplied only cached scores.
+                        continue
                     stats_item = self._prepare_stream_stats_for_batch(analyzed)
                     if stats_item:
                         batch_stats_list.append(stats_item)
@@ -1249,10 +1259,20 @@ class CheckerConcurrentChannelMixin:
                 **profile_progress_context,
             )
             reordered_ids = [s.get('stream_id') for s in analyzed_streams if s.get('stream_id') is not None]
+            # Keep unmeasured assignments in place on a normal check. A
+            # targeted new-source check must still avoid promoting them.
+            unmeasured = {
+                row['stream_id'] for row in results
+                if row.get('provider_limit_skipped') and not row.get('cached')
+                and row.get('reason_detail') in {
+                    'provider_capacity', 'active_viewers', 'shadow_watchers',
+                    'provider_usage_unavailable', 'viewer_preempted',
+                }
+            } if target_stream_ids is None else set()
             reordered_ids = self._merge_protected_stream_order(
                 current_stream_ids,
                 reordered_ids,
-                protected_active_stream_ids,
+                protected_active_stream_ids | unmeasured,
             )
             # Dead streams have already been filtered from analyzed_streams if removal is enabled
             # If removal is disabled, allow them to remain in the channel
@@ -1412,6 +1432,8 @@ class CheckerConcurrentChannelMixin:
                         'hdr_format': extracted_stats.get('hdr_format')
                     }
 
+                    if analyzed.get('cached') or analyzed.get('status') == 'cached':
+                        stream_stat['from_cache'] = True
                     # Mark dead streams as "dead" instead of showing score:0
                     if is_dead:
                         stream_stat['status'] = analyzed.get('dead_reason') if analyzed.get('dead_reason') in ('blank', 'freeze', 'low_quality') else 'dead'
@@ -1463,6 +1485,9 @@ class CheckerConcurrentChannelMixin:
                 averages = {'avg_resolution': 'N/A', 'avg_bitrate': 'N/A', 'avg_fps': 'N/A'}
                 logo_url = None
 
+            skipped_for_report, filtered_provider_checks = collect_provider_reports(
+                scheduled_results, stream_stats, active_viewer_skipped_streams, plans,
+            )
             visibility_good_streams_count = (
                 self._count_good_checked_streams({'checked_streams': stream_stats})
                 + len(protected_active_stream_ids)
@@ -1509,7 +1534,7 @@ class CheckerConcurrentChannelMixin:
                             total_streams=len(streams),
                             stream_stats=stream_stats,
                             averages=averages,
-                            skipped_streams=active_viewer_skipped_streams,
+                            skipped_streams=skipped_for_report,
                             channel_visibility=visibility_result,
                         )
                         self._add_to_batch_changelog(
@@ -1524,8 +1549,8 @@ class CheckerConcurrentChannelMixin:
             # which would cause them to be skipped by 2-hour immunity even after revival
             # Note: Using list comprehension instead of set operations to preserve order
             final_stream_ids = [sid for sid in current_stream_ids if sid not in removed_stream_ids]
-            if preempted_stream_ids:
-                final_stream_ids = [sid for sid in final_stream_ids if sid not in preempted_stream_ids]
+            if deferred_ids:
+                final_stream_ids = [sid for sid in final_stream_ids if sid not in deferred_ids]
             if protected_active_stream_ids:
                 final_stream_ids = [
                     sid
@@ -1534,7 +1559,7 @@ class CheckerConcurrentChannelMixin:
                         sid in protected_active_stream_ids
                         or (
                             sid not in removed_stream_ids
-                            and sid not in preempted_stream_ids
+                            and sid not in deferred_ids
                         )
                     )
                 ]
@@ -1593,8 +1618,9 @@ class CheckerConcurrentChannelMixin:
                 } for s in preempted_stream_ids],
                 'skipped_streams': (
                     [{'id': s['id'], 'name': s.get('name', f"Stream {s['id']}")} for s in streams_already_checked]
-                    + active_viewer_skipped_streams
+                    + skipped_for_report
                 ),
+                'filtered_provider_checks': filtered_provider_checks,
                 'preflight_inspection': inspection_result(inspection_candidates, reordered_ids, dead_stream_ids),
                 'checked_streams': stream_stats,
                 'channel_visibility': visibility_result,
