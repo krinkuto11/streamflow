@@ -12,6 +12,7 @@ import { useVisiblePolling } from '@/hooks/use-visible-polling.js'
 import { useToast } from '@/hooks/use-toast.js'
 import { automationAPI, streamCheckerAPI, viewerActivityAPI, m3uAPI, dispatcharrAPI, environmentAPI } from '@/services/api.js'
 import { getDashboardRunMetrics } from '@/lib/dashboard-run-counts.js'
+import { getInventoryWarning } from '@/lib/udi-sync.js'
 import { getQueueEtaDisplay } from '@/lib/queue-eta-display.js'
 import { getCheckerConcurrencyDisplay } from '@/lib/provider-progress-display.js'
 import {
@@ -733,6 +734,7 @@ export default function Dashboard() {
     : ''
   const syncStatus = udiStats?.syncStatus
   const udiInitProgress = status?.udi_status?.init_progress || {}
+  const inventoryWarning = getInventoryWarning(udiInitProgress.delta_sync)
   const udiCacheHasCompleted = Boolean(
     status?.udi_status?.last_refresh_time ||
     udiInitProgress?.last_refresh_time
@@ -1035,7 +1037,12 @@ export default function Dashboard() {
         {status?.last_playlist_update && <span>Playlist update: {new Date(status.last_playlist_update).toLocaleString()}</span>}
       </div>
 
-      {syncStatus === 'failed' && (
+      {inventoryWarning ? (
+        <Alert className="border-amber-500">
+          <AlertCircle className="h-4 w-4" />
+          <AlertDescription>{inventoryWarning}</AlertDescription>
+        </Alert>
+      ) : syncStatus === 'failed' && (
         <Alert variant="destructive">
           <WifiOff className="h-4 w-4" />
           <AlertDescription>Dispatcharr cache refresh failed. Open System and maintenance below to retry or review the connection in Settings.</AlertDescription>
@@ -1132,6 +1139,8 @@ export default function Dashboard() {
                   <Badge variant="outline" className="text-xs gap-1 border-blue-400 text-blue-400">
                     <Loader2 className="h-3 w-3 animate-spin" />Syncing
                   </Badge>
+                ) : inventoryWarning ? (
+                  <Badge variant="outline" className="text-xs border-amber-500">Delayed</Badge>
                 ) : syncStatus ? (
                   <Badge variant="outline" className={`text-xs ${syncBadgeClass}`}>
                     {syncStatus === 'completed' && <CheckCircle2 className="h-3 w-3 mr-1" />}

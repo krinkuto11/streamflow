@@ -16,6 +16,7 @@ import requests
 from apps.core import http_transport
 from apps.core.dispatcharr_gate import DispatcharrPaused
 from apps.core.retry_after import retry_after_seconds
+from apps.udi.delta import parse_ids
 
 from apps.core.logging_config import setup_logging, log_api_request, log_api_response
 from apps.config.dispatcharr_config import get_dispatcharr_config
@@ -205,14 +206,7 @@ class UDIFetcher:
             return {}
 
         def _ids_from_url(url: str) -> Optional[Set[int]]:
-            data = self._fetch_url(url)
-            if not isinstance(data, list):
-                return None
-            try:
-                return {int(i) for i in data}
-            except (TypeError, ValueError) as e:
-                logger.warning(f"fetch_all_ids: non-integer ID in response from {url}: {e}")
-                return None
+            return parse_ids(self._fetch_url(url))
 
         result: Dict[str, Set[int]] = {}
         with ThreadPoolExecutor(max_workers=2) as ex:
@@ -244,15 +238,10 @@ class UDIFetcher:
             return None
 
         url = f"{self.base_url}/api/channels/channels/ids/?visibility_filter=all"
-        data = self._fetch_url(url)
-        if not isinstance(data, list):
+        ids = parse_ids(self._fetch_url(url))
+        if ids is None:
             logger.warning("fetch_channel_ids: failed to fetch channel IDs")
-            return None
-        try:
-            return {int(channel_id) for channel_id in data}
-        except (TypeError, ValueError) as exc:
-            logger.warning("fetch_channel_ids: non-integer channel ID: %s", exc)
-            return None
+        return ids
 
     def fetch_entity_counts(self) -> Dict[str, Optional[int]]:
         """Return entity counts derived from fetch_all_ids() (integrity oracle for refresh_all).
