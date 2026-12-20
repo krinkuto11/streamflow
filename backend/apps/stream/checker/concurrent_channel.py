@@ -349,6 +349,9 @@ class CheckerConcurrentChannelMixin:
                 return {
                     'dead_streams_count': 0,
                     'revived_streams_count': 0,
+                    'planned_streams_count': 0,
+                    'planned_skipped_count': 0,
+                    'peak_probe_slots': 0,
                     'channel_visibility': visibility_result,
                 }
 
@@ -394,6 +397,15 @@ class CheckerConcurrentChannelMixin:
                     lambda: self.update_tracker.mark_channel_checked(channel_id),
                     queue_entry_token=queue_entry_token,
                 )
+                if limit_check_result.get("skipped"):
+                    targets = None if target_stream_ids is None else {str(sid) for sid in target_stream_ids}
+                    planned = sum(1 for s in streams if targets is None or str(s["id"]) in targets)
+                    return {
+                        **limit_check_result,
+                        "planned_streams_count": planned,
+                        "planned_skipped_count": planned,
+                        "peak_probe_slots": 0,
+                    }
                 return limit_check_result
 
             # Check if this is a force check (bypasses 2-hour immunity)
@@ -1234,6 +1246,8 @@ class CheckerConcurrentChannelMixin:
                 ),
                 'filtered_provider_checks': filtered_provider_checks,
                 'planned_streams_count': planned_streams_count,
+                'planned_skipped_count': batch.planned_skipped_count(planned_streams_count, scheduled_results),
+                'peak_probe_slots': batch.peak_probe_slots,
                 **assignment_counts,
                 'preflight_inspection': inspection_result(inspection_candidates, reordered_ids, dead_stream_ids),
                 'checked_streams': stream_stats,

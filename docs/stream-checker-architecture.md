@@ -53,6 +53,16 @@ grace exclusions, scoped to explicit target IDs when supplied. The optional
 `retained_streams_count` comes from the existing Dispatcharr readback or a
 confirmed unchanged assignment. It includes protected and preserved custom
 sources and reflects final filtering, including any revalidation on retry.
+The `planned_skipped_count` covers grace reuse, protected viewers and late
+deferrals among the planned sources. Legacy skip rows may also include
+non-target sources kept for ranking. An early capacity rejection skips all
+planned sources without confirming a new assignment.
+
+`peak_probe_slots` measures simultaneous admitted initial probe calls within
+one channel batch. Each attempt after viewer preemption counts while active.
+Waiting workers, serial bitrate follow-ups, later loop probes and other
+channels are excluded. Zero means no initial probe started. A maximum across
+channels describes the busiest single batch, not global concurrency.
 
 Connector/media bindings stay at the facade boundary. Properties return the
 original callable rather than wrapping it, preserving its identity, attributes,

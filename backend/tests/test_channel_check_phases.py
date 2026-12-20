@@ -1,6 +1,8 @@
 """Contract tests for the shared channel selection, reports and write counts."""
 
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from threading import Barrier
 from unittest.mock import Mock
 
 import pytest
@@ -124,7 +126,74 @@ def test_channel_counters_distinguish_plan_from_confirmed_assignment(cached_chan
     result = checker._check_channel_concurrent(77, forced_profile_id="tv", force_check_override=False)
     assert not result.get("error"), result
     assert result["planned_streams_count"] == 2
+    assert result["planned_skipped_count"] == 2
+    assert result["peak_probe_slots"] == 0
     assert result["retained_streams_count"] == 2
     assert len(result["checked_streams"]) == 1
     assert result["checked_streams"][0]["from_cache"]
     write.assert_called_once()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("workers", [1, 2])
+def test_peak_tracks_overlapping_analysis_calls_and_releases_on_failure(cached_channel, monkeypatch, workers):
+    checker, _, scheduler, _, _ = cached_channel
+    barrier = Barrier(workers, timeout=5)
+
+    def analyze(*, stream_id, stream_name, stream_url, **kwargs):
+        if stream_name == "failed attempt":
+            raise RuntimeError("interrupted")
+        # A barrier gives deterministic overlap without sleeping or launching media tools.
+        barrier.wait()
+        return dict(stream_id=stream_id, stream_name=stream_name, stream_url=stream_url,
+                    resolution="1920x1080", fps=50, bitrate_kbps=7000,
+                    video_codec="h264", audio_codec="aac", audio_stream_present=True)
+
+    def dispatch(*, streams, check_function, **kwargs):
+        with pytest.raises(RuntimeError, match="interrupted"):
+            check_function(stream_id=1, stream_name="failed attempt", stream_url=streams[0]["url"])
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            tasks = [pool.submit(check_function, stream_id=s["id"], stream_name=s["name"],
+                                 stream_url=s["url"]) for s in streams]
+            return [task.result() for task in tasks]
+
+    monkeypatch.setattr("apps.stream.stream_checker_service.analyze_stream", analyze)
+    scheduler.check_streams_with_limits.side_effect = dispatch
+    result = checker._check_channel_concurrent(77, forced_profile_id="tv", force_check_override=True)
+    assert not result.get("error"), result
+    assert result["peak_probe_slots"] == workers
+    assert result["planned_streams_count"] == 2
+    assert result["planned_skipped_count"] == 0
+    assert len(result["checked_streams"]) == 2
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("reason", ["provider_capacity", "stream_in_use"])
+def test_targeted_skip_excludes_non_targets_and_counts_cached_deferral_once(cached_channel, reason):
+    checker, streams, scheduler, _, _ = cached_channel
+    scheduler.check_streams_with_limits.return_value = [dict(
+        stream_id=2, stream_name="SD", stream_url=streams[1]["url"],
+        cached=True, provider_limit_skipped=True, reason_detail=reason,
+        resolution="720x480", fps=25, bitrate_kbps=2000,
+        video_codec="h264", audio_codec="aac", audio_stream_present=True,
+    )]
+    result = checker._check_channel_concurrent(
+        77, forced_profile_id="tv", target_stream_ids=["2", 2], force_check_override=False,
+    )
+    assert not result.get("error"), result
+    assert result["planned_streams_count"] == result["planned_skipped_count"] == 1
+    assert result["peak_probe_slots"] == 0
+    assert len(result["skipped_streams"]) == (2 if reason == "stream_in_use" else 1)
+    assert 1 in [row["id"] for row in result["skipped_streams"]]
+
+
+@pytest.mark.integration
+def test_early_capacity_guard_counts_only_targets_and_never_guesses_assignment(cached_channel):
+    checker, _, scheduler, write, _ = cached_channel
+    checker._check_channel_limits.return_value = {"skipped": True, "skip_reason": "max_streams_reached"}
+    result = checker._check_channel_concurrent(77, forced_profile_id="tv", target_stream_ids=[1, "1", 88])
+    assert result["planned_streams_count"] == result["planned_skipped_count"] == 1
+    assert result["peak_probe_slots"] == 0
+    assert "retained_streams_count" not in result
+    write.assert_not_called()
+    scheduler.check_streams_with_limits.assert_not_called()

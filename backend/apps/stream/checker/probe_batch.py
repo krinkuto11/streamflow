@@ -43,6 +43,7 @@ class ChannelProbeBatch:
     ):
         self.service = service
         self.streams = streams
+        self.peak_probe_slots = 0
         self.by_id = {s["id"]: s for s in streams if s.get("id") is not None}
         self.plans = plans
         self.analysis_params = analysis_params
@@ -97,6 +98,15 @@ class ChannelProbeBatch:
         with self._lock:
             return deepcopy(list(self._statuses.values()))
 
+    def planned_skipped_count(self, planned_count, results):
+        """Only count in-scope grace/viewer exclusions and deferred probes."""
+        before_scheduling = planned_count - len(self.streams)
+        deferred = {
+            row["stream_id"] for row in results
+            if row.get("provider_limit_skipped") or row.get("cached") or row.get("status") == "cached"
+        }
+        return before_scheduling + len(deferred)
+
     def measure(self, scheduler, *, stagger_delay, blank_check_enabled, freeze_check_enabled,
                 bitrate_recheck_enabled):
         """Resolve provider plans inside the scheduler's exact reservation."""
@@ -105,8 +115,22 @@ class ChannelProbeBatch:
         audio_config = (first_plan.params.get("silence_config")
                         if all(self.plans[s["id"]] is first_plan for s in self.streams) else None)
 
+        # Measure actual concurrent invocations in this channel, outside the
+        # admission loop. Never hold a telemetry lock across probe execution.
+        occupancy_lock = threading.Lock()
+        active = 0
+
         def check_source(**kwargs):
-            return self.plans[kwargs["stream_id"]].run(self.service._checker_analyze_stream, kwargs)
+            nonlocal active
+            plan = self.plans[kwargs["stream_id"]]
+            with occupancy_lock:
+                active += 1
+                self.peak_probe_slots = max(self.peak_probe_slots, active)
+            try:
+                return plan.run(self.service._checker_analyze_stream, kwargs)
+            finally:
+                with occupancy_lock:
+                    active -= 1
 
         return scheduler.check_streams_with_limits(
             streams=self.streams,
