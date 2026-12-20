@@ -20,12 +20,17 @@ RUN sed -i 's/\r$//' /etc/apt/keyrings/deadsnakes.asc \
 
 FROM python AS vision
 RUN sh /tmp/image_packages.sh vision && python3.11 -m venv /opt/streamflow-venv
+COPY requirements-bootstrap.lock .
+RUN python3 -m pip install --no-cache-dir --require-hashes -r requirements-bootstrap.lock
 COPY requirements.lock .
 RUN pip install --no-cache-dir --require-hashes -r requirements.lock
 COPY scripts/build_image_opencv.sh /tmp/
 RUN sed -i 's/\r$//' /tmp/build_image_opencv.sh && sh /tmp/build_image_opencv.sh
 
 FROM python AS runtime
+# Ubuntu ships a standalone Pebble binary. Both entrypoints run Python directly.
+ENTRYPOINT []
+RUN rm -f /usr/bin/pebble && rm -rf /var/lib/pebble
 # util-linux provides setpriv for the container entrypoint.
 RUN sh /tmp/image_packages.sh runtime && command -v setpriv && rm /tmp/image_packages.sh
 RUN --mount=type=bind,from=media,source=/out,target=/tmp/cli \

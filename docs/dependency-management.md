@@ -73,6 +73,7 @@ clip. Build-time hardware backend detection only establishes compiled support.
 
 StreamFlow keeps human-edited Python inputs separate from generated install locks.
 
+- `backend/requirements-bootstrap.lock` pins the pip wheel installed in the image virtual environment. Update its version and wheel hash together from PyPI.
 - `backend/requirements-runtime.txt` lists the Python packages shared by the image and standalone installs.
 - `backend/requirements.txt` includes the shared packages and pins the OpenCV wheel for standalone installs and CI.
 - `backend/requirements-dev.txt` lists test and audit tooling.

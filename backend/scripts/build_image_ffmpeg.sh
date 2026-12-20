@@ -62,7 +62,8 @@ EOF
 install -Dm755 -t ffmpeg-pkg/usr/local/bin ffmpeg ffprobe
 install -Dm644 -t ffmpeg-pkg/usr/share/doc/streamflow-ffmpeg COPYING.GPLv3 LICENSE.md
 printf '%s\n' 'https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz' > ffmpeg-pkg/usr/share/doc/streamflow-ffmpeg/SOURCE
-package ffmpeg 9.1 https://ffmpeg.org/
+# Match the Ubuntu FFmpeg epoch so package tools compare upstream versions correctly.
+package ffmpeg 7:9.1 https://ffmpeg.org/
 mkdir -p librist-pkg/usr/local/lib
 cp -a /usr/local/lib/librist.so.* librist-pkg/usr/local/lib/
 install -Dm644 rist/COPYING librist-pkg/usr/share/doc/streamflow-librist/copyright

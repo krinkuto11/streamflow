@@ -13,6 +13,8 @@ def test_dockerfile_uses_the_direct_entrypoint_without_bundled_services():
     assert "redis-server" not in content.lower()
     assert 'ENTRYPOINT ["/app/entrypoint.sh"]' in content
     assert "util-linux" in content
+    assert "rm -f /usr/bin/pebble" in content
+    assert "--require-hashes -r requirements-bootstrap.lock" in content
     assert "ENV PUID=99" in content
     assert "ENV PGID=100" in content
     assert "ENV STREAMFLOW_RUN_AS_ROOT=false" in content
