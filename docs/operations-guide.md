@@ -175,6 +175,32 @@ Recommended event behavior:
 - Near start time: optionally enable blank/freeze/dead enforcement.
 - Keep removal optional unless you trust the source timing.
 
+### Dead stream history and upgrades
+
+The tracker uses the source URL as its key. Its optional `channel_id` is the
+Dispatcharr channel ID observed when the source was marked. StreamFlow stores
+the current channel inventory in memory. An empty local `channels` table is
+expected and cannot tell you whether a source or channel still exists.
+
+Automatic cleanup keeps quality exclusions. A channel check also keeps silence
+exclusions because the checker may have removed the source from that channel.
+A global refresh can clear a silence exclusion when the URL is missing from
+the refreshed playlist. Cleanup counts only rows that still match the original
+observation and were successfully removed in the committed transaction.
+
+New databases index this ID without a local channel dependency. On existing
+installations, migration 4 creates the index after the normal SQLite backup.
+The migration leaves existing IDs, rows and table definitions intact. A legacy
+foreign key can therefore still appear in SQLite diagnostics. Do not clear the
+tracker or enable global foreign key enforcement based on these results.
+
+The index is compatible with older StreamFlow versions. A migration failure
+restores the pre-migration backup automatically. If manual database recovery
+is needed, stop StreamFlow, preserve the current data directory including any
+WAL files, and restore the matching `streamflow.db.pre-migration-*.bak` as
+`streamflow.db` without carrying over newer WAL or SHM files. A backup only
+includes changes committed before its creation.
+
 ## Shadow Monitor
 
 Shadow Monitor watches active channels from the viewer side and can trigger a
