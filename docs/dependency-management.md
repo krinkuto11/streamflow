@@ -56,7 +56,7 @@ the media toolchain must retain its tested compatibility with Dispatcharr.
 The Dockerfiles use the same pinned Ubuntu 26.04 base. Keep the deadsnakes
 signing key checksum and the Python 3.11 package restriction in sync. The
 [FFmpeg build script](../backend/scripts/build_image_ffmpeg.sh) pins source
-archives for FFmpeg, NVIDIA codec headers, SRT, libass and librist. Verify
+archives for FFmpeg, NVIDIA codec headers, SRT, libass, cJSON and librist. Verify
 release signatures with the [FFmpeg release key](https://ffmpeg.org/download.html).
 For a maintenance snapshot, review the [changes since the signed release](https://github.com/FFmpeg/FFmpeg/compare/n9.1...7b146437302f8fa39c94e26a088cc1b9ca0483fc)
 and record the full upstream commit and archive SHA-256. The
@@ -66,12 +66,15 @@ Drop incorporated patches on upgrade, verify the remaining patches against
 upstream and update the count in the script. The image includes this list
 and the source URL under `/usr/share/doc/streamflow-ffmpeg/`.
 
-The local FFmpeg, SRT, libass and librist packages retain the source names
+The local FFmpeg, SRT, libass, cJSON and librist packages retain the source names
 in the image inventory. Distribution advisories may still match the source
 name after an upstream fix. Review the installed versions and backports
 alongside the raw report. SRT uses system OpenSSL and RIST uses system
-GnuTLS and Nettle. Both Dockerfiles verify the loaded SRT and libass
-versions in the runtime stage. Build tools stay in the builder stages.
+GnuTLS and Nettle. RIST also loads the cJSON core library built with the
+[Debian patch series](https://tracker.debian.org/pkg/cjson). When updating,
+check both source hashes against the Debian source control file. Both
+Dockerfiles check the loaded libraries in the runtime stage. Build tools
+stay in the builder stages.
 
 For each platform, check the package report and the published SPDX inventory.
 Compare the same transport streams in StreamFlow and Dispatcharr for frame

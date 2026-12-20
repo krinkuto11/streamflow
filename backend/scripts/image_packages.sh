@@ -10,7 +10,7 @@ case "$1" in
     media)
         set -- build-essential ca-certificates curl pkg-config xz-utils \
             libssl-dev libxml2-dev liblzma-dev libbz2-dev zlib1g-dev \
-            cmake git meson ninja-build liblz4-dev libcjson-dev libgnutls28-dev \
+            cmake git patch meson ninja-build liblz4-dev libgnutls28-dev \
             nettle-dev libgmp-dev libdrm-dev libva-dev libvulkan-dev \
             ocl-icd-opencl-dev libx264-dev libx265-dev libdav1d-dev libaom-dev \
             libvpx-dev libunibreak-dev libfreetype-dev libfontconfig-dev libfribidi-dev \
@@ -26,7 +26,7 @@ case "$1" in
         ;;
     runtime)
         set -- ca-certificates util-linux passwd \
-            libssl3t64 libxml2-16 liblzma5 libbz2-1.0 zlib1g liblz4-1 libcjson1 \
+            libssl3t64 libxml2-16 liblzma5 libbz2-1.0 zlib1g liblz4-1 \
             libgnutls30t64 libnettle8t64 libhogweed6t64 libgmp10 \
             libdrm2 libva2 libva-drm2 libva-x11-2 mesa-libgallium libvulkan1 \
             ocl-icd-libopencl1 libx264-165 libx265-215 libdav1d7 libaom3 libvpx12 \

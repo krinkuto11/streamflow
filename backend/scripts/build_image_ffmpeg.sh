@@ -7,6 +7,7 @@ if [ "${1:-}" = verify ]; then
         "$tool" -version | grep -F "$tool version 9.1 "
         ldd "$(command -v "$tool")" | grep -F 'libsrt.so.1.5 => /usr/local/lib/libsrt.so.1.5'
         ldd "$(command -v "$tool")" | grep -F 'libass.so.9 => /usr/local/lib/libass.so.9'
+        ldd "$(command -v "$tool")" | grep -F 'libcjson.so.1 => /usr/local/lib/libcjson.so.1'
     done
     python3 -I -B - <<'PY'
 from ctypes import CDLL
@@ -70,6 +71,27 @@ meson setup ass/build ass --prefix=/usr/local --libdir=lib --buildtype=release \
 meson install -C ass/build --strip
 pkg-config --exact-version=0.17.5 libass
 
+# RIST needs the cJSON core library. Rebuild Debian's security fixes from
+# source against our base image and leave the separate utilities out.
+cjson_src=https://snapshot.debian.org/archive/debian/20261201T000000Z/pool/main/c/cjson
+download cjson.tar.gz "$cjson_src/cjson_1.7.19.orig.tar.gz" \
+    7fa616e3046edfa7a28a32d5f9eacfd23f92900fe1f8ccd988c1662f30454562
+download cjson.debian.tar.xz "$cjson_src/cjson_1.7.19-4.debian.tar.xz" \
+    2aa74c84876dc1b355640771667ba17b5561ec7d12342f951e8ccc266299079c
+mkdir cjson
+tar -xzf cjson.tar.gz --strip-components=1 -C cjson
+tar -xJf cjson.debian.tar.xz -C cjson
+while IFS= read -r change; do
+    patch --batch --forward --fuzz=0 -p1 -d cjson < "cjson/debian/patches/$change"
+done < cjson/debian/patches/series
+cmake -S cjson -B cjson/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr/local -DCMAKE_INSTALL_LIBDIR=lib \
+    -DBUILD_SHARED_LIBS=ON -DENABLE_CJSON_UTILS=OFF -DENABLE_CJSON_TEST=ON
+cmake --build cjson/build --parallel "${FFMPEG_BUILD_JOBS:-4}"
+ctest --test-dir cjson/build --output-on-failure --no-tests=error
+cmake --install cjson/build --strip
+pkg-config --exact-version=1.7.19 libcjson
+
 # Keep RIST support using the system GnuTLS and Nettle libraries. Do not
 # fall back to vendored libraries if a development package goes missing.
 download rist.tar.gz https://code.videolan.org/rist/librist/-/archive/v0.2.20/librist-v0.2.20.tar.gz \
@@ -130,6 +152,11 @@ package srt 1.5.7 https://github.com/Haivision/srt
 cp -a /usr/local/lib/libass.so.* libass-pkg/usr/local/lib/
 install -Dm644 ass/COPYING libass-pkg/usr/share/doc/streamflow-libass/copyright
 package libass 1:0.17.5 https://github.com/libass/libass
+mkdir -p cjson-pkg/usr/local/lib
+cp -a /usr/local/lib/libcjson.so.* cjson-pkg/usr/local/lib/
+install -Dm644 cjson/LICENSE cjson-pkg/usr/share/doc/streamflow-cjson/copyright
+install -Dm644 cjson/debian/patches/series cjson-pkg/usr/share/doc/streamflow-cjson/series
+package cjson 1.7.19-4 https://github.com/DaveGamble/cJSON
 mkdir -p librist-pkg/usr/local/lib
 cp -a /usr/local/lib/librist.so.* librist-pkg/usr/local/lib/
 install -Dm644 rist/COPYING librist-pkg/usr/share/doc/streamflow-librist/copyright
