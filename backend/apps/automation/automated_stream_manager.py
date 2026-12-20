@@ -1773,26 +1773,8 @@ class AutomatedStreamManager:
 
     @staticmethod
     def _summarize_channel_visibility_events(events: Optional[List[Dict[str, Any]]]) -> Dict[str, int]:
-        hidden_channels = set()
-        ready_channels = set()
-        changed_events = 0
-        for event in events or []:
-            if not isinstance(event, dict) or not event.get("changed"):
-                continue
-            changed_events += 1
-            channel_key = event.get("channel_id") or event.get("channel_ref")
-            if channel_key in (None, ""):
-                channel_key = f"event-{changed_events}"
-            action = event.get("action")
-            if action == "hidden":
-                hidden_channels.add(str(channel_key))
-            elif action == "unhidden":
-                ready_channels.add(str(channel_key))
-        return {
-            "channels_hidden": len(hidden_channels),
-            "channels_ready": len(ready_channels),
-            "channel_visibility_changed": changed_events,
-        }
+        from apps.automation.run_report import summarize_channel_visibility_events
+        return summarize_channel_visibility_events(events)
 
     def _stage_label(self, stage_key: str) -> str:
         return dict(self.RUN_STAGES).get(stage_key, stage_key.replace("_", " ").title())
@@ -6724,273 +6706,18 @@ class AutomatedStreamManager:
             duration_str = f"{int(duration_sec)}s"
             run_snapshot = copy.deepcopy((self.get_run_status() or {}).get("run_snapshot") or {})
 
-            run_results = {
-                'duration': duration_str,
-                'total_channels': channels_with_periods,
-                'run_snapshot': run_snapshot,
-                'periods': [],
-                'total_streams': 0,
-                'streams_analyzed': 0,
-                'good_streams': 0,
-                'dead_streams': 0,
-                'blank_streams': 0,
-                'freeze_streams': 0,
-                'streams_revived': 0,
-                'added_streams': 0,
-                'removed_streams': 0,
-                'avg_bitrate': 'N/A',
-                'avg_resolution': 'N/A',
-                'avg_fps': 'N/A'
-            }
-            
-            # Aggregate stats counters
-            agg_bitrates = []
-            agg_fps = []
-            agg_resolutions = []
-            total_streams_count = 0
-            streams_analyzed_count = 0
-            good_streams_count = 0
-            dead_streams_count = 0
-            blank_streams_count = 0
-            freeze_streams_count = 0
-            revived_streams_count = 0
-            added_streams_count = 0
-            removed_streams_count = 0
-            quality_visibility_events = []
-            
-            # Map channel IDs to their results
-            val_map = {str(d['channel_id']): d for d in validation_details}
-            assign_map = {str(d['channel_id']): d for d in assignment_details}
-            
-            for (p_id, p_name), p_data in active_periods.items():
-                period_entry = {
-                    'period_id': p_id,
-                    'period_name': p_name,
-                    'channels': []
-                }
-                
-                for channel in p_data['channels']:
-                    c_id = str(channel.get('id'))
-                    c_name = channel.get('name', f'Channel {c_id}')
-                    
-                    # Fetch logo URL
-                    logo_url = None
-                    logo_id = channel.get('logo_id')
-                    if logo_id:
-                        logo_url = f"/api/channels/logos/{logo_id}/cache"
-                    
-                    steps = []
-                    
-                    # Step 1: Playlist Refresh (if relevant for this period's profile)
-                    profile_id = p_data['channel_profile_ids'].get(int(c_id))
-                    profile = profiles.get(profile_id)
-                    retry = p_data.get('scheduler_retry') or {}
-                    refresh_due = not retry or retry.get('exhausted')
-                    if refresh_due and profile and profile.get('m3u_update', {}).get('enabled', False):
-                        steps.append({
-                            'step': 'Playlist Refresh',
-                            'status': (
-                                'warning'
-                                if refresh_success and refresh_degraded
-                                else 'success'
-                                if refresh_success
-                                else ('skipped' if not refreshed_accounts else 'failed')
-                            ),
-                            'details': {
-                                'accounts': refreshed_accounts,
-                                'failed_refresh_requests': len(failed_refresh_requests),
-                                'provider_refresh_failed_count': provider_refresh_failed_count,
-                                'degraded': refresh_degraded,
-                            }
-                        })
-                    
-                    if matching_periods.get(int(c_id)) == p_id and c_id in val_map:
-                        v_detail = val_map[c_id]
-                        rem_count = v_detail.get('removed_count', 0)
-                        removed_streams_count += rem_count
-                        steps.append({
-                            'step': 'Validation',
-                            'status': 'success',
-                            'details': {
-                                'removed_count': rem_count,
-                                'streams': v_detail.get('removed_streams', [])
-                            }
-                        })
-                    
-                    if matching_periods.get(int(c_id)) == p_id and c_id in assign_map:
-                        a_detail = assign_map[c_id]
-                        add_count = a_detail.get('stream_count', 0)
-                        added_streams_count += add_count
-                        steps.append({
-                            'step': 'Assignment',
-                            'status': 'success',
-                            'details': {
-                                'added_count': add_count,
-                                'streams': a_detail.get('streams', [])
-                            }
-                        })
-                    
-                    if quality_periods.get(int(c_id)) == p_id and int(c_id) in check_results:
-                        c_result = check_results[int(c_id)]
-                        ch_dead = c_result.get('dead_streams_count', 0)
-                        ch_revived = c_result.get('revived_streams_count', 0)
-                        ch_analyzed = len(c_result.get('checked_streams', []))
-                        checked_streams = c_result.get('checked_streams', [])
-                        visibility_result = (
-                            c_result.get('channel_visibility')
-                            if isinstance(c_result.get('channel_visibility'), dict)
-                            else None
-                        )
-                        if isinstance(c_result.get('channel_visibility'), dict):
-                            quality_visibility_events.append(visibility_result)
-                        ch_good = max(
-                            int(c_result.get('good_streams_count', 0) or 0),
-                            sum(
-                                1 for stream in checked_streams
-                                if stream.get('status') in {'completed', 'incomplete_bitrate'}
-                                and stream.get('blank_detected') is not True
-                                and stream.get('freeze_detected') is not True
-                                and stream.get('dead_reason') not in {'blank', 'freeze', 'low_quality', 'offline', 'unstable'}
-                                and (
-                                    stream.get('status') == 'incomplete_bitrate'
-                                    or stream.get('quality_reason_detail') in {None, '', 'none'}
-                                )
-                            ),
-                        )
-                        ch_blank = max(
-                            int(c_result.get('blank_streams_count', 0) or 0),
-                            sum(
-                                1 for stream in checked_streams
-                                if stream.get('blank_detected') is True or stream.get('status') == 'blank'
-                            ),
-                        )
-                        ch_freeze = max(
-                            int(c_result.get('freeze_streams_count', 0) or 0),
-                            sum(
-                                1 for stream in checked_streams
-                                if stream.get('freeze_detected') is True or stream.get('status') == 'freeze'
-                            ),
-                        )
-                        
-                        good_streams_count += ch_good
-                        dead_streams_count += ch_dead
-                        blank_streams_count += ch_blank
-                        freeze_streams_count += ch_freeze
-                        revived_streams_count += ch_revived
-                        streams_analyzed_count += ch_analyzed
-                        
-                        # Collect metrics for global averages
-                        from apps.core.stream_stats_utils import parse_bitrate_value, parse_fps_value
-                        for s in checked_streams:
-                            br = parse_bitrate_value(s.get('bitrate'))
-                            if br: agg_bitrates.append(br)
-                            
-                            f = parse_fps_value(s.get('fps'))
-                            if f: agg_fps.append(f)
-                            
-                            res = s.get('resolution')
-                            if res and res != 'N/A': agg_resolutions.append(res)
-
-                        steps.append({
-                            'step': 'Quality Check',
-                            'status': 'success' if c_result.get('error') is None else 'failed',
-                            'details': {
-                                'good_streams_count': ch_good,
-                                'dead_streams_count': ch_dead,
-                                'blank_streams_count': ch_blank,
-                                'freeze_streams_count': ch_freeze,
-                                'revived_streams_count': ch_revived,
-                                'skipped_streams_count': c_result.get(
-                                    'planned_skipped_count', len(c_result.get('skipped_streams', [])),
-                                ),
-                                'dead_streams': c_result.get('dead_streams', []),
-                                'revived_streams': c_result.get('revived_streams', []),
-                                'skipped_streams': c_result.get('skipped_streams', []),
-                                'checked_streams': c_result.get('checked_streams', []),
-                                'error': c_result.get('error')
-                            }
-                        })
-
-                        if visibility_result and visibility_result.get('changed'):
-                            visibility_action = visibility_result.get('action')
-                            steps.append({
-                                'step': 'Channel Visibility',
-                                'status': 'warning' if visibility_action == 'hidden' else 'success',
-                                'details': visibility_result,
-                            })
-                        
-                        # Total streams count for this channel
-                        total_streams_count += len(channel.get('streams', []))
-                    
-                    # Filter out channels with zero impact
-                    # A channel has impact if:
-                    # 1. Validation removed streams
-                    # 2. Assignment added streams
-                    # 3. Quality check found dead, revived, skipped, or actively checked streams
-                    # 4. Playlist Refresh was explicitly triggered for this channel's accounts and was successful
-                    has_impact = False
-                    for step in steps:
-                        if step['step'] == 'Validation' and step['details'].get('removed_count', 0) > 0:
-                            has_impact = True
-                        elif step['step'] == 'Assignment' and step['details'].get('added_count', 0) > 0:
-                            has_impact = True
-                        elif step['step'] == 'Quality Check':
-                            d = step['details']
-                            # Count streams that were actively checked (not from cache)
-                            active_checks = 0
-                            for cs in d.get('checked_streams', []):
-                                if not cs.get('from_cache', False):
-                                    active_checks += 1
-                                    
-                            if d.get('dead_streams_count', 0) > 0 or d.get('blank_streams_count', 0) > 0 \
-                               or d.get('freeze_streams_count', 0) > 0 or d.get('revived_streams_count', 0) > 0 \
-                               or active_checks > 0 or d.get('skipped_streams_count', 0) > 0:
-                                has_impact = True
-                        elif step['step'] == 'Channel Visibility' and step['details'].get('changed'):
-                            has_impact = True
-
-                    if steps and has_impact:
-                        period_entry['channels'].append({
-                            'channel_id': int(c_id),
-                            'channel_name': c_name,
-                            'logo_url': logo_url,
-                            'profile_id': profile_id,
-                            'profile_name': profile.get('name') if profile else 'Default',
-                            'steps': steps
-                        })
-                
-                if period_entry['channels']:
-                    run_results['periods'].append(period_entry)
-
-            # Finalize aggregate stats
-            all_visibility_events = list(channel_visibility_events) + quality_visibility_events
-            visibility_summary = self._summarize_channel_visibility_events(all_visibility_events)
-            run_results['total_streams'] = total_streams_count
-            run_results['streams_analyzed'] = streams_analyzed_count
-            run_results['good_streams'] = good_streams_count
-            run_results['dead_streams'] = dead_streams_count
-            run_results['blank_streams'] = blank_streams_count
-            run_results['freeze_streams'] = freeze_streams_count
-            run_results['streams_revived'] = revived_streams_count
-            run_results['added_streams'] = added_streams_count
-            run_results['removed_streams'] = removed_streams_count
-            run_results['channels_hidden'] = visibility_summary['channels_hidden']
-            run_results['channels_ready'] = visibility_summary['channels_ready']
-            run_results['channel_visibility_changed'] = visibility_summary['channel_visibility_changed']
-            if all_visibility_events:
-                run_results['channel_visibility_events'] = [
-                    event for event in all_visibility_events
-                    if isinstance(event, dict) and event.get('changed')
-                ]
-            
-            from apps.core.stream_stats_utils import format_bitrate, format_fps
-            
-            if agg_bitrates:
-                run_results['avg_bitrate'] = format_bitrate(sum(agg_bitrates) / len(agg_bitrates))
-            if agg_fps:
-                run_results['avg_fps'] = format_fps(sum(agg_fps) / len(agg_fps))
-            if agg_resolutions:
-                run_results['avg_resolution'] = Counter(agg_resolutions).most_common(1)[0][0]
+            from apps.automation.run_report import build_run_report
+            run_results = build_run_report(
+                duration_str=duration_str, channels_with_periods=channels_with_periods,
+                run_snapshot=run_snapshot, active_periods=active_periods, profiles=profiles,
+                validation_details=validation_details, assignment_details=assignment_details,
+                channel_visibility_events=channel_visibility_events, check_results=check_results,
+                matching_periods=matching_periods, quality_periods=quality_periods,
+                target_stream_ids=selected_target_stream_ids,
+                failed_refresh_requests=failed_refresh_requests, refresh_degraded=refresh_degraded,
+                refresh_success=refresh_success, refreshed_accounts=refreshed_accounts,
+                provider_refresh_failed_count=provider_refresh_failed_count,
+            )
 
             provider_refresh_outcome = (
                 "completed_degraded"
@@ -7081,17 +6808,17 @@ class AutomatedStreamManager:
 
             self._update_run_status(
                 counts={
-                    "streams_analyzed": streams_analyzed_count,
-                    "good_streams": good_streams_count,
-                    "dead_streams": dead_streams_count,
-                    "blank_streams": blank_streams_count,
-                    "freeze_streams": freeze_streams_count,
-                    "streams_revived": revived_streams_count,
-                    "added_streams": added_streams_count,
-                    "removed_streams": removed_streams_count,
-                    "channels_hidden": visibility_summary["channels_hidden"],
-                    "channels_ready": visibility_summary["channels_ready"],
-                    "channel_visibility_changed": visibility_summary["channel_visibility_changed"],
+                    "streams_analyzed": run_results["streams_analyzed"],
+                    "good_streams": run_results["good_streams"],
+                    "dead_streams": run_results["dead_streams"],
+                    "blank_streams": run_results["blank_streams"],
+                    "freeze_streams": run_results["freeze_streams"],
+                    "streams_revived": run_results["streams_revived"],
+                    "added_streams": run_results["added_streams"],
+                    "removed_streams": run_results["removed_streams"],
+                    "channels_hidden": run_results["channels_hidden"],
+                    "channels_ready": run_results["channels_ready"],
+                    "channel_visibility_changed": run_results["channel_visibility_changed"],
                     "failed_refresh_requests": len(failed_refresh_requests),
                     "provider_refresh_failed_count": provider_refresh_failed_count,
                     "degraded_count": degraded_count,
