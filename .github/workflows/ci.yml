@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version tag to use (e.g. 2.5.6). Leave empty for branch-based versioning.'
+        description: 'Version override for main only (e.g. 2.5.6). Leave empty for branch or Git tag builds.'
         required: false
         default: ''
   release:
@@ -197,8 +197,10 @@ jobs:
       contents: read
       packages: write
     concurrency:
-      group: publish-${{ needs.metadata.outputs.release == '1' && 'release' || needs.metadata.outputs.tag }}
-      cancel-in-progress: false
+      # A main dispatch writes latest, as do eligible stable releases. Keep
+      # pending publications queued so a stale run cannot evict a newer one.
+      group: publish-${{ (needs.metadata.outputs.release == '1' || needs.metadata.outputs.tag == 'latest') && 'release' || needs.metadata.outputs.tag }}
+      queue: max
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -228,6 +230,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           IMAGE_TAG: ${{ needs.metadata.outputs.tag }}
           RELEASE: ${{ needs.metadata.outputs.release }}
+          OWNER_TYPE: ${{ github.event.repository.owner.type }}
           IMAGE: ghcr.io/${{ github.repository_owner }}/streamflow
         run: |
           python3 scripts/image_release.py publish
