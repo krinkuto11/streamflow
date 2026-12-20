@@ -680,10 +680,10 @@ class RegexChannelMatcher:
                 for item in regex_patterns:
                     if not isinstance(item, dict) or "pattern" not in item:
                         raise ValueError("Each pattern object must have a 'pattern' field")
-                    normalized_patterns.append({
-                        "pattern": item["pattern"],
-                        "m3u_accounts": item.get("m3u_accounts")
-                    })
+                    rule = {"pattern": item["pattern"], "m3u_accounts": item.get("m3u_accounts")}
+                    if type(item.get("priority")) is int:
+                        rule["priority"] = item["priority"]
+                    normalized_patterns.append(rule)
             else:
                 for pattern in regex_patterns:
                     normalized_patterns.append({
@@ -795,7 +795,11 @@ class RegexChannelMatcher:
         
         return True, None
     
-    def add_channel_pattern(self, channel_id: str, name: str, regex_patterns: 'Union[List[str], List[Dict]]', enabled: bool = True, m3u_accounts: Optional[List[int]] = None, silent: bool = False):
+    def add_channel_pattern(
+        self, channel_id: str, name: str, regex_patterns: 'Union[List[str], List[Dict]]',
+        enabled: bool = True, m3u_accounts: Optional[List[int]] = None,
+        silent: bool = False, *, expected_config: Optional[Dict[str, Any]] = None,
+    ):
         """Add or update a channel pattern.
         
         Args:
@@ -813,6 +817,8 @@ class RegexChannelMatcher:
                          - []: Empty list stored, explicitly means "all M3U accounts"
                          - [1, 2, 3]: Only match streams from M3U accounts with these IDs
             silent: If True, log at DEBUG level instead of INFO (useful for batch operations)
+            expected_config: Snapshot used for a read/modify/write edit. Skip
+                             the write if the SQL record has since changed.
             
         Raises:
             ValueError: If any regex pattern is invalid
@@ -820,27 +826,9 @@ class RegexChannelMatcher:
         from apps.database.manager import get_db_manager
         db = get_db_manager()
 
-        # Normalize regex_patterns to new format
-        normalized_patterns = []
-        
-        if isinstance(regex_patterns, list) and len(regex_patterns) > 0:
-            if isinstance(regex_patterns[0], dict):
-                # New format: List[Dict]
-                for item in regex_patterns:
-                    if not isinstance(item, dict) or "pattern" not in item:
-                        raise ValueError("Each pattern object must have a 'pattern' field")
-                    normalized_patterns.append({
-                        "pattern": item["pattern"],
-                        "m3u_accounts": item.get("m3u_accounts")
-                    })
-            else:
-                # Legacy format: List[str] - convert to new format
-                for pattern in regex_patterns:
-                    normalized_patterns.append({
-                        "pattern": pattern,
-                        "m3u_accounts": m3u_accounts  # Use channel-level m3u_accounts for all patterns
-                    })
-        else:
+        from apps.core.regex_selection import StaleRegexSelection, ordered_channel_rules
+        normalized_patterns = ordered_channel_rules(self._normalize_regex_patterns(regex_patterns, m3u_accounts))
+        if not normalized_patterns:
             raise ValueError("At least one regex pattern is required")
         
         # Validate patterns
@@ -849,51 +837,67 @@ class RegexChannelMatcher:
         if not is_valid:
             raise ValueError(error_msg)
 
-        # Preserve existing match_by_tvg_id flag if already set
-        existing_cfg = self.channel_patterns.get('patterns', {}).get(str(channel_id), {})
-        match_by_tvg_id = existing_cfg.get('match_by_tvg_id', False)
-        
-        db.upsert_channel_regex_config(
-            channel_id=str(channel_id),
-            name=name,
-            enabled=enabled,
-            match_by_tvg_id=match_by_tvg_id,
-            regex_patterns=normalized_patterns,
-        )
-
-        # Update in-memory cache
         with self.lock:
-            self.channel_patterns.setdefault('patterns', {})[str(channel_id)] = {
+            existing_cfg = expected_config
+            if existing_cfg is None:
+                existing_cfg = self.channel_patterns.get('patterns', {}).get(str(channel_id), {})
+            config = {
                 'name': name,
                 'enabled': enabled,
-                'match_by_tvg_id': match_by_tvg_id,
-                'regex': [p['pattern'] for p in normalized_patterns],
+                'match_by_tvg_id': existing_cfg.get('match_by_tvg_id', False),
                 'regex_patterns': normalized_patterns,
             }
-            if self._config_file is not None and self._file_backed_compat:
-                atomic_write_json(self._config_file, self.channel_patterns)
-                self._remember_config_file_signature()
-        self._clear_runtime_caches()
+            try:
+                saved = db.upsert_channel_regex_config(
+                    channel_id=str(channel_id), expected_config=expected_config, **config
+                )
+            except StaleRegexSelection as stale:
+                self._publish_channel_config(str(channel_id), stale.current)
+                raise
+            if not saved:
+                raise RuntimeError("Could not save channel regex configuration")
+            self._publish_channel_config(str(channel_id), config)
         
         if silent:
             logger.debug(f"Added/updated {len(normalized_patterns)} pattern(s) for channel {channel_id}: {name}")
         else:
             logger.info(f"Added/updated {len(normalized_patterns)} pattern(s) for channel {channel_id}: {name}")
     
+    def _publish_channel_config(self, channel_id, config):
+        """Publish a committed channel under the same lock as its write."""
+        patterns = self.channel_patterns.setdefault("patterns", {})
+        if config is None:
+            patterns.pop(channel_id, None)
+        else:
+            patterns[channel_id] = {
+                **config,
+                "regex": [rule["pattern"] for rule in config["regex_patterns"]],
+            }
+        self._clear_runtime_caches()
+        if self._config_file is not None and self._file_backed_compat:
+            atomic_write_json(self._config_file, self.channel_patterns)
+            self._remember_config_file_signature()
+
+    def delete_selected_patterns(self, channel_id, selected):
+        """Remove selected rules from current SQL state, never a browser snapshot."""
+        from apps.database.manager import get_db_manager
+        with self.lock:
+            removed, config = get_db_manager().remove_selected_regex_patterns(channel_id, selected)
+            if removed:
+                self._publish_channel_config(str(channel_id), config)
+            return removed
+
     def delete_channel_pattern(self, channel_id: str):
         """Delete all regex patterns for a channel."""
         from apps.database.manager import get_db_manager
         db = get_db_manager()
 
         channel_id = str(channel_id)
-        if channel_id in self.channel_patterns.get("patterns", {}):
-            with self.lock:
-                del self.channel_patterns["patterns"][channel_id]
-            self._clear_runtime_caches()
-            db.delete_channel_regex_config(str(channel_id))
-            logger.info(f"Deleted all patterns for channel {channel_id}")
-        else:
-            logger.warning(f"No patterns found for channel {channel_id}")
+        with self.lock:
+            if not db.delete_channel_regex_config(channel_id):
+                raise RuntimeError("Could not delete channel regex configuration")
+            self._publish_channel_config(channel_id, None)
+        logger.info(f"Deleted all patterns for channel {channel_id}")
     
     def reload_patterns(self):
         """Reload patterns from SQL (refreshes the in-memory cache)."""
@@ -1000,6 +1004,8 @@ class RegexChannelMatcher:
 
         with self.lock:
             channel_id = str(channel_id)
+            if not db.update_channel_regex_tvg_id(channel_id, enabled):
+                raise RuntimeError("Could not update channel TVG-ID matching")
             if "patterns" not in self.channel_patterns:
                 self.channel_patterns["patterns"] = {}
                 
@@ -1013,7 +1019,6 @@ class RegexChannelMatcher:
             else:
                 self.channel_patterns["patterns"][channel_id]["match_by_tvg_id"] = enabled
 
-        db.update_channel_regex_tvg_id(str(channel_id), enabled)
         return True
 
     def get_match_by_tvg_id(self, channel_id: Union[str, int], group_id: Optional[Union[str, int]] = None) -> bool:
