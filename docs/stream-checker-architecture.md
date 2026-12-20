@@ -80,6 +80,15 @@ preemption continue to use the existing account limiter. This does not bypass
 or multiply account limits. Loop candidate eligibility, sampling duration,
 penalties, ranking and playback behavior are unchanged.
 
+The account limit in the scheduler log is the aggregate across independent
+logins. Each login still has its own limit. A Dispatcharr proxy connection
+uses one upstream slot even when several viewers share it. The scheduler
+prefers a compatible login with no active streams. If those logins are busy,
+it can check a different source using spare capacity on a login with viewers.
+It skips a source already playing on the same login, including across channels,
+and yields if a viewer starts watching that source during a probe. These
+checks apply to forced Teamarr Preflight runs as well.
+
 Status includes `parallel_checks`, with independent progress for every active
 game. The Stream Checker page lets operators select the game to inspect.
 The existing `progress` field remains available for older consumers.

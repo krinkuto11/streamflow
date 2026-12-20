@@ -24,6 +24,7 @@ Usage:
 """
 
 import copy
+import hashlib
 import json
 import os
 import threading
@@ -33,7 +34,7 @@ from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional, Any, Set, Tuple
+from typing import Dict, Iterator, List, Optional, Any, Set, Tuple
 
 from apps.udi.fetcher import (
     UDIFetcher,
@@ -93,6 +94,27 @@ def _normalize_udi_identifier(value: Any) -> Optional[Any]:
         return int(value)
     except (TypeError, ValueError):
         return value
+
+
+def _proxy_stream_ids(status: Dict[str, Any]) -> Set[int]:
+    """Read stream identities from current and legacy proxy payloads, excluding channel IDs."""
+    ids = set()
+
+    def collect(value: Any) -> None:
+        if isinstance(value, dict):
+            collect(value.get('stream_id'))
+            collect(value.get('id'))
+        elif isinstance(value, (list, tuple, set)):
+            for item in value:
+                collect(item)
+        elif isinstance(value, (int, str)) and not isinstance(value, bool):
+            stream_id = _safe_positive_int(value)
+            if stream_id:
+                ids.add(stream_id)
+
+    for key in ('stream_id', 'stream', 'streams', 'active_streams', 'current_stream', 'current_stream_id'):
+        collect(status.get(key))
+    return ids
 
 
 def _strict_active_proxy_profile_id(value: Any) -> Optional[int]:
@@ -2236,6 +2258,11 @@ class UDIManager(ChannelMetadataMixin):
         clients = status.get('clients')
         if clients and len(clients) > 0:
             return True
+
+        # Summary responses may omit clients before the active state is published.
+        if state in (None, '', 'initializing', 'connecting', 'buffering', 'waiting_for_clients'):
+            if _safe_positive_int(status.get('client_count')) and _proxy_stream_ids(status):
+                return True
             
         return False
 
@@ -2304,6 +2331,14 @@ class UDIManager(ChannelMetadataMixin):
                 shadow_watchers += 1
             else:
                 real_viewers += 1
+
+        # Dispatcharr caps its summary client list. Count unlisted consumers
+        # conservatively while keeping known Shadow watchers separate.
+        real_viewers = max(
+            real_viewers,
+            _safe_positive_int(status.get('real_client_count')),
+            _safe_positive_int(status.get('client_count')) - shadow_watchers,
+        )
 
         return {
             # Dispatcharr's upstream state is authoritative for the provider
@@ -2494,64 +2529,40 @@ class UDIManager(ChannelMetadataMixin):
             require_authoritative=True,
         )
     
-    def _count_active_streams(self, account_id: int) -> int:
-        """Count streams with active viewers for an account.
-        
-        This method uses real-time proxy status from /proxy/ts/status to determine 
-        which streams are actually running. It correlates the m3u_profile_id from 
-        active channels to find which profiles (and their parent accounts) are in use.
-        
-        Args:
-            account_id: M3U account ID
-            
-        Returns:
-            Number of active streams for this account
-        """
-        # Get real-time proxy status
+    def _active_profile_sessions(
+        self, account_id: int,
+    ) -> Iterator[Tuple[int, Dict[str, Any], Set[int]]]:
+        """Yield one provider connection per active proxy channel for this account."""
         proxy_status = self._get_authoritative_proxy_status()
-        profile_account_owners = self._profile_account_owners()
-        normalized_account_id = _normalize_udi_identifier(account_id)
-        
-        # Count active channels that are using profiles from this account
-        active_count = 0
-        active_profiles = set()
-        
-        for channel_id_str, status in proxy_status.items():
+        owners = self._profile_account_owners()
+        account_id = _normalize_udi_identifier(account_id)
+        for status in proxy_status.values():
             if not self._is_channel_status_active(status):
                 continue
-            
-            # Get the m3u_profile_id from the proxy status
-            profile_id = _strict_active_proxy_profile_id(
-                status.get('m3u_profile_id')
-            )
+            profile_id = _strict_active_proxy_profile_id(status.get('m3u_profile_id'))
+            stream_ids = _proxy_stream_ids(status)
             if profile_id is None:
-                logger.debug(f"Channel {channel_id_str} has no m3u_profile_id in proxy status")
+                # A custom stream can lack a profile. For a known managed
+                # stream we cannot safely attribute the slot to any login.
+                with self._lock:
+                    for stream_id in stream_ids:
+                        owner = self._stream_account_id.get(stream_id)
+                        if owner is not None and owner == account_id:
+                            raise ProxyStatusPayloadError('proxy_status_active_profile_missing')
                 continue
 
             # During profile removal or ID reuse, one status can conservatively
             # consume capacity from more than one observed owner.
-            profile_account_ids = profile_account_owners.get(profile_id, set())
-            if not profile_account_ids:
-                raise ProxyStatusPayloadError(
-                    "proxy_status_active_profile_unowned"
-                )
+            account_ids = owners.get(profile_id)
+            if not account_ids:
+                raise ProxyStatusPayloadError('proxy_status_active_profile_unowned')
+            if account_id in account_ids:
+                yield profile_id, status, stream_ids
 
-            # If this profile belongs to the account we're checking, count it
-            if normalized_account_id in profile_account_ids:
-                active_count += 1
-                active_profiles.add(profile_id)
-                profile_name = status.get('m3u_profile_name', f'Profile {profile_id}')
-                logger.debug(
-                    f"Channel {channel_id_str} is using profile {profile_id} ({profile_name}) "
-                    f"from account {account_id}"
-                )
-        
-        logger.debug(
-            f"Account {account_id} has {active_count} active streams across "
-            f"{len(active_profiles)} profile(s): {sorted(active_profiles)}"
-        )
-        return active_count
-    
+    def _count_active_streams(self, account_id: int) -> int:
+        """Count upstream connections with the same authority as profile admission."""
+        return sum(1 for _ in self._active_profile_sessions(account_id))
+
     def _sum_total_viewers(self, account_id: int) -> int:
         """Sum all current_viewers for an account.
         
@@ -2717,38 +2728,12 @@ class UDIManager(ChannelMetadataMixin):
             }
             return channel_id_str in status_identifiers or bool(channel_uuid and channel_uuid in status_identifiers)
 
-        def collect_stream_ids(value: Any) -> Set[int]:
-            collected: Set[int] = set()
-            if value in (None, ''):
-                return collected
-            if isinstance(value, dict):
-                for item_key in ('stream_id', 'id'):
-                    collected.update(collect_stream_ids(value.get(item_key)))
-                return collected
-            if isinstance(value, (list, tuple, set)):
-                for item in value:
-                    collected.update(collect_stream_ids(item))
-                return collected
-            try:
-                collected.add(int(value))
-            except (TypeError, ValueError):
-                pass
-            return collected
-
         active_stream_ids: Set[int] = set()
-        stream_keys = ('stream_id', 'stream', 'streams', 'active_streams')
-        for key in candidate_keys:
-            status = proxy_status.get(key)
-            if isinstance(status, dict) and self._is_channel_status_active(status):
-                for stream_key in stream_keys:
-                    active_stream_ids.update(collect_stream_ids(status.get(stream_key)))
-
         for key, status in proxy_status.items():
             if not isinstance(status, dict):
                 continue
-            if status_matches_channel(status) and self._is_channel_status_active(status):
-                for stream_key in stream_keys:
-                    active_stream_ids.update(collect_stream_ids(status.get(stream_key)))
+            if (key in candidate_keys or status_matches_channel(status)) and self._is_channel_status_active(status):
+                active_stream_ids.update(_proxy_stream_ids(status))
 
         logger.debug(
             "Channel %s active stream IDs from proxy status: %s",
@@ -2800,69 +2785,37 @@ class UDIManager(ChannelMetadataMixin):
         logger.debug(f"Account {account_id} has {total_viewers} total viewers")
         return total_viewers
     
-    def get_active_stream_context_per_profile(self, account_id: int) -> Dict[int, Dict[str, int]]:
-        """Get active profile capacity context for an account.
+    def get_active_stream_context_per_profile(self, account_id: int) -> Dict[int, Dict[str, Any]]:
+        """Return slot counts and optional in-memory stream identities per profile.
 
-        ``active_streams`` preserves the historical slot-count semantics used
-        for profile capacity. ``real_viewer_streams`` counts those upstream slots
-        that have at least one real client, while ``real_viewers`` and
-        ``shadow_watchers`` expose downstream client counts.
-        
-        Args:
-            account_id: M3U account ID
-            
-        Returns:
-            Dictionary mapping profile_id to active stream context
+        Each proxy channel uses one upstream connection regardless of its client
+        count. The resolved upstream URL identifies exact matches. The source URL
+        only identifies aliases within the same credential route.
         """
         self._ensure_initialized()
-        
-        # Get real-time proxy status
-        proxy_status = self._get_authoritative_proxy_status()
-        profile_account_owners = self._profile_account_owners()
-        normalized_account_id = _normalize_udi_identifier(account_id)
         watcher_marker = self._shadow_watcher_user_agent()
-        
-        # Count active streams per profile
-        profile_counts: Dict[int, Dict[str, int]] = {}
-        
-        for channel_id_str, status in proxy_status.items():
-            if not self._is_channel_status_active(status):
-                continue
-            
-            # Get the m3u_profile_id from the proxy status
-            profile_id = _strict_active_proxy_profile_id(
-                status.get('m3u_profile_id')
-            )
-            if profile_id is None:
-                continue
+        profile_counts: Dict[int, Dict[str, Any]] = {}
 
-            profile_account_ids = profile_account_owners.get(profile_id, set())
-            if not profile_account_ids:
-                raise ProxyStatusPayloadError(
-                    "proxy_status_active_profile_unowned"
-                )
-            if normalized_account_id not in profile_account_ids:
-                continue
-
+        for profile_id, status, stream_ids in self._active_profile_sessions(account_id):
             usage = self._split_status_profile_usage(status, watcher_marker)
-            if usage.get("active_streams", 0) <= 0:
-                continue
+            current = profile_counts.setdefault(profile_id, {})
+            for key, count in usage.items():
+                current[key] = current.get(key, 0) + count
 
-            current = profile_counts.setdefault(
-                profile_id,
-                {
-                    "active_streams": 0,
-                    "real_viewers": 0,
-                    "real_viewer_streams": 0,
-                    "shadow_watchers": 0,
-                },
-            )
-            current["active_streams"] += usage.get("active_streams", 0)
-            current["real_viewers"] += usage.get("real_viewers", 0)
-            current["real_viewer_streams"] += usage.get("real_viewer_streams", 0)
-            current["shadow_watchers"] += usage.get("shadow_watchers", 0)
-        
-        logger.debug(f"Account {account_id} profile usage: {profile_counts}")
+            url = status.get('url')
+            if isinstance(url, str) and url:
+                current.setdefault('url_hashes', set()).add(hashlib.sha256(url.encode()).hexdigest())
+            if stream_ids:
+                current.setdefault('stream_ids', set()).update(stream_ids)
+                # Read only the local inventory. Never fetch stream data or log
+                # URLs and fingerprints while polling for viewer preemption.
+                with self._lock:
+                    for stream_id in stream_ids:
+                        source_url = self._streams_by_id.get(stream_id, {}).get('url')
+                        if isinstance(source_url, str) and source_url:
+                            current.setdefault('source_hashes', set()).add(
+                                hashlib.sha256(source_url.encode()).hexdigest()
+                            )
         return profile_counts
 
     def get_active_streams_count_per_profile(self, account_id: int) -> Dict[int, int]:
@@ -3208,11 +3161,9 @@ class UDIManager(ChannelMetadataMixin):
         playing_stream_ids = set()
         
         # proxy_status is a dict with channel_id -> status mapping
-        for channel_id_str, channel_data in proxy_status.items():
+        for channel_data in proxy_status.values():
             if self._is_channel_status_active(channel_data):
-                stream_id = channel_data.get('stream_id')
-                if stream_id:
-                    playing_stream_ids.add(stream_id)
+                playing_stream_ids.update(_proxy_stream_ids(channel_data))
         
         return playing_stream_ids
     

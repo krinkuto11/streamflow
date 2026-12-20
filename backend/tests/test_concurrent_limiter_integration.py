@@ -278,7 +278,7 @@ def sport_preflight(monkeypatch, tmp_path):
     from apps.stream.teamarr_preflight_service import TeamarrPreflightService
 
     def run(*, minimum=1000, remove=False, limit=0, provider_limit=0, sort_mode='quality',
-            cached=False, tied_healthy=False, previous_reason=None):
+            cached=False, tied_healthy=False, previous_reason=None, watched_elsewhere=False):
         samples = {81: ('1920x1080', 30, 192), 64: ('1280x720', 25, 2900)}
         if tied_healthy:
             samples[32] = samples[64]
@@ -335,6 +335,9 @@ def sport_preflight(monkeypatch, tmp_path):
         service._check_channel_limits = Mock(return_value=None)
         service._get_active_viewer_protected_stream_ids = Mock(return_value=set())
         scheduler = Mock()
+        if watched_elsewhere:
+            results[0].update(provider_limit_skipped=True, reason_detail='stream_in_use',
+                              status='SKIPPED_PROVIDER_LIMIT', cached=True)
         scheduler.check_streams_with_limits.return_value = results
         monkeypatch.setattr('apps.stream.concurrent_stream_limiter.get_smart_scheduler', lambda **kw: scheduler)
 
@@ -381,6 +384,13 @@ def test_sport_preflight_favors_playable_feed_before_applying_limits(
     assert rows[81]['action'] == ('retained' if 81 in expected else 'not_retained')
     if 81 in expected:
         assert rows[81]['score'] == 0
+
+
+def test_preflight_keeps_shared_live_source_in_place_despite_cached_low_bitrate(sport_preflight):
+    assigned, rows = sport_preflight(remove=True, watched_elsewhere=True)
+    assert assigned == [81, 64]
+    assert rows[81]['reason'] == 'active_viewer_protected'
+    assert rows[64]['status'] == 'alive'
 
 
 def test_sport_preflight_fills_soft_provider_cap_with_healthy_streams(sport_preflight):

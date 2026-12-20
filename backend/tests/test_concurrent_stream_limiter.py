@@ -8,6 +8,7 @@ Tests the AccountStreamLimiter and SmartStreamScheduler to ensure:
 3. The smart scheduler maximizes concurrency while respecting limits
 """
 
+import hashlib
 import unittest
 import time
 import threading
@@ -49,6 +50,84 @@ class _RealProfileRouteResolverMixin:
 
     def resolve_profile_stream_url(self, stream, profile):
         return UDIManager.resolve_profile_stream_url(self, stream, profile)
+
+
+class TestViewerRoutes(unittest.TestCase):
+    def setUp(self):
+        self.profiles = [_credential_profile(pid, max_streams=3) for pid in (10, 11)]
+        self.stream = {'id': 42, 'm3u_account_id': 1, 'url': 'https://example.test/42'}
+        self.usage = {10: {'active_streams': 1, 'real_viewers': 2, 'shadow_watchers': 0,
+                           'stream_ids': {42}}}
+        udi = _RealProfileRouteResolverMixin()
+        udi.get_m3u_account_by_id = lambda aid: {'id': aid, 'max_streams': 6, 'profiles': self.profiles}
+        udi.get_active_stream_context_per_profile = lambda _: self.usage
+        udi.get_stream_by_id = lambda _: {'stream_stats': {'status': 'OK', 'reason_detail': 'old'}}
+        self.limiter = AccountStreamLimiter(udi)
+        self.limiter.set_account_limit(1, 6, self.profiles)
+
+    def reserve(self, stream):
+        success, reason, profile, url = self.limiter.reserve_profile_for_stream_with_url(stream)
+        self.assertTrue(success, reason)
+        self.addCleanup(self.limiter.release_profile, profile)
+        return profile, url
+
+    def test_idle_login_first_then_only_the_two_spare_slots_on_the_viewed_login(self):
+        self.assertEqual(self.limiter.get_account_limit(1), 6)
+        allocations = [self.reserve(dict(self.stream, id=i, url=f'https://example.test/{i}'))[0]['id']
+                       for i in range(50, 55)]
+        self.assertEqual(allocations, [11, 11, 11, 10, 10])
+        self.assertFalse(self.limiter.reserve_profile_for_stream(dict(self.stream, id=60))[0])
+
+    def test_same_stream_uses_independent_login_or_skips_even_below_capacity(self):
+        for _ in range(3):
+            profile, url = self.reserve(self.stream)
+            self.assertEqual(profile['id'], 11)
+            self.assertEqual(url, 'https://example.test/42?profile=11')
+        # A separate event channel shares a source. Old measurements cannot
+        # override the skip, and no global probe or provider wait is needed.
+        check = Mock()
+        result, = SmartStreamScheduler(self.limiter).check_streams_with_limits(
+            [self.stream], check, provider_wait_timeout=1)
+        check.assert_not_called()
+        self.assertEqual(result['reason_detail'], 'stream_in_use')
+        self.assertEqual(result['status'], 'SKIPPED_PROVIDER_LIMIT')
+        self.assertFalse(self.limiter.account_checking_counts.get(1, 0))
+
+    def test_exact_upstream_match_blocks_rewritten_url_across_ids(self):
+        url = 'https://example.test/42?profile=11'
+        self.usage[10]['url_hashes'] = {hashlib.sha256(url.encode()).hexdigest()}
+        self.usage[10]['source_hashes'] = {hashlib.sha256(self.stream['url'].encode()).hexdigest()}
+        self.assertEqual(self.limiter.reserve_profile_for_stream_with_url(dict(self.stream, id=99)),
+                         (False, 'stream_in_use', None, ''))
+
+    def test_watched_stream_skips_when_viewers_fill_the_whole_account(self):
+        self.usage[10].update(active_streams=3, real_viewers=3)
+        self.usage[11] = dict(self.usage[10], stream_ids={54, 55, 56})
+        self.limiter.udi_manager.get_playing_stream_ids = lambda: {42}
+        check = Mock()
+        result, = SmartStreamScheduler(self.limiter).check_streams_with_limits(
+            [self.stream], check, provider_wait_timeout=1)
+        self.assertEqual(result['reason_detail'], 'stream_in_use')
+        check.assert_not_called()
+
+    def test_inactive_alias_still_protects_the_same_login(self):
+        self.profiles[1] = dict(self.profiles[0], id=11, is_active=False)
+        self.limiter.set_account_limit(1, 3, self.profiles)
+        self.usage[11] = self.usage.pop(10)
+        self.assertEqual(self.limiter.reserve_profile_for_stream_with_url(self.stream),
+                         (False, 'stream_in_use', None, ''))
+
+    def test_late_viewer_preempts_only_matching_probe_below_limit(self):
+        self.usage.clear()
+        watched, _ = self.reserve(self.stream)
+        other, _ = self.reserve(dict(self.stream, id=43, url='https://example.test/43'))
+        self.usage[10] = {'active_streams': 1, 'real_viewers': 1, 'shadow_watchers': 0,
+                          'stream_ids': {42}}
+        token = object()
+        self.assertFalse(self.limiter.should_preempt_profile_for_viewer(other, 1, object()))
+        self.assertTrue(self.limiter.should_preempt_profile_for_viewer(watched, 1, token))
+        self.limiter.release_viewer_preemption_claim(token)
+        self.assertFalse(self.limiter.viewer_preemption_claims)
 
 
 class TestAccountStreamLimiter(unittest.TestCase):
