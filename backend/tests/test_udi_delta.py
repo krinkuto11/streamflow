@@ -5,9 +5,10 @@ from datetime import datetime, timedelta
 from unittest.mock import Mock, call, patch
 
 import pytest
+import requests
 
 from apps.udi import manager
-from apps.udi.fetcher import FetchResult, UDIFetcher
+from apps.udi.fetcher import ChannelBatch, FetchResult, UDIFetcher
 from apps.background.scheduling_workers import udi_refresh_processor_loop
 
 
@@ -43,6 +44,15 @@ def udi(monkeypatch):
 
 def status(udi):
     return udi.get_observability_status()['init_progress']['delta_sync']
+
+
+def stage_full_refresh(udi, streams, channels):
+    udi.fetcher.fetch_streams.return_value = FetchResult(streams, len(streams))
+    udi.fetcher.fetch_channels.return_value = FetchResult(channels, len(channels))
+    udi.fetcher.fetch_logos.return_value = FetchResult([], 0)
+    udi.fetcher.fetch_channel_groups.return_value = []
+    udi.fetcher.fetch_m3u_accounts.return_value = []
+    udi.fetcher.fetch_channel_profiles.return_value = []
 
 
 def test_lost_middle_chunk_retries_only_missing_then_publishes_all(udi):
@@ -178,6 +188,92 @@ def test_unreachable_managed_hidden_channel_stays_and_blocks_other_deletions(udi
     assert status(udi)['reason'] == 'hidden_channels_unavailable'
 
 
+@pytest.mark.parametrize('first_response', [
+    'deleted', 'timeout', 'proxy', 'missing_route', 'malformed', 'redirect', 'forbidden',
+])
+def test_hidden_removal_requires_two_explicit_detail_404s(udi, monkeypatch, first_response):
+    fetcher = UDIFetcher.__new__(UDIFetcher)
+    fetcher.base_url = 'http://test.invalid'
+    fetcher._record_request_timing = Mock()
+    udi.fetcher.fetch_channels_by_ids.side_effect = fetcher.fetch_channels_by_ids
+    udi._get_managed_hidden_channel_ids.return_value = {2}
+    udi.fetcher.fetch_all_ids.return_value = {'channels': CHANNELS - {2}, 'streams': STREAMS - {101}}
+
+    def reply(kind):
+        if kind == 'timeout':
+            return requests.Timeout()
+        response = requests.Response()
+        response.url = 'http://test.invalid/api/channels/channels/2/'
+        response.status_code = 403 if kind == 'forbidden' else 404
+        response.headers['Content-Type'] = 'text/html' if kind == 'proxy' else 'application/json'
+        response._content = b'{"detail":"No Channel matches the given query."}'
+        if kind == 'missing_route':
+            response._content = b'{"detail":"Not found."}'
+        if kind == 'malformed':
+            response._content = b'{'
+        if kind == 'redirect':
+            response.history = [requests.Response()]
+        return response
+
+    get = Mock(side_effect=[reply(first_response), reply('deleted')])
+    monkeypatch.setattr('apps.udi.fetcher._get_auth_headers', Mock(return_value={}))
+    monkeypatch.setattr('apps.udi.fetcher.GET_RETRY_ATTEMPTS', 1)
+    monkeypatch.setattr('apps.udi.fetcher.http_transport.get', get)
+    confirmed = first_response == 'deleted'
+    assert udi.refresh_delta() is confirmed
+    assert get.call_count == 2
+    assert set(udi._channels_by_id) == (CHANNELS - {2} if confirmed else CHANNELS)
+    assert udi._valid_stream_ids == (STREAMS - {101} if confirmed else STREAMS)
+    assert status(udi)['degraded'] is not confirmed
+
+
+@pytest.mark.parametrize('refresh', ['refresh_delta', 'refresh_all', 'refresh_channels'])
+@pytest.mark.parametrize('detail_missing', [True, False])
+def test_full_refresh_requires_explicit_404_for_deleted_hidden_channel(udi, refresh, detail_missing):
+    visible = CHANNELS - {2}
+    desired = set(range(101, 161))  # Force guarded full refresh for refresh_delta.
+    udi._get_managed_hidden_channel_ids.return_value = {2}
+    udi.fetcher.fetch_all_ids.return_value = {'channels': visible, 'streams': desired}
+    udi.fetcher.fetch_channel_ids.return_value = visible
+    stage_full_refresh(udi, [stream(i) for i in desired], [channel(i) for i in visible])
+    batch = ChannelBatch()
+    if detail_missing:
+        batch.not_found.add(2)
+    udi.fetcher.fetch_channels_by_ids.side_effect = [batch]
+    assert getattr(udi, refresh)() is detail_missing
+    assert set(udi._channels_by_id) == (visible if detail_missing else CHANNELS)
+    assert udi._valid_stream_ids == (desired if detail_missing and refresh != 'refresh_channels' else STREAMS)
+
+
+def test_guard_keeps_original_visible_id_even_if_missing_during_full_refresh(udi):
+    desired = set(range(101, 161))
+    udi._get_managed_hidden_channel_ids.return_value = {2}
+    udi.fetcher.fetch_all_ids.side_effect = [
+        {'channels': CHANNELS, 'streams': desired},
+        {'channels': CHANNELS - {2}, 'streams': desired},
+    ]
+    stage_full_refresh(udi, [stream(i) for i in desired], [channel(i) for i in CHANNELS - {2}])
+    batch = ChannelBatch()
+    batch.not_found.add(2)
+    udi.fetcher.fetch_channels_by_ids.side_effect = [batch]
+    assert not udi.refresh_delta()
+    assert set(udi._channels_by_id) == CHANNELS
+    assert udi._valid_stream_ids == STREAMS
+    assert status(udi)['reason'] == 'full_refresh_failed'
+
+
+@pytest.mark.parametrize('inventory', [None, CHANNELS])
+def test_hidden_detail_404_needs_an_inventory_omitting_the_id(udi, inventory):
+    udi._get_managed_hidden_channel_ids.return_value = {2}
+    udi.fetcher.fetch_channel_ids.return_value = inventory
+    stage_full_refresh(udi, [], [channel(i) for i in CHANNELS - {2}])
+    batch = ChannelBatch()
+    batch.not_found.add(2)
+    udi.fetcher.fetch_channels_by_ids.side_effect = lambda ids: batch
+    assert not udi.refresh_channels()
+    assert set(udi._channels_by_id) == CHANNELS
+
+
 def test_unchanged_hidden_rows_are_read_without_reindexing(udi):
     udi._get_managed_hidden_channel_ids.return_value = {2}
     udi.fetcher.fetch_all_ids.return_value = {'channels': CHANNELS - {2}, 'streams': STREAMS}
@@ -219,12 +315,7 @@ def test_recovery_via_full_refresh_clears_delta_warning(udi):
     assert not udi.refresh_delta()
     assert 'private request' not in json.dumps(status(udi))
     udi.fetcher.fetch_all_ids.side_effect = None
-    udi.fetcher.fetch_streams.return_value = FetchResult([stream(i) for i in STREAMS], len(STREAMS))
-    udi.fetcher.fetch_channels.return_value = FetchResult([channel(i) for i in CHANNELS], len(CHANNELS))
-    udi.fetcher.fetch_logos.return_value = FetchResult([], 0)
-    udi.fetcher.fetch_channel_groups.return_value = []
-    udi.fetcher.fetch_m3u_accounts.return_value = []
-    udi.fetcher.fetch_channel_profiles.return_value = []
+    stage_full_refresh(udi, [stream(i) for i in STREAMS], [channel(i) for i in CHANNELS])
     assert udi.refresh_all()
     assert not status(udi)['degraded']
 
@@ -239,15 +330,10 @@ def test_large_change_uses_full_refresh_with_original_inventory_guard(udi, bad_s
     rows = [stream(i) for i in sorted(desired)]
     if bad_stream is not None:
         rows[-1] = stream(bad_stream)
-    udi.fetcher.fetch_streams.return_value = FetchResult(rows, len(desired))
     channels = [channel(i) for i in range(1, 20)]
     if bad_channel is not None:
         channels[0] = channel(bad_channel)
-    udi.fetcher.fetch_channels.return_value = FetchResult(channels, 19)
-    udi.fetcher.fetch_logos.return_value = FetchResult([], 0)
-    udi.fetcher.fetch_channel_groups.return_value = []
-    udi.fetcher.fetch_m3u_accounts.return_value = []
-    udi.fetcher.fetch_channel_profiles.return_value = []
+    stage_full_refresh(udi, rows, channels)
     udi.set_automation_busy()
     try:
         valid = bad_stream is None and bad_channel is None

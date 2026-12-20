@@ -45,7 +45,10 @@ from apps.udi.fetcher import (
     ProxyStatusTransportError,
 )
 from apps.udi.channel_metadata import ChannelMetadataMixin
-from apps.udi.delta import Changes, FullRefreshGuard, IncompleteDelta, merge_channels, read_additions, read_inventory
+from apps.udi.delta import (
+    Changes, FullRefreshGuard, IncompleteDelta, merge_channels,
+    read_additions, read_inventory, verify_hidden_deletions,
+)
 from apps.udi.indexes import ChannelIndexes, StreamIndexes
 from apps.core.monitoring_channels import index_channels
 from apps.core.request_coalescing import SingleFlight
@@ -644,7 +647,8 @@ class UDIManager(ChannelMetadataMixin):
     def _rehydrate_managed_hidden_channels(
         self,
         channels: List[Dict[str, Any]],
-    ) -> Tuple[List[Dict[str, Any]], int]:
+        inventory_ids: Optional[Set[int]] = None,
+    ) -> Tuple[List[Dict[str, Any]], int, Set[int]]:
         """Keep StreamFlow-hidden Dispatcharr channels in UDI even when list APIs hide them.
 
         Dispatcharr's normal channel list and ids endpoints can omit channels
@@ -653,42 +657,30 @@ class UDIManager(ChannelMetadataMixin):
         """
         managed_ids = self._get_managed_hidden_channel_ids()
         if not managed_ids:
-            return channels, 0
+            return channels, 0, set()
 
         cached_ids = {
             channel.get("id")
             for channel in channels
             if channel.get("id") is not None
         }
-        missing_ids = sorted(managed_ids - cached_ids)
+        missing_ids = managed_ids - cached_ids
         if not missing_ids:
-            return channels, 0
+            return channels, 0, set()
 
-        rehydrated = self.fetcher.fetch_channels_by_ids(missing_ids)
-        if not rehydrated:
-            logger.warning(
-                "UDI could not rehydrate %s StreamFlow-managed hidden channel(s): %s",
-                len(missing_ids),
-                missing_ids[:10],
-            )
-            return channels, 0
-
+        rehydrated = self.fetcher.fetch_channels_by_ids(sorted(missing_ids))
+        found = {channel.get("id") for channel in rehydrated}
+        if len(found) != len(rehydrated) or any(type(key) is not int or key not in missing_ids for key in found):
+            raise IncompleteDelta('invalid_batch')
+        deleted = missing_ids - found
+        verify_hidden_deletions(deleted, inventory_ids, getattr(rehydrated, 'not_found', ()))
         merged, changed = self._merge_channel_list_with_rehydrated(channels, rehydrated)
-        fetched_ids = {channel.get("id") for channel in rehydrated}
-        still_missing = [channel_id for channel_id in missing_ids if channel_id not in fetched_ids]
-        if still_missing:
-            logger.warning(
-                "UDI rehydrated %s StreamFlow-managed hidden channel(s); %s still missing: %s",
-                changed,
-                len(still_missing),
-                still_missing[:10],
-            )
-        else:
+        if changed:
             logger.info(
                 "UDI rehydrated %s StreamFlow-managed hidden channel(s) omitted by list APIs",
                 changed,
             )
-        return merged, changed
+        return merged, changed, deleted
 
     def _rehydrate_missing_channel_ids(
         self,
@@ -1434,8 +1426,8 @@ class UDIManager(ChannelMetadataMixin):
                 pre_ids.get('channels') if isinstance(pre_ids, dict) else None,
                 reason="dispatcharr_ids_oracle",
             )
-            channels_result.items, rehydrated_hidden_count = self._rehydrate_managed_hidden_channels(
-                channels_result.items,
+            channels_result.items, rehydrated_hidden_count, deleted_hidden = self._rehydrate_managed_hidden_channels(
+                channels_result.items, pre_ids.get('channels'),
             )
             # Legacy list and ID endpoints can both omit managed hidden channels.
             # Allow the additional verified rows without weakening truncation checks.
@@ -1525,7 +1517,7 @@ class UDIManager(ChannelMetadataMixin):
             # Build every index in local scope — no readers can see these yet.
             channel_indexes = ChannelIndexes.build(new_channels)
             stream_indexes = StreamIndexes.build(new_streams, self._get_stream_m3u_account_id)
-            if delta_guard is not None and not delta_guard.matches(stream_indexes, channel_indexes):
+            if delta_guard is not None and not delta_guard.matches(stream_indexes, channel_indexes, deleted_hidden):
                 self._update_init_progress(status='failed', message='Inventory changed during full sync')
                 return False
             new_profiles_by_id = {
@@ -1679,24 +1671,23 @@ class UDIManager(ChannelMetadataMixin):
 
         # Older Dispatcharr versions omit managed hidden channels from /ids/.
         # Re-read those rows even on an otherwise idle tick.
-        added_streams, fetched_channels, vanished_streams = {}, {}, set()
-        if stream_changes.added or channel_changes.added or protected - inventory['channels']:
-            added_streams, fetched_channels, vanished_streams = read_additions(
-                self.fetcher, inventory, stream_changes.added, channel_changes.added, protected,
-            )
+        additions = read_additions(
+            self.fetcher, inventory, stream_changes.added, channel_changes.added, protected,
+        )
 
         # Build once per changed entity, outside the publication lock. Existing
         # row objects are shared read-only. A concurrent writer cancels the swap.
         stream_indexes = None
         channel_indexes = None
-        if added_streams or stream_changes.removed:
+        if additions.streams or stream_changes.removed:
             rows = [row for row in streams if row.get('id') not in stream_changes.removed]
-            rows.extend(added_streams.values())
+            rows.extend(additions.streams.values())
             stream_indexes = StreamIndexes.build(rows, self._get_stream_m3u_account_id)
-        removed_streams = stream_changes.removed | vanished_streams
-        if (channel_changes.removed or removed_streams or
-                any(current_channels.get(key) != row for key, row in fetched_channels.items())):
-            rows = merge_channels(channels, channel_changes, fetched_channels, removed_streams)
+        removed_streams = stream_changes.removed | additions.vanished_streams
+        removed_channels = channel_changes.removed | (channel_ids & additions.deleted_hidden)
+        if (removed_channels or removed_streams or
+                any(current_channels.get(key) != row for key, row in additions.channels.items())):
+            rows = merge_channels(channels, removed_channels, additions.channels, removed_streams)
             channel_indexes = ChannelIndexes.build(rows)
 
         with self._lock:
@@ -1708,7 +1699,7 @@ class UDIManager(ChannelMetadataMixin):
 
         logger.info(
             "UDI delta applied, streams +%d -%d, channels fetched %d removed %d",
-            len(added_streams), len(stream_changes.removed), len(fetched_channels), len(channel_changes.removed),
+            len(additions.streams), len(stream_changes.removed), len(additions.channels), len(removed_channels),
         )
         return True
 
@@ -1737,7 +1728,7 @@ class UDIManager(ChannelMetadataMixin):
                 channel_ids,
                 reason="refresh_channels_ids_oracle",
             )
-            channels, rehydrated_hidden_count = self._rehydrate_managed_hidden_channels(channels)
+            channels, rehydrated_hidden_count, _ = self._rehydrate_managed_hidden_channels(channels, channel_ids)
             indexes = ChannelIndexes.build(channels)
             with self._lock:
                 self._publish_inventory_locked(channels=indexes)

@@ -81,6 +81,18 @@ class FetchCancelled(Exception):
     """Raised when a long Dispatcharr fetch is cancelled by the caller."""
 
 
+class _ChannelNotFound(Exception):
+    """A channel detail GET returned Dispatcharr's explicit missing-object response."""
+
+
+class ChannelBatch(list):
+    """Keep normal list semantics while distinguishing detail 404s from failed reads."""
+
+    def __init__(self):
+        super().__init__()
+        self.not_found: Set[int] = set()
+
+
 class ProxyStatusError(RuntimeError):
     """Base class for secret-free proxy-status authority failures."""
 
@@ -310,24 +322,27 @@ class UDIFetcher:
             channel_ids: List of channel IDs to fetch.
 
         Returns:
-            List of channel dicts for IDs that were found.
+            Rows that were found. A ChannelBatch also records confirmed detail
+            404s separately from ambiguous failures.
         """
         if not self.base_url or not channel_ids:
             return []
-        results: List[Dict[str, Any]] = []
+        results = ChannelBatch()
         with ThreadPoolExecutor(max_workers=min(20, len(channel_ids))) as ex:
-            futures = {ex.submit(self.fetch_channel_by_id, cid): cid for cid in channel_ids}
+            futures = {ex.submit(self.fetch_channel_by_id, cid, report_missing=True): cid for cid in channel_ids}
             for future in as_completed(futures):
                 cid = futures[future]
                 try:
                     data = future.result()
                     if data:
                         results.append(data)
+                except _ChannelNotFound:
+                    results.not_found.add(cid)
                 except Exception as e:
                     logger.error(f"Error fetching channel {cid}: {e}")
         return results
 
-    def _fetch_url(self, url: str) -> Optional[Any]:
+    def _fetch_url(self, url: str, *, report_missing_channel: bool = False) -> Optional[Any]:
         """Fetch data from a URL with authentication and retry logic.
         
         Args:
@@ -368,6 +383,18 @@ class UDIFetcher:
                 return resp.json()
             except requests.exceptions.HTTPError as e:
                 status_code = e.response.status_code if e.response is not None else None
+                if report_missing_channel and status_code == 404:
+                    # A proxy error page, redirect or missing route is not proof
+                    # that a StreamFlow-managed hidden channel was deleted.
+                    response = e.response
+                    content_type = response.headers.get('Content-Type', '').split(';')[0].strip().lower()
+                    if not response.history and response.url == url and content_type == 'application/json':
+                        try:
+                            body = response.json()
+                        except ValueError:
+                            body = None
+                        if body == {'detail': 'No Channel matches the given query.'}:
+                            raise _ChannelNotFound from None
                 retryable = status_code in {429, 500, 502, 503, 504}
                 if retryable and attempt < GET_RETRY_ATTEMPTS:
                     delay = retry_after_seconds(e.response) if status_code in {429, 503} else None
@@ -626,11 +653,13 @@ class UDIFetcher:
         )
         return result
     
-    def fetch_channel_by_id(self, channel_id: int) -> Optional[Dict[str, Any]]:
+    def fetch_channel_by_id(self, channel_id: int, *, report_missing: bool = False) -> Optional[Dict[str, Any]]:
         """Fetch a specific channel by ID.
         
         Args:
             channel_id: The channel ID
+            report_missing: Raise _ChannelNotFound for confirmed missing objects
+                so a batch can preserve this information.
             
         Returns:
             Channel dictionary or None
@@ -639,6 +668,8 @@ class UDIFetcher:
             return None
         
         url = f"{self.base_url}/api/channels/channels/{channel_id}/"
+        if report_missing:
+            return self._fetch_url(url, report_missing_channel=True)
         return self._fetch_url(url)
     
     def fetch_channel_streams(self, channel_id: int) -> List[Dict[str, Any]]:

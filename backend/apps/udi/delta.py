@@ -56,12 +56,12 @@ class FullRefreshGuard:
     revision: int
     generation: int
 
-    def matches(self, streams, channels):
+    def matches(self, streams, channels, deleted_hidden=frozenset()):
         return (
             streams.valid_ids == self.inventory['streams']
             and all(type(key) is int for key in streams.valid_ids)
             and len(streams.rows) == len(streams.by_id)
-            and channels.by_id.keys() == self.inventory['channels'] | self.protected
+            and channels.by_id.keys() == self.inventory['channels'] | (self.protected - deleted_hidden)
             and all(type(key) is int for key in channels.by_id)
             and len(channels.rows) == len(channels.by_id)
         )
@@ -71,33 +71,54 @@ def _read_rows(fetch, requested):
     """Read each missing ID at most twice. Never accept ambiguous results."""
     rows = {}
     pending = requested
+    not_found = requested
     for _ in range(2):
         if not pending:
             break
         batch = fetch(sorted(pending))
         if not isinstance(batch, list):
             raise IncompleteDelta('invalid_batch')
+        # Both detail attempts must independently confirm absence.
+        not_found = not_found.intersection(getattr(batch, 'not_found', ()))
         for row in batch:
             key = row.get('id') if isinstance(row, dict) else None
             if type(key) is not int or key not in pending or key in rows:
                 raise IncompleteDelta('invalid_batch')
             rows[key] = row
         pending = requested - rows.keys()
-    return rows, pending
+    return rows, pending, not_found
+
+
+def verify_hidden_deletions(missing, inventory_ids, not_found):
+    """Legacy lists can omit live hidden channels. Require a detail 404 as well."""
+    if missing and (not isinstance(inventory_ids, set) or not missing.isdisjoint(inventory_ids)
+                    or not missing.issubset(not_found)):
+        raise IncompleteDelta('hidden_channels_unavailable')
+
+
+@dataclass(frozen=True)
+class Additions:
+    streams: dict
+    channels: dict
+    vanished_streams: set
+    deleted_hidden: set
 
 
 def read_additions(fetcher, inventory, stream_ids, channel_ids, protected):
     """Resolve partial replies without treating an empty reply as deletion."""
+    hidden = protected - inventory['channels']
+    if not (stream_ids or channel_ids or hidden):
+        return Additions({}, {}, set(), set())
+
     with ThreadPoolExecutor(max_workers=2) as pool:
         st = pool.submit(_read_rows, fetcher.fetch_streams_by_ids, stream_ids)
-        hidden = protected - inventory['channels']
         ch = pool.submit(_read_rows, fetcher.fetch_channels_by_ids, channel_ids | hidden)
-        streams, missing_streams = st.result()
-        channels, missing_channels = ch.result()
+        streams, missing_streams, _ = st.result()
+        channels, missing_channels, not_found = ch.result()
 
-    if missing_channels & protected:
-        # Legacy /ids/ can omit these even while they still exist.
-        raise IncompleteDelta('hidden_channels_unavailable')
+    deleted_hidden = missing_channels & protected
+    verify_hidden_deletions(deleted_hidden, inventory['channels'], not_found)
+    missing_channels -= deleted_hidden
 
     if missing_streams or missing_channels:
         # A concurrent deletion of a new ID is harmless only when the two
@@ -108,10 +129,10 @@ def read_additions(fetcher, inventory, stream_ids, channel_ids, protected):
                 raise IncompleteDelta('incomplete_inventory')
     # A channel may already reference a new stream that disappeared mid-load.
     # Pass confirmed removals through even if they were never in the cache.
-    return streams, channels, missing_streams
+    return Additions(streams, channels, missing_streams, deleted_hidden)
 
 
-def merge_channels(current, changes, incoming, removed_streams):
+def merge_channels(current, removed_channels, incoming, removed_streams):
     """Keep row order and never mutate lists held by readers of the old cache."""
     def clean(row):
         streams = row.get('streams')
@@ -122,7 +143,7 @@ def merge_channels(current, changes, incoming, removed_streams):
     pending = incoming.copy()
     channels = [
         clean(pending.pop(old.get('id'), old)) for old in current
-        if old.get('id') not in changes.removed
+        if old.get('id') not in removed_channels
     ]
     channels.extend(clean(row) for row in pending.values())
     return channels
