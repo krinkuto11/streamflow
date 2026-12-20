@@ -6895,7 +6895,9 @@ class AutomatedStreamManager:
                                 'blank_streams_count': ch_blank,
                                 'freeze_streams_count': ch_freeze,
                                 'revived_streams_count': ch_revived,
-                                'skipped_streams_count': len(c_result.get('skipped_streams', [])),
+                                'skipped_streams_count': c_result.get(
+                                    'planned_skipped_count', len(c_result.get('skipped_streams', [])),
+                                ),
                                 'dead_streams': c_result.get('dead_streams', []),
                                 'revived_streams': c_result.get('revived_streams', []),
                                 'skipped_streams': c_result.get('skipped_streams', []),
@@ -6937,7 +6939,7 @@ class AutomatedStreamManager:
                                     
                             if d.get('dead_streams_count', 0) > 0 or d.get('blank_streams_count', 0) > 0 \
                                or d.get('freeze_streams_count', 0) > 0 or d.get('revived_streams_count', 0) > 0 \
-                               or active_checks > 0:
+                               or active_checks > 0 or d.get('skipped_streams_count', 0) > 0:
                                 has_impact = True
                         elif step['step'] == 'Channel Visibility' and step['details'].get('changed'):
                             has_impact = True

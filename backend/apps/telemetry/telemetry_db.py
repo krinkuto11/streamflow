@@ -207,6 +207,8 @@ def save_automation_run_telemetry(action, details, subentries=None, timestamp=No
                         
                         # Process checked (healthy) streams
                         for cs in checked_streams:
+                            if cs.get('from_cache') or cs.get('provider_limit_skipped'):
+                                continue
                             width, height = _sanitize_resolution(cs.get('resolution'))
                             provider_ident = cs.get('m3u_account')
                             dtel = StreamTelemetry(
@@ -295,6 +297,8 @@ def save_generic_telemetry(action, details, subentries=None, timestamp=None):
                             udi = get_udi_manager()
                             accounts = udi.get_m3u_accounts() if udi else []
                         for s_det in stream_details:
+                            if s_det.get('from_cache') or s_det.get('provider_limit_skipped'):
+                                continue
                             width, height = _sanitize_resolution(s_det.get('resolution'))
                             provider_ident = s_det.get('m3u_account')
                             dtel = StreamTelemetry(

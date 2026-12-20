@@ -74,6 +74,19 @@ def test_shared_rows_preserve_dead_reason_and_current_evidence(reason):
     checker._get_m3u_account_name.assert_called_once_with(1, None)
 
 
+@pytest.mark.parametrize("sample", [
+    None, {"status": "cached"}, {"cached": True, "provider_limit_skipped": True},
+])
+def test_direct_report_marks_reused_stats_as_nonmeasurements(sample):
+    checker = CheckerBitrateMixin()
+    checker._calculate_stream_score = Mock(return_value=0.7)
+    checker._get_stream_m3u_account_id = Mock(return_value=None)
+    stream = {"id": 8, "name": "Source", "stream_stats": {"resolution": "1920x1080"}}
+    row = single_stream_row(checker, stream, sample, None, profile={}, udi=None)
+    assert row["from_cache"]
+    assert bool(row.get("provider_limit_skipped")) == bool((sample or {}).get("provider_limit_skipped"))
+
+
 @pytest.mark.parametrize("unchanged", [True, False])
 def test_retained_count_uses_final_filtered_ids_and_never_requests_an_extra_read(monkeypatch, unchanged):
     current = [2] if unchanged else [3]

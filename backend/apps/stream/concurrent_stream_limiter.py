@@ -24,7 +24,7 @@ import re
 import threading
 import time
 from apps.core.operation_timing import STREAM_OPERATION_TIMINGS
-from apps.stream.probe_admission import ProbeAdmission, SlotSignal
+from apps.stream.probe_admission import ProbeAdmission, SlotSignal, is_internal_capacity_wait
 from apps.core.provider_profile_access import checking_account, checking_accounts, account_access_reason
 import uuid
 from collections import defaultdict, deque
@@ -2597,6 +2597,10 @@ class SmartStreamScheduler:
                 # by AccountStreamLimiter before this fallback is used.
                 return 'active_viewers'
         return reason or 'provider_capacity'
+
+    # Loop probes share this classification when waiting for a sibling
+    # preflight's account or profile reservation.
+    _is_internal_capacity_wait = staticmethod(is_internal_capacity_wait)
 
     def check_streams_with_limits(
         self,

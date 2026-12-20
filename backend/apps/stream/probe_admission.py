@@ -14,6 +14,11 @@ _EXTERNAL = frozenset({
 })
 
 
+def is_internal_capacity_wait(reason):
+    """Only our own reservations may outlive the external wait budget."""
+    return reason in _INTERNAL
+
+
 class SlotSignal:
     """Wake a waiter on release, even if release raced the failed reservation."""
 
@@ -67,7 +72,7 @@ class ProbeAdmission:
 
     def wait_for_retry(self, reason, attempt_started, signals):
         """Count the failed admission and delay against the same reason."""
-        if reason in _INTERNAL:
+        if is_internal_capacity_wait(reason):
             signal, generation = signals[reason]
             signal.wait(generation)
             self._reasons[reason] += time.monotonic() - attempt_started

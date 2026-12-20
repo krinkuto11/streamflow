@@ -163,6 +163,12 @@ def single_stream_row(service, stream, analyzed, dead_entry, *, profile, udi):
         "m3u_account": account,
         **probe_fields(analyzed, stored),
     }
+    # Viewer-protected sources can remain assigned without a probe result.
+    # Render their persisted stats without renewing measurement history.
+    if analyzed is None or analyzed.get("cached") or analyzed.get("status") == "cached":
+        row["from_cache"] = True
+    if analyzed and analyzed.get("provider_limit_skipped"):
+        row["provider_limit_skipped"] = True
     if analyzed:
         service._copy_bitrate_recheck_report_fields(row, analyzed)
     _single_outcome(service, row, analyzed, dead_entry)

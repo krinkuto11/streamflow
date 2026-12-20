@@ -12,6 +12,17 @@ from apps.stream.concurrent_stream_limiter import AccountStreamLimiter, SmartStr
 from tests.test_audio_cached_ranking import cached_channel  # noqa: F401
 
 
+@pytest.mark.parametrize(("reason", "internal"), [
+    ("timeout", True), ("checking_capacity", True), ("global_worker_limit", True),
+    ("provider_capacity", False), ("active_viewers", False), ("shadow_watchers", False),
+    ("provider_usage_unavailable", False), (None, False),
+])
+def test_parallel_loop_and_initial_probes_share_capacity_policy(reason, internal):
+    normalized = SmartStreamScheduler._normalize_wait_reason(reason)
+    assert SmartStreamScheduler._is_internal_capacity_wait(normalized) is internal
+    assert probe_admission.is_internal_capacity_wait(normalized) is internal
+
+
 class Inventory:
     def __init__(self):
         self.usage = {}
