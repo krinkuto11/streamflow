@@ -105,3 +105,11 @@ def test_compose_exposes_unraid_compatible_runtime_identity_defaults():
 
 def test_removed_supervisor_config_stays_removed():
     assert not (BACKEND_DIR / "supervisord.conf").exists()
+
+
+def test_dev_and_production_build_the_same_runtime():
+    production = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
+    development = (BACKEND_DIR / "Dockerfile.dev").read_text(encoding="utf-8")
+    runtime = production.split("# Copy backend application code")[0].replace("COPY backend/", "COPY ")
+    assert development.startswith(runtime)
+    assert 'CMD ["python3", "scripts/healthcheck.py"]' in production

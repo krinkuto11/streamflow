@@ -20,7 +20,7 @@ services:
       # - DISPATCHARR_PASS=your-password
       # - DEBUG_MODE=false
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:5000/api/health"]
+      test: ["CMD", "python3", "scripts/healthcheck.py"]
       interval: 30s
       timeout: 10s
       retries: 3

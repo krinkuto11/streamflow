@@ -53,6 +53,22 @@ and [pip-compile lock matching](https://github.com/dependabot/dependabot-core/bl
 Docker base images and FFmpeg/ffprobe pins also remain manually reviewed because
 the media toolchain must retain its tested compatibility with Dispatcharr.
 
+The Dockerfiles use the same pinned Ubuntu 26.04 base. Keep the deadsnakes
+signing key checksum and the Python 3.11 package restriction in sync. The
+[FFmpeg build script](../backend/scripts/build_image_ffmpeg.sh) pins source
+archives for FFmpeg, NVIDIA codec headers and librist. Before changing the
+FFmpeg hash, verify the release signature against the
+[upstream release key](https://ffmpeg.org/download.html). The local FFmpeg
+and librist packages record their versions in the image inventory. RIST uses
+the system GnuTLS and Nettle libraries. The health check runs with Python
+so curl is required only in build stages.
+
+For each platform, check the package report and the published SPDX inventory.
+Compare the same transport streams in StreamFlow and Dispatcharr for frame
+counts, decoded video, track presence, silence, black frames and frozen
+frames. On a GPU host, compare hardware and software decoding of the same
+clip. Build-time hardware backend detection only establishes compiled support.
+
 ## Regenerating Python locks
 
 StreamFlow keeps human-edited Python inputs separate from generated install locks.
