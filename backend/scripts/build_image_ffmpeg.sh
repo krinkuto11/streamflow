@@ -131,7 +131,7 @@ package() {
     cat > "$1-pkg/DEBIAN/control" <<EOF
 Package: streamflow-$1
 Source: $1
-Version: $2-0streamflow1
+Version: $2
 Architecture: $(dpkg --print-architecture)
 Maintainer: StreamFlow <noreply@github.com>
 Description: StreamFlow build of $1
@@ -144,20 +144,20 @@ install -Dm644 -t ffmpeg-pkg/usr/share/doc/streamflow-ffmpeg COPYING.GPLv3 LICEN
 printf '%s\n' "$ffmpeg_src" > ffmpeg-pkg/usr/share/doc/streamflow-ffmpeg/SOURCE
 install -Dm644 -t ffmpeg-pkg/usr/share/doc/streamflow-ffmpeg "$script_dir/ffmpeg-backports.txt"
 # Match the Ubuntu FFmpeg epoch so package tools compare upstream versions correctly.
-package ffmpeg 7:9.1+git20261217.7b14643 https://ffmpeg.org/
+package ffmpeg 7:9.1+git20261217.7b14643-0streamflow1 https://ffmpeg.org/
 mkdir -p srt-pkg/usr/local/lib libass-pkg/usr/local/lib
 cp -a /usr/local/lib/libsrt.so.* srt-pkg/usr/local/lib/
 install -Dm644 srt/LICENSE srt-pkg/usr/share/doc/streamflow-srt/copyright
-package srt 1.5.7 https://github.com/Haivision/srt
+package srt 1.5.7-0streamflow1 https://github.com/Haivision/srt
 cp -a /usr/local/lib/libass.so.* libass-pkg/usr/local/lib/
 install -Dm644 ass/COPYING libass-pkg/usr/share/doc/streamflow-libass/copyright
-package libass 1:0.17.5 https://github.com/libass/libass
+package libass 1:0.17.5-0streamflow1 https://github.com/libass/libass
 mkdir -p cjson-pkg/usr/local/lib
 cp -a /usr/local/lib/libcjson.so.* cjson-pkg/usr/local/lib/
 install -Dm644 cjson/LICENSE cjson-pkg/usr/share/doc/streamflow-cjson/copyright
 install -Dm644 cjson/debian/patches/series cjson-pkg/usr/share/doc/streamflow-cjson/series
-package cjson 1.7.19-4 https://github.com/DaveGamble/cJSON
+package cjson 1.7.19-4+streamflow1 https://github.com/DaveGamble/cJSON
 mkdir -p librist-pkg/usr/local/lib
 cp -a /usr/local/lib/librist.so.* librist-pkg/usr/local/lib/
 install -Dm644 rist/COPYING librist-pkg/usr/share/doc/streamflow-librist/copyright
-package librist 0.2.20 https://code.videolan.org/rist/librist
+package librist 0.2.20-0streamflow1 https://code.videolan.org/rist/librist
