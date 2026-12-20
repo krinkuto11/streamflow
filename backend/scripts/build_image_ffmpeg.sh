@@ -41,7 +41,7 @@ ffmpeg_src="https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/$ffmpeg_ref"
 download ffmpeg.tar.gz "$ffmpeg_src" af45dfc68d3d1c63fdbe2822210ff13ddcd929072caf61d7cdfc14f0b8605a77
 tar -xzf ffmpeg.tar.gz --strip-components=1
 test "$(cat RELEASE)" = 9.1
-test "$(wc -l < "$script_dir/ffmpeg-backports.txt")" -eq 30
+test "$(wc -l < "$script_dir/ffmpeg-backports.txt")" -eq 31
 while read -r cve commit digest; do
     download "$cve.patch" "https://github.com/FFmpeg/FFmpeg/commit/$commit.patch" "$digest"
     git apply --exclude=doc/filters.texi "$cve.patch"
