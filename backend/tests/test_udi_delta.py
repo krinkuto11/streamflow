@@ -136,6 +136,27 @@ def test_addition_removed_during_load_is_reconciled_without_full_refresh(udi):
     assert udi._valid_stream_ids == STREAMS | {141}
 
 
+@pytest.mark.parametrize('key', [21, 2], ids=['new', 'managed-hidden'])
+def test_addition_removed_during_load_is_stripped_from_channel_streams(udi, key):
+    protected = {key} if key in CHANNELS else set()
+    visible = (CHANNELS | {key}) - protected
+    udi._get_managed_hidden_channel_ids.return_value = protected
+    udi.fetcher.fetch_all_ids.side_effect = [
+        {'channels': visible, 'streams': STREAMS | {141}},
+        {'channels': visible, 'streams': STREAMS},
+    ]
+    incoming = dict(channel(key), streams=[101, 141])
+    udi.fetcher.fetch_channels_by_ids.side_effect = [[incoming]]
+    udi.fetcher.fetch_streams_by_ids.side_effect = [[], []]
+
+    assert udi.refresh_delta()
+    assert udi.fetcher.fetch_streams_by_ids.call_args_list == [call([141]), call([141])]
+    assert udi._valid_stream_ids == STREAMS
+    assert udi._channels_by_id[key]['streams'] == [101]
+    assert incoming['streams'] == [101, 141]
+    assert not status(udi)['degraded']
+
+
 def test_other_inventory_changes_require_a_new_tick(udi):
     udi.fetcher.fetch_all_ids.side_effect = [
         {'channels': CHANNELS | {21}, 'streams': STREAMS | {141}},
@@ -208,8 +229,10 @@ def test_recovery_via_full_refresh_clears_delta_warning(udi):
     assert not status(udi)['degraded']
 
 
-@pytest.mark.parametrize('bad_stream', [None, 42, 101])
-def test_large_change_uses_full_refresh_with_original_inventory_guard(udi, bad_stream):
+@pytest.mark.parametrize('bad_stream,bad_channel', [
+    (None, None), (42, None), (101, None), (160.0, None), (None, True),
+])
+def test_large_change_uses_full_refresh_with_original_inventory_guard(udi, bad_stream, bad_channel):
     desired = set(range(101, 161))
     udi.fetcher.fetch_all_ids.return_value = {'channels': CHANNELS - {20}, 'streams': desired}
     udi._get_managed_hidden_channel_ids.return_value = {20}
@@ -217,18 +240,22 @@ def test_large_change_uses_full_refresh_with_original_inventory_guard(udi, bad_s
     if bad_stream is not None:
         rows[-1] = stream(bad_stream)
     udi.fetcher.fetch_streams.return_value = FetchResult(rows, len(desired))
-    udi.fetcher.fetch_channels.return_value = FetchResult([channel(i) for i in range(1, 20)], 19)
+    channels = [channel(i) for i in range(1, 20)]
+    if bad_channel is not None:
+        channels[0] = channel(bad_channel)
+    udi.fetcher.fetch_channels.return_value = FetchResult(channels, 19)
     udi.fetcher.fetch_logos.return_value = FetchResult([], 0)
     udi.fetcher.fetch_channel_groups.return_value = []
     udi.fetcher.fetch_m3u_accounts.return_value = []
     udi.fetcher.fetch_channel_profiles.return_value = []
     udi.set_automation_busy()
     try:
-        assert udi.refresh_delta() is (bad_stream is None)
+        valid = bad_stream is None and bad_channel is None
+        assert udi.refresh_delta() is valid
         assert udi.is_automation_busy()
-        assert udi._valid_stream_ids == (STREAMS if bad_stream else desired)
+        assert udi._valid_stream_ids == (desired if valid else STREAMS)
         assert set(udi._channels_by_id) == CHANNELS
-        assert status(udi)['degraded'] is (bad_stream is not None)
+        assert status(udi)['degraded'] is not valid
     finally:
         udi.clear_automation_busy()
 

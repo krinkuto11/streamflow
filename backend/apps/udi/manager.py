@@ -1679,9 +1679,9 @@ class UDIManager(ChannelMetadataMixin):
 
         # Older Dispatcharr versions omit managed hidden channels from /ids/.
         # Re-read those rows even on an otherwise idle tick.
-        added_streams, fetched_channels = {}, {}
+        added_streams, fetched_channels, vanished_streams = {}, {}, set()
         if stream_changes.added or channel_changes.added or protected - inventory['channels']:
-            added_streams, fetched_channels = read_additions(
+            added_streams, fetched_channels, vanished_streams = read_additions(
                 self.fetcher, inventory, stream_changes.added, channel_changes.added, protected,
             )
 
@@ -1693,9 +1693,10 @@ class UDIManager(ChannelMetadataMixin):
             rows = [row for row in streams if row.get('id') not in stream_changes.removed]
             rows.extend(added_streams.values())
             stream_indexes = StreamIndexes.build(rows, self._get_stream_m3u_account_id)
-        if (channel_changes.removed or stream_changes.removed or
+        removed_streams = stream_changes.removed | vanished_streams
+        if (channel_changes.removed or removed_streams or
                 any(current_channels.get(key) != row for key, row in fetched_channels.items())):
-            rows = merge_channels(channels, channel_changes, fetched_channels, stream_changes.removed)
+            rows = merge_channels(channels, channel_changes, fetched_channels, removed_streams)
             channel_indexes = ChannelIndexes.build(rows)
 
         with self._lock:

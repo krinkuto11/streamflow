@@ -59,8 +59,10 @@ class FullRefreshGuard:
     def matches(self, streams, channels):
         return (
             streams.valid_ids == self.inventory['streams']
+            and all(type(key) is int for key in streams.valid_ids)
             and len(streams.rows) == len(streams.by_id)
             and channels.by_id.keys() == self.inventory['channels'] | self.protected
+            and all(type(key) is int for key in channels.by_id)
             and len(channels.rows) == len(channels.by_id)
         )
 
@@ -104,7 +106,9 @@ def read_additions(fetcher, inventory, stream_ids, channel_ids, protected):
         for kind, missing in (('streams', missing_streams), ('channels', missing_channels)):
             if latest[kind] != inventory[kind] - missing:
                 raise IncompleteDelta('incomplete_inventory')
-    return streams, channels
+    # A channel may already reference a new stream that disappeared mid-load.
+    # Pass confirmed removals through even if they were never in the cache.
+    return streams, channels, missing_streams
 
 
 def merge_channels(current, changes, incoming, removed_streams):
