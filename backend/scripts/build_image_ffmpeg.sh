@@ -65,10 +65,14 @@ download ass.tar.xz https://github.com/libass/libass/releases/download/0.17.5/li
     2dca25c0e0c837ddf00b52011b3f82cac1e4ddd3ad018227806b0c2288864acc
 mkdir ass
 tar -xJf ass.tar.xz --strip-components=1 -C ass
-meson setup ass/build ass --prefix=/usr/local --libdir=lib --buildtype=release \
-    --wrap-mode=nodownload -Dauto_features=disabled -Dfontconfig=enabled \
-    -Dlibunibreak=enabled -Dasm=enabled
-meson install -C ass/build --strip
+# The release's Autotools build exports the versioned shared-library ABI.
+(
+    cd ass
+    ./configure --prefix=/usr/local --libdir=/usr/local/lib --enable-shared \
+        --disable-static --enable-fontconfig --enable-libunibreak --enable-asm
+    make -j"${FFMPEG_BUILD_JOBS:-4}"
+    make install-strip
+)
 pkg-config --exact-version=0.17.5 libass
 
 # RIST needs the cJSON core library. Rebuild Debian's security fixes from

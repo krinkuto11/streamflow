@@ -8,7 +8,8 @@ RUN sed -i 's/\r$//' /tmp/image_packages.sh
 
 FROM base AS media
 RUN sh /tmp/image_packages.sh media
-COPY backend/scripts/build_image_ffmpeg.sh backend/scripts/ffmpeg-backports.txt /tmp/
+COPY backend/scripts/build_image_ffmpeg.sh /tmp/
+COPY backend/scripts/ffmpeg-backports.txt /tmp/
 RUN sed -i 's/\r$//' /tmp/build_image_ffmpeg.sh /tmp/ffmpeg-backports.txt && sh /tmp/build_image_ffmpeg.sh
 
 FROM base AS python
