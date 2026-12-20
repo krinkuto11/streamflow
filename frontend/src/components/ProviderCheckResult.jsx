@@ -4,8 +4,10 @@ export function ProviderCheckResult({ stream }) {
   const label = { standard: 'Standard', basic: 'Basic', custom: 'Custom' }[check.mode]
   if (!label) return null
   const phases = [
+    ['Queue', check.queue_s], ['Interrupted', check.preempted_s],
     ['Capacity wait', check.wait_s], ['Analysis', check.analysis_s], ['Last probe', check.probe_s],
     ['Visual', check.visual_s], ['Fallback', check.fallback_s],
+    ['Recheck queue', check.recheck_queue_s], ['Recheck interrupted', check.recheck_preempted_s],
     ['Recheck wait', check.recheck_wait_s], ['Bitrate recheck', check.recheck_s],
   ].filter(([, value]) => Number.isFinite(value))
 

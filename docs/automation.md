@@ -227,3 +227,20 @@ EPG data is refreshed at the interval configured in the scheduling service (`epg
 ## Global Action
 
 Triggers an immediate full cycle (M3U update → match → check) across all channels, bypassing the grace period. Available as a button in the Stream Checker page, and can also be scheduled via cron.
+
+## Quality check timings in the Changelog
+
+Open an automation run in **Changelog** and expand **Quality check timings**.
+The card appears when the run contains timing samples. Planned and retained
+counts require complete data for the corresponding phase. A measured stream
+can be omitted from the final ranking. Cached measurements do not count as
+fresh probes. A capacity skip can keep a previously ranked stream.
+
+For each stream the report combines initial and bitrate-recheck time in the
+same phase. P95 uses nearest rank, ceil(n * 0.95), sorted by duration. The peak per
+channel is the highest number of simultaneous initial analyses in one
+channel batch. It excludes later bitrate rechecks, loop probes and other channels. Waiting before a worker starts is separate from admission time.
+Capacity waits overlap across workers. Summing them does not predict elapsed
+time saved. The largest wait for each of the top five channels helps identify
+representative checks. Compare elapsed run duration, coverage, retries, and
+viewer interruptions under the same profiles before changing concurrency.

@@ -1,3 +1,4 @@
+import { RunCheckTimings } from '@/components/RunCheckTimings'
 import { StreamScore } from '@/components/StreamScore.jsx'
 import { ProviderCheckResult } from '@/components/ProviderCheckResult.jsx'
 import { SilentAudioResult } from '@/components/SilentAudioResult.jsx'
@@ -938,6 +939,7 @@ export function ChangelogEntry({ entry, onExport, exportingScope }) {
         </div>
       </CardHeader>
 
+      <RunCheckTimings timings={details.check_timings} />
       <ChannelVisibilityChanges events={visibilityEvents} />
 
       {action === 'automation_run' && details.periods && (
