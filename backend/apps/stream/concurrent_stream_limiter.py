@@ -27,6 +27,7 @@ from apps.core.operation_timing import STREAM_OPERATION_TIMINGS
 from apps.core.provider_profile_access import checking_account, checking_accounts, account_access_reason
 import uuid
 from collections import defaultdict
+from dataclasses import dataclass
 from contextlib import ExitStack, nullcontext
 from typing import Dict, List, Optional, Any, Callable
 from concurrent.futures import ThreadPoolExecutor, Future
@@ -487,6 +488,39 @@ class AcquireResult(tuple):
         return bool(self[0])
 
 
+@dataclass(frozen=True, repr=False)
+class _ProbeSource:
+    """Source identity kept off the public reservation and out of logs."""
+
+    stream_id: Optional[int]
+    source_hash: str
+    upstream_hash: str
+
+    @classmethod
+    def from_stream(cls, stream, resolved_url):
+        stored = stream.get('url')
+        return cls(
+            _strict_positive_id(stream.get('id')),
+            hashlib.sha256(stored.encode()).hexdigest() if isinstance(stored, str) and stored else '',
+            hashlib.sha256(resolved_url.encode()).hexdigest(),
+        )
+
+    def in_use(self, context, route_profile_ids):
+        # A proxy can be attached to a different channel. The upstream URL
+        # identifies the actual login even when profile rewrite rules overlap.
+        for pid, row in context.items():
+            if not isinstance(row, dict) or not row.get('active_streams'):
+                continue
+            if self.upstream_hash in row.get('url_hashes', ()):
+                return True
+            if _strict_positive_id(pid) in route_profile_ids and (
+                self.stream_id in row.get('stream_ids', ())
+                or self.source_hash in row.get('source_hashes', ())
+            ):
+                return True
+        return False
+
+
 class ReservedProfile(dict):
     """Dictionary-compatible profile carrying one exact reservation identity."""
 
@@ -511,6 +545,7 @@ class ReservedProfile(dict):
         # report the capacity that was actually acquired.
         self.effective_limit = effective_limit
         self.authority_fingerprint = authority_fingerprint
+        self.probe_source: Optional[_ProbeSource] = None
 
 
 class AccountStreamLimiter:
@@ -1480,6 +1515,14 @@ class AccountStreamLimiter:
                             usage_profile_id
                         )
 
+            # Keep configured order among equivalent choices. Avoid filling a
+            # login carrying a viewer while another compatible login is free.
+            busy_routes = {
+                key for key, ids in authoritative_route_profile_ids.items()
+                if any(_usage_context(active_usage, pid)['active_streams'] for pid in ids)
+            }
+            candidates.sort(key=lambda candidate: candidate[2] in busy_routes)
+            protected_source = False
             for (
                 profile,
                 profile_id,
@@ -1503,6 +1546,12 @@ class AccountStreamLimiter:
                 ):
                     continue
                 authoritative_candidate_seen = True
+                probe_source = _ProbeSource.from_stream(stream, resolved_url)
+                if probe_source.in_use(
+                    active_usage, authoritative_route_profile_ids.get(route_key, {profile_id})
+                ):
+                    protected_source = True
+                    continue
 
                 max_streams = _safe_int(
                     self.profile_limits.get(
@@ -1565,6 +1614,7 @@ class AccountStreamLimiter:
                         route_limit,
                         initial_authority_fingerprint,
                     )
+                    reserved_profile.probe_source = probe_source
                     return (True, 'acquired', reserved_profile, resolved_url)
 
                 if checking_count > 0 or route_checking_count > 0:
@@ -1586,6 +1636,8 @@ class AccountStreamLimiter:
                     ):
                         external_block_reason = 'shadow_watchers'
 
+        if protected_source:
+            return (False, 'stream_in_use', None, '')
         if checker_blocked:
             return (False, 'checking_capacity', None, '')
         if external_blocked:
@@ -2343,6 +2395,16 @@ class AccountStreamLimiter:
                 else 0
             )
 
+            def route_members(route_key: str) -> set[int]:
+                aliases = current_component_aliases.get(route_key, set())
+                return {
+                    pid
+                    for mapping in (self.account_profile_usage_route_keys.get(resolved_account_id, {}),
+                                    current_usage_aliases)
+                    for pid, keys in mapping.items()
+                    if keys & aliases
+                }
+
             def route_excess_for(route_key: Optional[str]) -> int:
                 if (
                     route_key is None
@@ -2359,23 +2421,7 @@ class AccountStreamLimiter:
                     # A component changed after this reservation was made.
                     # Unknown current attribution must preempt, not continue.
                     return max(1, self.route_checking_counts.get(route_identity, 0))
-                usage_aliases_by_profile = {
-                    usage_profile_id: set(alias_keys)
-                    for usage_profile_id, alias_keys in self.account_profile_usage_route_keys.get(
-                        resolved_account_id,
-                        {},
-                    ).items()
-                }
-                for usage_profile_id, alias_keys in current_usage_aliases.items():
-                    usage_aliases_by_profile.setdefault(
-                        usage_profile_id,
-                        set(),
-                    ).update(alias_keys)
-                route_profile_ids = {
-                    usage_profile_id
-                    for usage_profile_id, alias_keys in usage_aliases_by_profile.items()
-                    if alias_keys & route_aliases
-                }
+                route_profile_ids = route_members(route_key)
                 route_real_streams = sum(
                     _usage_context(context, route_profile_id)['real_viewer_streams']
                     for route_profile_id in route_profile_ids
@@ -2454,8 +2500,16 @@ class AccountStreamLimiter:
             )
             local_capacity_excess = max(local_profile_excess, local_route_excess)
             account_only_excess = max(0, account_excess - local_capacity_excess)
+            # A late tune to this exact upstream can displace an existing
+            # viewer even below the limit, including on unlimited profiles.
+            source = getattr(profile, 'probe_source', None)
+            same_stream = (
+                source is not None and context is not None
+                and source.in_use(context, route_members(reservation_route_key) | {profile_id})
+            )
             should_preempt = (
-                profile_excess > 0
+                same_stream
+                or profile_excess > 0
                 or reservation_route_excess > 0
                 or account_only_excess > 0
             )
@@ -2606,7 +2660,7 @@ class SmartStreamScheduler:
         for account_id, account_streams in account_groups.items():
             limit = self.account_limiter.get_account_limit(account_id) if account_id else 0
             limit_str = "unlimited" if limit == 0 else str(limit)
-            logger.info(f"  Account {account_id}: {len(account_streams)} streams, limit={limit_str}")
+            logger.info(f"  Account {account_id}: {len(account_streams)} streams, aggregate limit={limit_str}")
 
         # Account-wise round-robin keeps the scheduler from filling every
         # coordination worker with the same saturated provider before reaching
@@ -2669,12 +2723,14 @@ class SmartStreamScheduler:
                         'active_viewers': 'quota_consumed_by_active_viewers',
                         'shadow_watchers': 'shadow_watcher_capacity',
                         'viewer_preempted': 'viewer_preempted',
+                        'stream_in_use': 'stream_in_use',
                         'profile_url_incompatible': 'profile_url_incompatible',
                         'provider_profile_unavailable': 'provider_profile_unavailable',
                         'provider_profile_not_allowed': 'provider_profile_not_allowed',
                         'provider_permissions_unverified': 'provider_permissions_unverified',
                     }.get(reason_detail, 'provider_capacity_unavailable')
                     return {
+                        **cached_stats,
                         'stream_id': stream['id'],
                         'stream_name': stream.get('name', 'Unknown'),
                         'stream_url': stream.get('url', ''),
@@ -2683,7 +2739,6 @@ class SmartStreamScheduler:
                         'provider_limit_skipped': True,
                         'skipped_reason': skipped_reason,
                         'reason_detail': reason_detail,
-                        **cached_stats,
                     }
 
                 def check_stream_can_run() -> tuple[bool, Optional[str]]:
@@ -2757,6 +2812,17 @@ class SmartStreamScheduler:
                                 timeout=0,
                             )
                             if not acquired_account:
+                                # A full account never reaches profile selection.
+                                # Avoid waiting through the provider timeout for
+                                # a source that is already being served.
+                                if start_reason in ('active_viewers', 'shadow_watchers'):
+                                    playing = getattr(self.account_limiter.udi_manager, 'get_playing_stream_ids', None)
+                                    if callable(playing):
+                                        try:
+                                            if _strict_positive_id(stream.get('id')) in playing():
+                                                return False, 'stream_in_use', None
+                                        except Exception as exc:
+                                            logger.debug("Playing stream lookup unavailable (%s)", type(exc).__name__)
                                 return False, start_reason, None
 
                             (
@@ -2919,6 +2985,7 @@ class SmartStreamScheduler:
                                     raise
 
                             if wait_reason in {
+                                'stream_in_use',
                                 'profile_url_incompatible',
                                 'provider_profile_unavailable',
                             }:

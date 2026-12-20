@@ -114,7 +114,7 @@ def build_inspection(*, streams, analyzed, skipped, checked_ids, dead_ids,
             detail = None
         if skipped_item or not fresh:
             status = 'skipped'
-            reason = (skipped_item or {}).get('reason')
+            reason = (skipped_item or {}).get('reason') or (skipped_item or {}).get('reason_detail')
             if not reason:
                 reason = ((probe or {}).get('reason_detail') or 'provider_capacity') if deferred else (
                     'cached_measurement' if cached else 'not_checked')

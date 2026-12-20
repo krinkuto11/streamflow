@@ -506,7 +506,10 @@ class CheckerConcurrentChannelMixin:
                 streams_already_checked = []
 
                 if force_check:
-                    logger.info(f"Force check enabled: analyzing all {len(streams)} streams (bypassing 2-hour immunity)")
+                    logger.info(
+                        "Force check enabled: %s of %s streams eligible after viewer protection "
+                        "(bypassing 2-hour immunity)", len(streams_to_check), len(streams),
+                    )
                     if force_check_override is None or owned_force_generation is not None:
                         self.update_tracker.clear_force_check(
                             channel_id,
@@ -786,6 +789,19 @@ class CheckerConcurrentChannelMixin:
                 bitrate_recheck_defer_callback = _bitrate_callbacks.bitrate_recheck_defer_callback
                 apply_bitrate_recheck_completed = _bitrate_callbacks.apply_bitrate_recheck_completed
                 bitrate_recheck_completed = _bitrate_callbacks.bitrate_recheck_completed
+
+                # Another channel can start using a source after inventory.
+                # Protect it before retries and never score its stale cache.
+                newly_protected = {
+                    item['stream_id'] for item in results
+                    if item.get('provider_limit_skipped') and item.get('reason_detail') == 'stream_in_use'
+                }
+                if newly_protected:
+                    protected_active_stream_ids.update(newly_protected)
+                    active_viewer_skipped_streams.extend(
+                        self._active_viewer_skipped_streams(streams, newly_protected)
+                    )
+                    results = [item for item in results if item['stream_id'] not in newly_protected]
 
                 self._run_deferred_bitrate_rechecks(
                     results,
