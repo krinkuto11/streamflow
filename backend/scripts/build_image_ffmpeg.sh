@@ -17,9 +17,11 @@ curl -fsSL --retry 4 --proto '=https' -o rist.tar.gz \
 echo '9e40eeb87f014790531ad41326cc271b930a65962e4b15231b301fc59b29fe31  rist.tar.gz' | sha256sum -c -
 mkdir rist
 tar -xzf rist.tar.gz --strip-components=1 -C rist
+# 0.2.20 checks use_nettle in its public headers and use_gnutls in the
+# library build. Enable both options so their declarations match.
 meson setup rist/build rist --prefix=/usr/local --libdir=lib --buildtype=release \
     --wrap-mode=nodownload -Dtest=false -Dbuilt_tools=false -Dfallback_builtin=false \
-    -Duse_mbedtls=false -Duse_gnutls=true
+    -Duse_mbedtls=false -Duse_gnutls=true -Duse_nettle=true
 meson install -C rist/build --strip
 ldconfig
 
