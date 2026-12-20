@@ -12,6 +12,7 @@ from apps.api.schemas import (
     GroupRegexConfigSchema,
     RegexPatternCreateSchema,
     RegexMassEditSchema,
+    RegexSelectionSchema,
 )
 from apps.automation.regex_settings import (
     default_channel_regex_global_settings,
@@ -23,6 +24,7 @@ from apps.channels.repository import UdiChannelRepository
 from apps.core.api_responses import error_response
 from apps.core.exceptions import ValidationError
 from apps.core.logging_config import setup_logging
+from apps.core.regex_selection import common_rules, rule_key
 
 logger = setup_logging(__name__)
 
@@ -123,19 +125,7 @@ def add_regex_pattern_response(*, payload: Any, get_regex_matcher: Callable[[], 
 
 
 def delete_regex_pattern_response(*, channel_id: str, get_regex_matcher: Callable[[], Any]):
-    """Handle regex pattern deletion for one channel.
-
-    Previously this read the full pattern dict, deleted one entry, then called
-    _save_patterns() which rewrote *every* channel via a merge=False import.
-    That triggered the bulk-delete orphan bug (ChannelRegexPattern rows surviving
-    the ChannelRegexConfig wipe) and was also unnecessarily expensive.
-
-    Now we delegate directly to matcher.delete_channel_pattern() which:
-      - Removes the entry from the in-memory cache under the lock
-      - Calls db.delete_channel_regex_config() which deletes the ORM object,
-        allowing SQLAlchemy cascade to cleanly remove the pattern rows
-    No other channel's patterns are touched.
-    """
+    """Delete one channel through the matcher, committing before cache eviction."""
     try:
         matcher = get_regex_matcher()
         cid = str(channel_id)
@@ -352,12 +342,13 @@ def add_bulk_regex_patterns_response(
                         normalized_new.append({"pattern": pattern, "m3u_accounts": m3u_accounts})
 
                     merged_patterns = list(normalized_existing)
-                    existing_pattern_strings = {p["pattern"] for p in normalized_existing}
+                    existing = {rule_key(p["pattern"], p.get("m3u_accounts")) for p in normalized_existing}
 
                     for new_pattern in normalized_new:
-                        if new_pattern["pattern"] not in existing_pattern_strings:
+                        key = rule_key(new_pattern["pattern"], new_pattern.get("m3u_accounts"))
+                        if key not in existing:
                             merged_patterns.append(new_pattern)
-                            existing_pattern_strings.add(new_pattern["pattern"])
+                            existing.add(key)
 
                     matcher.add_channel_pattern(
                         str(channel_id),
@@ -440,6 +431,40 @@ def bulk_delete_regex_patterns_response(*, payload: Any, get_regex_matcher: Call
         return jsonify({"error": "Internal Server Error"}), 500
 
 
+def delete_selected_regex_patterns_response(*, payload: Any, get_regex_matcher: Callable[[], Any]):
+    """Use one transaction per selected channel and surface partial failures."""
+    try:
+        selection = RegexSelectionSchema.from_payload(payload)
+    except ValidationError as exc:
+        return error_response(exc.message, status_code=exc.status_code, code=exc.error_code)
+
+    matcher = get_regex_matcher()
+    failed = []
+    skipped = []
+    removed = 0
+    success = 0
+    for channel_id, keys in selection.by_channel.items():
+        try:
+            count = matcher.delete_selected_patterns(channel_id, keys) if keys else 0
+            if count:
+                removed += count
+                success += 1
+            else:
+                skipped.append(channel_id)
+        except Exception:
+            logger.exception("Could not remove selected rules from channel %s", channel_id)
+            failed.append({"channel_id": channel_id, "error": "Channel operation failed"})
+    return jsonify({
+        "success_count": success,
+        "removed_count": removed,
+        "failed_count": len(failed),
+        "failed_channels": failed,
+        "skipped_count": len(skipped),
+        "skipped_channels": skipped,
+        "total_channels": len(selection.by_channel),
+    })
+
+
 def get_common_regex_patterns_response(*, payload: Any, get_regex_matcher: Callable[[], Any]):
     """Handle retrieval of common regex patterns across channels."""
     try:
@@ -453,49 +478,10 @@ def get_common_regex_patterns_response(*, payload: Any, get_regex_matcher: Calla
         matcher = get_regex_matcher()
         patterns_data = matcher.get_patterns()
 
-        pattern_count = {}
-        pattern_to_channels = {}
-
-        for channel_id in channel_ids:
-            channel_patterns = patterns_data.get("patterns", {}).get(str(channel_id), {})
-            regex_patterns = channel_patterns.get("regex_patterns")
-            if regex_patterns is None:
-                regex_patterns = [
-                    {"pattern": pattern, "priority": 0}
-                    for pattern in channel_patterns.get("regex", [])
-                ]
-
-            for pattern_obj in regex_patterns:
-                pattern = pattern_obj.get("pattern", "") if isinstance(pattern_obj, dict) else pattern_obj
-                if not pattern:
-                    continue
-
-                if pattern not in pattern_count:
-                    pattern_count[pattern] = 0
-                    pattern_to_channels[pattern] = []
-
-                pattern_count[pattern] += 1
-                pattern_to_channels[pattern].append(str(channel_id))
-
-        sorted_patterns = sorted(pattern_count.items(), key=lambda item: item[1], reverse=True)
-        common_patterns = []
-        for pattern, count in sorted_patterns:
-            common_patterns.append(
-                {
-                    "pattern": pattern,
-                    "count": count,
-                    "channel_ids": pattern_to_channels[pattern],
-                    "percentage": round((count / len(channel_ids)) * 100, 1),
-                }
-            )
-
-        return jsonify(
-            {
-                "patterns": common_patterns,
-                "total_channels": len(channel_ids),
-                "total_patterns": len(common_patterns),
-            }
-        )
+        return jsonify(common_rules(
+            patterns_data.get("patterns", {}), channel_ids,
+            by_playlist=payload.get("by_playlist") is True,
+        ))
     except Exception as exc:
         logger.error(f"Error getting common regex patterns: {exc}")
         return jsonify({"error": "Internal Server Error"}), 500
@@ -555,36 +541,19 @@ def bulk_edit_regex_pattern_response(
 
                 pattern_found = False
                 updated_patterns = []
-                seen_patterns = set()
-
-                for pattern_obj in regex_patterns:
-                    if isinstance(pattern_obj, dict):
-                        pattern = pattern_obj.get("pattern", "")
-                        pattern_m3u_accounts = pattern_obj.get("m3u_accounts")
-                    else:
-                        pattern = pattern_obj
-                        pattern_m3u_accounts = None
-
-                    if pattern == old_pattern:
+                for item in regex_patterns:
+                    rule = dict(item) if isinstance(item, dict) else {"pattern": item}
+                    matches = rule.get("pattern") == old_pattern
+                    if matches and "old_m3u_accounts" in payload:
+                        matches = rule_key(old_pattern, rule.get("m3u_accounts")) == rule_key(
+                            old_pattern, payload["old_m3u_accounts"]
+                        )
+                    if matches:
                         pattern_found = True
-                        if new_pattern not in seen_patterns:
-                            updated_patterns.append(
-                                {
-                                    "pattern": new_pattern,
-                                    "m3u_accounts": (
-                                        new_m3u_accounts
-                                        if new_m3u_accounts is not None
-                                        else pattern_m3u_accounts
-                                    ),
-                                }
-                            )
-                            seen_patterns.add(new_pattern)
-                    else:
-                        if pattern not in seen_patterns:
-                            updated_patterns.append(
-                                {"pattern": pattern, "m3u_accounts": pattern_m3u_accounts}
-                            )
-                            seen_patterns.add(pattern)
+                        rule["pattern"] = new_pattern
+                        if new_m3u_accounts is not None:
+                            rule["m3u_accounts"] = new_m3u_accounts
+                    updated_patterns.append(rule)
 
                 if pattern_found:
                     matcher.add_channel_pattern(
@@ -722,7 +691,10 @@ def mass_edit_preview_response(
                         pattern_m3u_accounts = None
                         pattern_priority = 0
 
-                    new_pattern = replacements[pattern]
+                    selected = parsed.selection is None or rule_key(
+                        pattern, pattern_m3u_accounts
+                    ) in parsed.selection.by_channel[channel_id]
+                    new_pattern = replacements[pattern] if selected else pattern
 
                     if new_pattern != pattern:
                         affected_patterns.append(
@@ -815,8 +787,7 @@ def mass_edit_regex_patterns_response(
                     continue
 
                 updated_patterns = []
-                seen_patterns = set()
-                patterns_changed = False
+                changes = 0
                 channel_failed = False
 
                 for pattern_obj in regex_patterns:
@@ -829,10 +800,14 @@ def mass_edit_regex_patterns_response(
                         pattern_m3u_accounts = None
                         pattern_priority = 0
 
-                    new_pattern = replacements[pattern]
+                    selected = parsed.selection is None or rule_key(
+                        pattern, pattern_m3u_accounts
+                    ) in parsed.selection.by_channel[channel_id]
+                    new_pattern = replacements[pattern] if selected else pattern
 
-                    if new_pattern != pattern:
-                        patterns_changed = True
+                    if new_pattern == pattern:
+                        updated_patterns.append(pattern_obj if isinstance(pattern_obj, dict) else {"pattern": pattern})
+                        continue
 
                     is_valid, error_msg = matcher.validate_regex_patterns([new_pattern])
                     if not is_valid:
@@ -846,20 +821,14 @@ def mass_edit_regex_patterns_response(
                         channel_failed = True
                         break
 
-                    if new_pattern not in seen_patterns:
-                        final_m3u_accounts = (
-                            new_m3u_accounts if new_m3u_accounts is not None else pattern_m3u_accounts
-                        )
-                        updated_patterns.append(
-                            {
-                                "pattern": new_pattern,
-                                "m3u_accounts": final_m3u_accounts,
-                                "priority": pattern_priority,
-                            }
-                        )
-                        seen_patterns.add(new_pattern)
+                    changes += 1
+                    updated_patterns.append({
+                        "pattern": new_pattern,
+                        "m3u_accounts": new_m3u_accounts if new_m3u_accounts is not None else pattern_m3u_accounts,
+                        "priority": pattern_priority,
+                    })
 
-                if not channel_failed and patterns_changed and updated_patterns:
+                if not channel_failed and changes:
                     matcher.add_channel_pattern(
                         str(channel_id),
                         channel_name,
@@ -868,7 +837,7 @@ def mass_edit_regex_patterns_response(
                         silent=True,
                     )
                     success_count += 1
-                    total_patterns_updated += len(updated_patterns)
+                    total_patterns_updated += changes
             except Exception as exc:
                 logger.error(f"Error applying mass edit to channel {channel_id}: {exc}")
                 failed_channels.append({"channel_id": channel_id, "error": "Channel operation failed. Check the server log for details."})

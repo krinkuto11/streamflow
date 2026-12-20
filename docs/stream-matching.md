@@ -91,6 +91,20 @@ Assign a pattern to multiple channels at once from the UI (**Channel Configurati
 
 ---
 
+### Editing shared rules
+
+In **Channel Configuration**, select channels and open **Mass Regex Edit**.
+Each row shows the regex and the playlists it applies to. The same regex can
+appear in several rows when the playlist selections differ. **Edit Selected**
+and **Delete Selected** act on the checked rows within the selected channels.
+
+Deletion commits once per channel. If any selected rule disappeared from a
+channel, StreamFlow skips that channel and refreshes the list. Review the
+updated, failed and skipped counts before retrying. Other rules retain their
+playlist assignments and priorities. Removing the last rule preserves explicit
+TVG-ID matching and disabled settings. A channel with default settings returns
+to group inheritance.
+
 ## Stream Validation
 
 When `validate_existing_streams: true` is set on an Automation Profile, streams currently assigned to a channel are checked against the channel's patterns after each match step. Streams that no longer match any pattern are removed.

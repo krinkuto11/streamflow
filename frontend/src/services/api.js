@@ -180,6 +180,7 @@ export const regexAPI = {
   updateGlobalSettings: (settings) => api.put('/regex-patterns/global-settings', settings),
   bulkAddPatterns: (data) => api.post('/regex-patterns/bulk', data),
   bulkDeletePatterns: (data) => api.post('/regex-patterns/bulk-delete', data),
+  deleteSelectedPatterns: (data) => api.post('/regex-patterns/delete-selected', data),
   getCommonPatterns: (data) => api.post('/regex-patterns/common', data),
   bulkEditPattern: (data) => api.post('/regex-patterns/bulk-edit', data),
   massEditPreview: (data) => api.post('/regex-patterns/mass-edit-preview', data),

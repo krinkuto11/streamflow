@@ -550,6 +550,45 @@ class DatabaseManager:
         finally:
             session.close()
 
+    @staticmethod
+    def _delete_regex_config(session, cfg):
+        from apps.database.models import SystemSetting
+        # A legacy mirror is only a migration source. Once a SQL config is
+        # explicitly deleted it must never be re-imported on an empty table.
+        mirror = session.get(SystemSetting, "channel_regex_config")
+        if mirror and isinstance(mirror.value, dict):
+            patterns = mirror.value.get("patterns")
+            if isinstance(patterns, dict) and cfg.channel_id in patterns:
+                remaining = {cid: item for cid, item in patterns.items() if cid != cfg.channel_id}
+                mirror.value = {**mirror.value, "patterns": remaining}
+        session.delete(cfg)
+
+    def remove_selected_regex_patterns(self, channel_id, selected):
+        """Remove one channel's exact selections together or skip a stale selection.
+
+        Return (removed_count, remaining_config). session_scope propagates commit
+        failures before the caller can publish a new in-memory snapshot.
+        """
+        from apps.core.regex_selection import rule_key
+        from apps.database.models import ChannelRegexConfig
+
+        with self.session_scope() as session:
+            cfg = session.get(ChannelRegexConfig, str(channel_id))
+            if cfg is None or not selected:
+                return 0, None
+            keyed = [(row, rule_key(row.pattern, row.m3u_accounts)) for row in cfg.patterns]
+            if not selected.issubset({key for _, key in keyed}):
+                return 0, None
+            remaining = [row for row, key in keyed if key not in selected]
+            removed = len(keyed) - len(remaining)
+            # Keep explicit TVG and disabled settings, even after the last rule.
+            # Default channels return to normal group inheritance.
+            if not remaining and cfg.enabled and not cfg.match_by_tvg_id:
+                self._delete_regex_config(session, cfg)
+                return removed, None
+            cfg.patterns[:] = remaining
+            return removed, self._regex_config_to_dict(cfg)
+
     def delete_channel_regex_config(self, channel_id: int) -> bool:
         """Delete the regex config (and patterns) for a channel."""
         from apps.database.models import ChannelRegexConfig
@@ -559,7 +598,7 @@ class DatabaseManager:
                 ChannelRegexConfig.channel_id == str(channel_id)
             ).first()
             if cfg:
-                session.delete(cfg)
+                self._delete_regex_config(session, cfg)
                 session.commit()
             return True
         except Exception as e:
