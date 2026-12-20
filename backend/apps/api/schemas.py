@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from apps.core.exceptions import ValidationError
+from apps.core.regex_selection import rule_key
 from apps.stream.audio_codec_scoring import normalize_scoring_weights
 from apps.stream.audio_health import DEFAULTS as AUDIO_HEALTH_DEFAULTS
 from apps.stream.provider_checks import validate_overrides
@@ -296,12 +297,53 @@ class BulkRegexPatternsSchema:
         return cls(channel_ids=channel_ids, regex_patterns=regex_patterns, m3u_accounts=m3u_accounts)
 
 
+def _selection_ids(data):
+    values = _ensure_non_empty_list(data.get("channel_ids"), field_name="channel_ids")
+    if len(values) > 10000 or any(
+        type(value) not in (int, str) or not str(value).isascii() or not str(value).isdigit()
+        or len(str(value)) > 20 or int(value) <= 0 for value in values
+    ):
+        raise ValidationError("channel_ids must contain at most 10000 positive integer IDs")
+    return list(dict.fromkeys(int(value) for value in values))
+
+
+def _selection_scope(value):
+    if value is not None and (
+        not isinstance(value, list) or any(type(i) is not int or i <= 0 for i in value)
+    ):
+        raise ValidationError("m3u_accounts must be null or a list of positive integer IDs")
+    return value
+
+
+@dataclass(frozen=True)
+class RegexSelectionSchema:
+    by_channel: Dict[int, set]
+
+    @classmethod
+    def from_payload(cls, payload):
+        data = _ensure_dict(payload, message="No selection provided")
+        by_channel = {cid: set() for cid in _selection_ids(data)}
+        rows = _ensure_non_empty_list(data.get("selected_patterns"), field_name="selected_patterns")
+        for item in rows:
+            row = _ensure_dict(item, message="Invalid selection")
+            text = row.get("pattern")
+            if not isinstance(text, str) or not text or "m3u_accounts" not in row:
+                raise ValidationError("Each selected pattern requires its text and playlist scope")
+            key = rule_key(text, _selection_scope(row["m3u_accounts"]))
+            for cid in _selection_ids(row):
+                if cid not in by_channel:
+                    raise ValidationError("Pattern references an unselected channel")
+                by_channel[cid].add(key)
+        return cls(by_channel)
+
+
 @dataclass(frozen=True)
 class RegexMassEditSchema:
     channel_ids: List[int]
     find_pattern: str
     replace_pattern: str
     use_regex: bool
+    selection: Optional[RegexSelectionSchema] = None
 
     @classmethod
     def from_payload(cls, payload: Any) -> "RegexMassEditSchema":
@@ -316,8 +358,12 @@ class RegexMassEditSchema:
         for field in ('find_pattern', 'replace_pattern'):
             if not isinstance(data.get(field), str) or len(data[field]) > 16384:
                 raise ValidationError(f"{field} must be a string of at most 16384 characters")
+        selection = RegexSelectionSchema.from_payload(data) if "selected_patterns" in data else None
+        if selection:
+            channel_ids = list(selection.by_channel)
+            _selection_scope(data.get("new_m3u_accounts"))
         return cls(channel_ids, data['find_pattern'], data['replace_pattern'],
-                   _parse_bool(data.get('use_regex', False), field_name='use_regex'))
+                   _parse_bool(data.get('use_regex', False), field_name='use_regex'), selection)
 
 
 @dataclass(frozen=True)
