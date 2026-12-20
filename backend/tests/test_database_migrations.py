@@ -3,7 +3,7 @@ import sqlite3
 import pytest
 from sqlalchemy import create_engine
 
-from apps.database.migrations import Migration, run_migrations
+from apps.database.migrations import MIGRATIONS, Migration, run_migrations
 
 
 def _engine(path):
@@ -20,7 +20,7 @@ def test_versioned_migration_upgrades_legacy_runs_and_creates_backup(tmp_path):
         connection.close()
 
     engine = _engine(db_path)
-    assert run_migrations(engine, db_path) == [1, 2]
+    assert run_migrations(engine, db_path) == [1, 2, 3]
     assert run_migrations(engine, db_path) == []
 
     with engine.connect() as connection:
@@ -38,8 +38,25 @@ def test_versioned_migration_upgrades_legacy_runs_and_creates_backup(tmp_path):
         "job_subject_ref",
         "job_correlation_id",
     }.issubset(columns)
-    assert versions == [1, 2]
+    assert versions == [1, 2, 3]
     assert len(list(tmp_path.glob("legacy.db.pre-migration-*.bak"))) == 1
+
+
+def test_playback_upgrade_preserves_legacy_history_without_inventing_a_start(tmp_path):
+    db_path = tmp_path / "playback.db"
+    engine = _engine(db_path)
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            'CREATE TABLE playback_observations (id TEXT PRIMARY KEY, last_seen FLOAT, observed_seconds FLOAT)'
+        )
+        connection.exec_driver_sql("INSERT INTO playback_observations VALUES ('old', 950, 60)")
+    assert run_migrations(engine, db_path, migrations=MIGRATIONS[:2]) == [1, 2]
+    assert run_migrations(engine, db_path) == [3]
+    assert run_migrations(engine, db_path) == []
+    with engine.connect() as connection:
+        assert connection.exec_driver_sql(
+            'SELECT id, last_seen, observed_seconds, started_at FROM playback_observations'
+        ).one() == ('old', 950, 60, None)
 
 
 def test_failed_migration_rolls_back_and_keeps_recovery_backup(tmp_path):

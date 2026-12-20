@@ -52,7 +52,7 @@ An empty object selects the first page in most recent order.
 | Field | Default | Accepted values |
 |---|---|---|
 | `search` | `""` | Up to 160 characters. Case-insensitive substring of the source name or provider label, including the account ID. |
-| `sort` | `recent` | `recent`, `stream_name`, `provider`, `observed_seconds`, `stalled_seconds`, `failovers`, `score` |
+| `sort` | `recent` | `recent`, `stream_name`, `provider`, `started_at`, `observed_seconds`, `stalled_seconds`, `failovers`, `score` |
 | `order` | `desc` | `asc` or `desc` |
 | `page` | `1` | Positive integer, clamped to the last available page. |
 
@@ -60,6 +60,13 @@ The response includes the status fields, `total_streams` before filtering,
 `matched_streams` after filtering, `page`, `page_size` (50) and the selected
 `streams`. Sources without enough evidence for a score sort last by stability.
 Invalid fields and values return HTTP 400.
+
+Both endpoints report `started_at` in Unix seconds for the most recently
+observed Dispatcharr proxy session on each source. A source switch within
+that session keeps its original start time. If two sessions were observed
+on the same poll, the later start wins. Older records with no start time
+return `null` and sort last in either direction when sorting by `started_at`.
+The default `recent` order still uses `last_seen`.
 
 ## Health
 

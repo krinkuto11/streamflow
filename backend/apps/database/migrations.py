@@ -69,9 +69,20 @@ def _add_session_type_column(connection: Connection) -> None:
         )
 
 
+def _add_playback_started_at(connection: Connection) -> None:
+    columns = _table_columns(connection, "playback_observations")
+    if columns and "started_at" not in columns:
+        # A checkpoint can cover only part of a session. Its duration cannot
+        # reconstruct when Dispatcharr started that session.
+        connection.exec_driver_sql(
+            'ALTER TABLE "playback_observations" ADD COLUMN "started_at" FLOAT'
+        )
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "add_v6_run_history_columns", _add_v6_run_history_columns),
     Migration(2, "add_monitoring_session_type", _add_session_type_column),
+    Migration(3, "add_playback_started_at", _add_playback_started_at),
 )
 
 
