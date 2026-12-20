@@ -272,6 +272,30 @@ Current Progress (active run) -> Stream Progress Tracking -> Status/reason` or
 `GET /api/stream-checker/progress -> streams_detail[].reason_detail|skipped_reason`
 before changing limits.
 
+An active upstream can temporarily have no listed clients. It still occupies
+a slot. A full account in this state reports `provider_capacity` and uses the
+same external wait budget as viewers and Shadow watchers. A viewer interrupting
+a probe releases its reservations and lets it try a free sibling immediately.
+Further interruptions share the remaining wait budget. A timeout preserves
+prior measurements and leaves the stream eligible for the next check.
+Waiting for StreamFlow's own checks or global probe slots does not spend this
+budget. A local slot release wakes a waiter and all limits are checked again.
+
+Run details include the following per-source `provider_check` fields.
+
+- `queue_s` measures submission to worker start. `wait_s` measures total time
+  admitting the worker to a probe, including reservations and repeat attempts.
+- `wait_reasons_s` groups failed attempts and delays by reason. Successful
+  reservation overhead is included only in the total. `checking_capacity`
+  and `global_worker_limit` identify internal contention.
+- `preemptions` counts viewer interruptions. `preempted_s` measures discarded
+  probe time separately from the final `analysis_s`. Serial bitrate retries
+  use the same timing fields prefixed with `recheck_` and `recheck_s` for analysis.
+- A cached score retained on timeout carries `from_cache` and
+  `provider_limit_skipped` on its row. Unmeasured skips appear in
+  `skipped_streams`. Checks omitted from the ranking by profile limits keep
+  their timing in `filtered_provider_checks`. Concurrent waits overlap.
+
 The matrix is visible during an active run at `Stream Checker -> Current
 Progress (active run) -> Profile Matrix (expand)`; its API source is `GET
 /api/stream-checker/progress -> provider_progress[].profile_slots[]`.

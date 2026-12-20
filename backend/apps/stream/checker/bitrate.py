@@ -309,7 +309,9 @@ class CheckerBitrateMixin:
                 timing = recheck["provider_check"]
                 initial["provider_check"] = {
                     **initial["provider_check"], "recheck_s": timing.get("analysis_s"),
-                    "recheck_wait_s": timing.get("wait_s"),
+                    **{f"recheck_{field}": timing[field] for field in (
+                        "wait_s", "queue_s", "wait_reasons_s", "preemptions", "preempted_s",
+                    ) if field in timing},
                 }
             outcome = self._merge_deferred_bitrate_recheck(initial, recheck)
             logger.info(
