@@ -9,6 +9,7 @@ import { Label } from '@/components/ui/label.jsx'
 import { Separator } from '@/components/ui/separator.jsx'
 import { regexAPI } from '@/services/api.js'
 import { toast } from '@/hooks/use-toast.js'
+import { playlistPreview } from './commonRules.js'
 
 export function MassRegexEditor({ selection, m3uAccounts, onCancel, onSave }) {
   const [massEditFindPattern, setMassEditFindPattern] = useState('')
@@ -222,6 +223,7 @@ export function MassRegexEditor({ selection, m3uAccounts, onCancel, onSave }) {
                   <div className="space-y-1">
                     {channelInfo.affected_patterns.map((patternChange, idx) => (
                       <div key={idx} className="text-xs font-mono bg-muted p-2 rounded space-y-1">
+                        <div className="font-sans text-muted-foreground">{playlistPreview(patternChange, m3uAccounts)}</div>
                         <div className="flex items-center gap-2">
                           <span className="text-red-600 dark:text-red-400 line-through">{patternChange.old_pattern}</span>
                         </div>

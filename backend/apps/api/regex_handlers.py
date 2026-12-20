@@ -1,6 +1,7 @@
 
 """Regex and matching API handler functions extracted from web_api."""
 
+from copy import deepcopy
 import re
 from typing import Any, Callable, Optional
 
@@ -24,7 +25,7 @@ from apps.channels.repository import UdiChannelRepository
 from apps.core.api_responses import error_response
 from apps.core.exceptions import ValidationError
 from apps.core.logging_config import setup_logging
-from apps.core.regex_selection import common_rules, rule_key
+from apps.core.regex_selection import StaleRegexSelection, common_rules, rule_key
 
 logger = setup_logging(__name__)
 
@@ -272,6 +273,29 @@ def update_group_match_settings_response(
         return error_response("Internal Server Error", status_code=500, code="internal_error")
 
 
+def _edit_snapshot(matcher, channel_ids):
+    """Freeze only selected configs before remote calls or replacement work."""
+    patterns = matcher.get_patterns().get("patterns", {})
+    return {str(cid): deepcopy(patterns.get(str(cid), {})) for cid in channel_ids}
+
+
+def _prepare_mass_edit(matcher, parsed):
+    snapshot = _edit_snapshot(matcher, parsed.channel_ids)
+    texts = []
+    for channel_id in parsed.channel_ids:
+        config = snapshot[str(channel_id)]
+        keys = parsed.selection.by_channel[channel_id] if parsed.selection else None
+        for item in config.get("regex_patterns", []):
+            rule = item if isinstance(item, dict) else {"pattern": item}
+            text = rule.get("pattern", "")
+            if keys is None or rule_key(text, rule.get("m3u_accounts")) in keys:
+                texts.append(text)
+    replacements = prepare_replacements(
+        parsed.find_pattern, parsed.replace_pattern, texts, use_regex=parsed.use_regex
+    )
+    return snapshot, replacements
+
+
 def add_bulk_regex_patterns_response(
     *,
     payload: Any,
@@ -295,6 +319,7 @@ def add_bulk_regex_patterns_response(
 
         success_count = 0
         failed_channels = []
+        stale_channels = []
 
         for channel_id in channel_ids:
             try:
@@ -357,19 +382,25 @@ def add_bulk_regex_patterns_response(
                         existing_pattern_data.get("enabled", True),
                         m3u_accounts=None,
                         silent=True,
+                        expected_config=existing_pattern_data,
                     )
 
                 success_count += 1
+            except StaleRegexSelection:
+                stale_channels.append(channel_id)
             except Exception as exc:
                 logger.error(f"Error adding pattern to channel {channel_id}: {exc}")
                 failed_channels.append({"channel_id": channel_id, "error": "Channel operation failed. Check the server log for details."})
 
         response_data = {
             "message": f"Successfully added patterns to {success_count} channel(s)",
+            "skipped_count": len(channel_ids) - success_count - len(failed_channels),
             "success_count": success_count,
             "total_channels": len(channel_ids),
         }
 
+        if stale_channels:
+            response_data["stale_channels"] = stale_channels
         if failed_channels:
             response_data["failed_channels"] = failed_channels
             response_data["failed_count"] = len(failed_channels)
@@ -515,9 +546,11 @@ def bulk_edit_regex_pattern_response(
         if not is_valid:
             return jsonify({"error": "Invalid value or request parameters"}), 400
 
+        snapshot = _edit_snapshot(matcher, channel_ids)
         udi = get_udi_manager()
         success_count = 0
         failed_channels = []
+        stale_channels = []
 
         for channel_id in channel_ids:
             try:
@@ -527,8 +560,7 @@ def bulk_edit_regex_pattern_response(
                     continue
 
                 channel_name = channel.get("name", f"Channel {channel_id}")
-                patterns = matcher.get_patterns()
-                existing_patterns = patterns.get("patterns", {}).get(str(channel_id), {})
+                existing_patterns = snapshot[str(channel_id)]
 
                 regex_patterns = existing_patterns.get("regex_patterns")
                 if regex_patterns is None:
@@ -562,21 +594,27 @@ def bulk_edit_regex_pattern_response(
                         updated_patterns,
                         existing_patterns.get("enabled", True),
                         silent=True,
+                        expected_config=existing_patterns,
                     )
                     success_count += 1
                 else:
                     failed_channels.append(
                         {"channel_id": channel_id, "error": "Pattern not found in channel"}
                     )
+            except StaleRegexSelection:
+                stale_channels.append(channel_id)
             except Exception as exc:
                 logger.error(f"Error editing pattern in channel {channel_id}: {exc}")
                 failed_channels.append({"channel_id": channel_id, "error": "Channel operation failed. Check the server log for details."})
 
         response_data = {
             "message": f"Successfully edited pattern in {success_count} channel(s)",
+            "skipped_count": len(channel_ids) - success_count - len(failed_channels),
             "success_count": success_count,
             "total_channels": len(channel_ids),
         }
+        if stale_channels:
+            response_data["stale_channels"] = stale_channels
         if failed_channels:
             response_data["failed_channels"] = failed_channels
             response_data["failed_count"] = len(failed_channels)
@@ -647,6 +685,7 @@ def mass_edit_preview_response(
         find_pattern = parsed.find_pattern
         replace_pattern = parsed.replace_pattern
         use_regex = parsed.use_regex
+        new_m3u_accounts = payload.get("new_m3u_accounts")
 
         matcher = get_regex_matcher()
         udi = get_udi_manager()
@@ -655,13 +694,7 @@ def mass_edit_preview_response(
             return jsonify({"error": "Regex pattern contains dangerous nested quantifiers (ReDoS risk)"}), 400
 
         # Snapshot once and finish the bounded replacement batch before writes.
-        patterns_snapshot = matcher.get_patterns()
-        selected_patterns = []
-        for channel_id in channel_ids:
-            config = patterns_snapshot.get("patterns", {}).get(str(channel_id), {})
-            selected_patterns.extend(item.get("pattern", "") if isinstance(item, dict) else item
-                                     for item in config.get("regex_patterns", []))
-        replacements = prepare_replacements(find_pattern, replace_pattern, selected_patterns, use_regex=use_regex)
+        snapshot, replacements = _prepare_mass_edit(matcher, parsed)
 
         affected_channels = []
         total_patterns_affected = 0
@@ -673,8 +706,7 @@ def mass_edit_preview_response(
                     continue
 
                 channel_name = channel.get("name", f"Channel {channel_id}")
-                patterns = patterns_snapshot
-                existing_patterns = patterns.get("patterns", {}).get(str(channel_id), {})
+                existing_patterns = snapshot[str(channel_id)]
                 regex_patterns = existing_patterns.get("regex_patterns", [])
 
                 if not regex_patterns:
@@ -702,6 +734,9 @@ def mass_edit_preview_response(
                                 "old_pattern": pattern,
                                 "new_pattern": new_pattern,
                                 "m3u_accounts": pattern_m3u_accounts,
+                                "new_m3u_accounts": (
+                                    new_m3u_accounts if new_m3u_accounts is not None else pattern_m3u_accounts
+                                ),
                                 "priority": pattern_priority,
                             }
                         )
@@ -759,16 +794,11 @@ def mass_edit_regex_patterns_response(
             return jsonify({"error": "Regex pattern contains dangerous nested quantifiers (ReDoS risk)"}), 400
 
         # Snapshot once and finish the bounded replacement batch before writes.
-        patterns_snapshot = matcher.get_patterns()
-        selected_patterns = []
-        for channel_id in channel_ids:
-            config = patterns_snapshot.get("patterns", {}).get(str(channel_id), {})
-            selected_patterns.extend(item.get("pattern", "") if isinstance(item, dict) else item
-                                     for item in config.get("regex_patterns", []))
-        replacements = prepare_replacements(find_pattern, replace_pattern, selected_patterns, use_regex=use_regex)
+        snapshot, replacements = _prepare_mass_edit(matcher, parsed)
 
         success_count = 0
         failed_channels = []
+        stale_channels = []
         total_patterns_updated = 0
 
         for channel_id in channel_ids:
@@ -779,8 +809,7 @@ def mass_edit_regex_patterns_response(
                     continue
 
                 channel_name = channel.get("name", f"Channel {channel_id}")
-                patterns = patterns_snapshot
-                existing_patterns = patterns.get("patterns", {}).get(str(channel_id), {})
+                existing_patterns = snapshot[str(channel_id)]
                 regex_patterns = existing_patterns.get("regex_patterns", [])
 
                 if not regex_patterns:
@@ -835,9 +864,12 @@ def mass_edit_regex_patterns_response(
                         updated_patterns,
                         existing_patterns.get("enabled", True),
                         silent=True,
+                        expected_config=existing_patterns,
                     )
                     success_count += 1
                     total_patterns_updated += changes
+            except StaleRegexSelection:
+                stale_channels.append(channel_id)
             except Exception as exc:
                 logger.error(f"Error applying mass edit to channel {channel_id}: {exc}")
                 failed_channels.append({"channel_id": channel_id, "error": "Channel operation failed. Check the server log for details."})
@@ -848,10 +880,13 @@ def mass_edit_regex_patterns_response(
 
         response_data = {
             "message": f"Successfully updated {success_count} channel(s)",
+            "skipped_count": len(channel_ids) - success_count - len(failed_channels),
             "success_count": success_count,
             "total_channels": len(channel_ids),
             "total_patterns_updated": total_patterns_updated,
         }
+        if stale_channels:
+            response_data["stale_channels"] = stale_channels
         if failed_channels:
             response_data["failed_channels"] = failed_channels
             response_data["failed_count"] = len(failed_channels)

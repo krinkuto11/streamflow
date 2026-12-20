@@ -5,6 +5,24 @@ playlists. Keep the original order and priority of surviving SQL rows intact.
 """
 
 
+class StaleRegexSelection(Exception):
+    """The channel changed after the caller prepared its edit."""
+
+    def __init__(self, current):
+        super().__init__("The channel configuration changed. Reload and retry.")
+        self.current = current
+
+
+def ordered_channel_rules(rules):
+    """Append unranked rules after explicit priorities and mirror SQL order."""
+    next_priority = max((item["priority"] for item in rules if "priority" in item), default=-1) + 1
+    for item in rules:
+        if "priority" not in item:
+            item["priority"] = next_priority
+            next_priority += 1
+    return sorted(rules, key=lambda item: item["priority"])
+
+
 def rule_key(pattern, accounts):
     return pattern, tuple(sorted({int(account) for account in accounts or ()}))
 

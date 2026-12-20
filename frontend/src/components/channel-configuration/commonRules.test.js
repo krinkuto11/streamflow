@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { changeNotice, playlistLabel, selectionPayload } from './commonRules.js'
+import { changeNotice, playlistLabel, playlistPreview, selectionPayload } from './commonRules.js'
 
 describe('common rule selection', () => {
   it('sends one scoped selection for intersecting channel IDs only', () => {
@@ -34,5 +34,16 @@ describe('common rule selection', () => {
     expect(partial.variant).toBe('destructive')
     expect(changeNotice({ success_count: 0, total_channels: 1 }).variant).toBe('destructive')
     expect(changeNotice({ success_count: 1, total_channels: 1 }).variant).toBe('default')
+    const stale = changeNotice({ success_count: 1, total_channels: 2, stale_channels: [4] })
+    expect(stale.variant).toBe('destructive')
+    expect(stale.description).toContain('1 changed during editing')
+  })
+
+  it('distinguishes existing and future playlists, including a change to all', () => {
+    const accounts = [{ id: 2, name: 'News' }, { id: 3, name: 'News' }]
+    const change = { m3u_accounts: [2], new_m3u_accounts: [3] }
+    expect(playlistPreview(change, accounts)).toBe('Before News (#2) → After News (#3)')
+    expect(playlistPreview({ ...change, new_m3u_accounts: [] }, accounts)).toBe('Before News (#2) → After All playlists')
+    expect(playlistPreview({ ...change, new_m3u_accounts: [2] }, accounts)).toBe('News (#2)')
   })
 })

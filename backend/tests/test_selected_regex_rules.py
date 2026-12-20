@@ -183,6 +183,67 @@ def test_preview_and_apply_only_edit_selected_playlist_variant(matcher):
                  "find_pattern": "A", "replace_pattern": "C", "new_m3u_accounts": [3]},
         get_regex_matcher=lambda: matcher, get_udi_manager=lambda: udi, is_dangerous_regex=lambda _: False,
     )
-    assert api.mass_edit_preview_response(**kwargs).get_json()["total_patterns_affected"] == 1
+    preview = api.mass_edit_preview_response(**kwargs).get_json()
+    assert preview["total_patterns_affected"] == 1
+    change = preview["affected_channels"][0]["affected_patterns"][0]
+    assert change["m3u_accounts"] == [1] and change["new_m3u_accounts"] == [3]
     assert api.mass_edit_regex_patterns_response(**kwargs).get_json()["total_patterns_updated"] == 1
     assert get_db_manager().get_channel_regex_config(1)["regex_patterns"] == [rule("C", [3], 2), other]
+
+
+@pytest.mark.parametrize("kind", ["row", "mass"])
+@pytest.mark.parametrize("concurrent", ["add", "delete", "tvg"])
+def test_stale_edit_cannot_overwrite_intervening_sql_change(matcher, kind, concurrent):
+    matcher.add_channel_pattern("1", "One", [rule("A", [1], 3)])
+    db = get_db_manager()
+
+    def update_during_lookup(channel_id):
+        # A second matcher can commit while this request is preparing its edit.
+        if concurrent == "delete":
+            assert db.delete_channel_regex_config(1)
+        elif concurrent == "tvg":
+            assert db.update_channel_regex_tvg_id(1, True)
+        else:
+            assert db.upsert_channel_regex_config(
+                1, "One", True, False, [rule("A", [1], 3), rule("B", [2], 7)]
+            )
+        return {"id": 1, "name": "One"}
+
+    udi = Mock()
+    udi.get_channel_by_id.side_effect = update_during_lookup
+    args = dict(get_udi_manager=lambda: udi, get_regex_matcher=lambda: matcher)
+    if kind == "row":
+        data = api.bulk_edit_regex_pattern_response(
+            payload={"channel_ids": [1], "old_pattern": "A", "new_pattern": "C", "old_m3u_accounts": [1]},
+            **args,
+        ).get_json()
+    else:
+        data = api.mass_edit_regex_patterns_response(
+            payload={"channel_ids": [1], "selected_patterns": [selection("A", [1])],
+                     "find_pattern": "A", "replace_pattern": "C"},
+            is_dangerous_regex=lambda _: False, **args,
+        ).get_json()
+    assert data["success_count"] == 0 and data["stale_channels"] == [1]
+    assert data["skipped_count"] == 1 and not data.get("failed_channels")
+    configs = matcher.get_patterns()["patterns"]
+    assert configs == RegexChannelMatcher().get_patterns()["patterns"]
+    if concurrent == "delete":
+        assert not configs
+    else:
+        assert configs["1"]["regex"] == (["A", "B"] if concurrent == "add" else ["A"])
+        assert configs["1"]["match_by_tvg_id"] == (concurrent == "tvg")
+
+
+def test_bulk_add_appends_after_sparse_priorities_in_sql_and_cache(matcher):
+    matcher.add_channel_pattern("1", "One", [rule("B", [2], 7), rule("A", [1], 3)])
+    udi = Mock()
+    udi.get_channel_by_id.return_value = {"id": 1, "name": "One"}
+    result = api.add_bulk_regex_patterns_response(
+        payload={"channel_ids": [1], "regex_patterns": ["C", "D"]},
+        get_regex_matcher=lambda: matcher, get_udi_manager=lambda: udi,
+    ).get_json()
+    assert result["success_count"] == 1
+    for current in (matcher, RegexChannelMatcher()):
+        saved = current.get_patterns()["patterns"]["1"]
+        assert saved["regex"] == ["A", "B", "C", "D"]
+        assert [p["priority"] for p in saved["regex_patterns"]] == [3, 7, 8, 9]

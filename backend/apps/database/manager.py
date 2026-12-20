@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from datetime import datetime
 
 from apps.database.connection import get_session
+from apps.core.regex_selection import StaleRegexSelection
 from apps.database.repositories import ChannelStreamRepository
 from apps.database.models import (
     Channel, Stream, ChannelGroup, Logo, 
@@ -496,6 +497,15 @@ class DatabaseManager:
         finally:
             session.close()
 
+    @staticmethod
+    def _reserve_regex_write(session):
+        # sqlite3 can defer BEGIN until the first DML statement. Take the
+        # writer reservation before reading the current selection so a second
+        # matcher cannot commit between the comparison and the replacement.
+        connection = session.connection()
+        if connection.dialect.name == "sqlite" and not connection.connection.driver_connection.in_transaction:
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+
     def upsert_channel_regex_config(
         self,
         channel_id: int,
@@ -503,14 +513,24 @@ class DatabaseManager:
         enabled: bool,
         match_by_tvg_id: bool,
         regex_patterns: List[Dict[str, Any]],
+        *,
+        expected_config: Optional[Dict[str, Any]] = None,
     ) -> bool:
         """Insert or replace the regex config for a channel (atomic)."""
         from apps.database.models import ChannelRegexConfig, ChannelRegexPattern
         session = self._get_session()
         try:
+            if expected_config is not None:
+                self._reserve_regex_write(session)
             cfg = session.query(ChannelRegexConfig).filter(
                 ChannelRegexConfig.channel_id == str(channel_id)
             ).first()
+            if expected_config is not None:
+                current = self._regex_config_to_dict(cfg) if cfg is not None else None
+                # The cache also has a derived list of regex strings.
+                expected = {key: value for key, value in expected_config.items() if key != "regex"}
+                if expected != (current or {}):
+                    raise StaleRegexSelection(current)
             if cfg is None:
                 cfg = ChannelRegexConfig(
                     channel_id=str(channel_id),
@@ -543,6 +563,9 @@ class DatabaseManager:
 
             session.commit()
             return True
+        except StaleRegexSelection:
+            session.rollback()
+            raise
         except Exception as e:
             session.rollback()
             logger.error(f"Error upserting regex config for channel {channel_id}: {e}")
@@ -573,6 +596,7 @@ class DatabaseManager:
         from apps.database.models import ChannelRegexConfig
 
         with self.session_scope() as session:
+            self._reserve_regex_write(session)
             cfg = session.get(ChannelRegexConfig, str(channel_id))
             if cfg is None or not selected:
                 return 0, None

@@ -103,7 +103,10 @@ channel, StreamFlow skips that channel and refreshes the list. Review the
 updated, failed and skipped counts before retrying. Other rules retain their
 playlist assignments and priorities. Removing the last rule preserves explicit
 TVG-ID matching and disabled settings. A channel with default settings returns
-to group inheritance.
+to group inheritance. Find-and-replace previews show the old and new playlists
+when the scope changes. If another edit is committed while the current edit is
+being prepared, the affected channel is skipped. Review the refreshed rules
+before retrying.
 
 ## Stream Validation
 

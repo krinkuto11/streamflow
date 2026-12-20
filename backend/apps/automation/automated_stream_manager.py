@@ -795,7 +795,11 @@ class RegexChannelMatcher:
         
         return True, None
     
-    def add_channel_pattern(self, channel_id: str, name: str, regex_patterns: 'Union[List[str], List[Dict]]', enabled: bool = True, m3u_accounts: Optional[List[int]] = None, silent: bool = False):
+    def add_channel_pattern(
+        self, channel_id: str, name: str, regex_patterns: 'Union[List[str], List[Dict]]',
+        enabled: bool = True, m3u_accounts: Optional[List[int]] = None,
+        silent: bool = False, *, expected_config: Optional[Dict[str, Any]] = None,
+    ):
         """Add or update a channel pattern.
         
         Args:
@@ -813,6 +817,8 @@ class RegexChannelMatcher:
                          - []: Empty list stored, explicitly means "all M3U accounts"
                          - [1, 2, 3]: Only match streams from M3U accounts with these IDs
             silent: If True, log at DEBUG level instead of INFO (useful for batch operations)
+            expected_config: Snapshot used for a read/modify/write edit. Skip
+                             the write if the SQL record has since changed.
             
         Raises:
             ValueError: If any regex pattern is invalid
@@ -820,7 +826,8 @@ class RegexChannelMatcher:
         from apps.database.manager import get_db_manager
         db = get_db_manager()
 
-        normalized_patterns = self._normalize_regex_patterns(regex_patterns, m3u_accounts)
+        from apps.core.regex_selection import StaleRegexSelection, ordered_channel_rules
+        normalized_patterns = ordered_channel_rules(self._normalize_regex_patterns(regex_patterns, m3u_accounts))
         if not normalized_patterns:
             raise ValueError("At least one regex pattern is required")
         
@@ -831,14 +838,23 @@ class RegexChannelMatcher:
             raise ValueError(error_msg)
 
         with self.lock:
-            existing_cfg = self.channel_patterns.get('patterns', {}).get(str(channel_id), {})
+            existing_cfg = expected_config
+            if existing_cfg is None:
+                existing_cfg = self.channel_patterns.get('patterns', {}).get(str(channel_id), {})
             config = {
                 'name': name,
                 'enabled': enabled,
                 'match_by_tvg_id': existing_cfg.get('match_by_tvg_id', False),
                 'regex_patterns': normalized_patterns,
             }
-            if not db.upsert_channel_regex_config(channel_id=str(channel_id), **config):
+            try:
+                saved = db.upsert_channel_regex_config(
+                    channel_id=str(channel_id), expected_config=expected_config, **config
+                )
+            except StaleRegexSelection as stale:
+                self._publish_channel_config(str(channel_id), stale.current)
+                raise
+            if not saved:
                 raise RuntimeError("Could not save channel regex configuration")
             self._publish_channel_config(str(channel_id), config)
         

@@ -16,11 +16,13 @@ export function changeNotice(data) {
   const { success_count: changed, failed_count: failed = 0, total_channels: total } = data
   const skipped = data.skipped_count ?? total - changed - failed
   const errors = data.failed_channels?.map(channel => channel.channel_id) ?? []
+  const stale = data.stale_channels ?? []
   return {
     title: failed ? 'Some changes failed' : changed ? 'Changes saved' : 'No changes saved',
     description: `${changed} updated, ${failed} failed, ${skipped} skipped.`
-      + (errors.length ? ` Failed channels (${errors.slice(0, 10).join(', ')}${errors.length > 10 ? ', …' : ''}).` : ''),
-    variant: failed || !changed ? 'destructive' : 'default',
+      + (errors.length ? ` Failed channels (${errors.slice(0, 10).join(', ')}${errors.length > 10 ? ', …' : ''}).` : '')
+      + (stale.length ? ` ${stale.length} changed during editing. Review the refreshed rules before retrying.` : ''),
+    variant: failed || stale.length || !changed ? 'destructive' : 'default',
   }
 }
 
@@ -30,4 +32,10 @@ export function playlistLabel(rule, accounts) {
     const account = accounts.find(item => String(item.id) === String(id))
     return account ? `${account.name} (#${id})` : `#${id}`
   }).join(', ')
+}
+
+export function playlistPreview(change, accounts) {
+  const before = playlistLabel(change, accounts)
+  const after = playlistLabel({ m3u_accounts: change.new_m3u_accounts }, accounts)
+  return before === after ? before : `Before ${before} → After ${after}`
 }
