@@ -261,7 +261,9 @@ class DeadStream(Base):
     url = Column(String(1024), primary_key=True)
     stream_id = Column(Integer, nullable=True)
     stream_name = Column(String(255), nullable=True)
-    channel_id = Column(Integer, ForeignKey('channels.id', ondelete='SET NULL'), nullable=True)
+    # Dispatcharr owns this ID. The live UDI is in memory and may have no
+    # corresponding local Channel record. Keep the existing API field name.
+    channel_id = Column(Integer, nullable=True, index=True)
     marked_dead_at = Column(DateTime, default=datetime.utcnow)
     reason = Column(String(255), nullable=True)
 

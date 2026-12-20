@@ -79,10 +79,20 @@ def _add_playback_started_at(connection: Connection) -> None:
         )
 
 
+def _index_dead_stream_channels(connection: Connection) -> None:
+    # Existing installations may retain the legacy channels.id reference.
+    # Keep every row intact. SQLite would require a rebuild to change that FK.
+    if "channel_id" in _table_columns(connection, "dead_streams"):
+        connection.exec_driver_sql(
+            'CREATE INDEX IF NOT EXISTS "ix_dead_streams_channel_id" ON "dead_streams" ("channel_id")'
+        )
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "add_v6_run_history_columns", _add_v6_run_history_columns),
     Migration(2, "add_monitoring_session_type", _add_session_type_column),
     Migration(3, "add_playback_started_at", _add_playback_started_at),
+    Migration(4, "index_dead_stream_channels", _index_dead_stream_channels),
 )
 
 

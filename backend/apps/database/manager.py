@@ -8,7 +8,7 @@ from datetime import datetime
 
 from apps.database.connection import get_session
 from apps.core.regex_selection import StaleRegexSelection
-from apps.database.repositories import ChannelStreamRepository
+from apps.database.repositories import ChannelStreamRepository, dead_stream_repository
 from apps.database.models import (
     Channel, Stream, ChannelGroup, Logo, 
     M3UAccount, M3UAccountProfile,
@@ -216,6 +216,18 @@ class DatabaseManager:
             return False
         finally:
             session.close()
+
+    def cleanup_missing_dead_streams(self, current_urls: Set[str], channel_id: Optional[int] = None) -> int:
+        with self.session_scope() as session:
+            return dead_stream_repository.cleanup_missing(session, current_urls, channel_id)
+
+    def reset_dead_streams_for_channel(self, channel_id: int) -> int:
+        with self.session_scope() as session:
+            return dead_stream_repository.reset_channel(session, channel_id)
+
+    def reset_dead_streams_for_urls(self, urls: Iterable[str]) -> int:
+        with self.session_scope() as session:
+            return dead_stream_repository.reset_urls(session, urls)
 
     def is_stream_dead(self, url: str) -> bool:
         session = self._get_session()
