@@ -34,8 +34,16 @@ ENTRYPOINT []
 RUN rm -f /usr/bin/pebble && rm -rf /var/lib/pebble
 # util-linux provides setpriv for the container entrypoint.
 RUN sh /tmp/image_packages.sh runtime && command -v setpriv && rm /tmp/image_packages.sh
+# Ubuntu excludes most documentation by default. Retain the source records,
+# license files and ordered patch lists for our own packages.
 RUN --mount=type=bind,from=media,source=/out,target=/tmp/cli \
-    dpkg -i /tmp/cli/*.deb && ldconfig
+    dpkg --path-include='/usr/share/doc/streamflow-*/*' -i /tmp/cli/*.deb \
+    && test -s /usr/share/doc/streamflow-ffmpeg/COPYING.GPLv3 \
+    && test -s /usr/share/doc/streamflow-ffmpeg/LICENSE.md \
+    && test -s /usr/share/doc/streamflow-ffmpeg/SOURCE \
+    && test -s /usr/share/doc/streamflow-ffmpeg/ffmpeg-backports.txt \
+    && test -s /usr/share/doc/streamflow-cjson/series \
+    && ldconfig
 COPY --from=vision /opt/streamflow-venv /opt/streamflow-venv
 WORKDIR /app
 
