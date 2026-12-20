@@ -207,7 +207,7 @@ def test_automation_duration_start_variables_are_defined_before_use():
     assert missing == []
 
 
-def _quality_report(result):
+def _quality_report(result, *, targets=None):
     from apps.automation.run_report import build_run_report
 
     return build_run_report(
@@ -218,6 +218,7 @@ def _quality_report(result):
         }}, profiles={"profile": {}}, validation_details=[], assignment_details=[],
         channel_visibility_events=[], check_results={1: result},
         matching_periods={}, quality_periods={1: "period"}, failed_refresh_requests=[],
+        target_stream_ids=targets,
         refresh_degraded=False, refresh_success=True, refreshed_accounts=[],
         provider_refresh_failed_count=0,
     )
@@ -281,12 +282,41 @@ def test_includes_filtered_probes_and_combines_rechecks_once():
 def test_protected_only_channels_keep_zero_coverage_without_inventing_timings():
     report = _quality_report({
         'planned_streams_count': 1, 'planned_skipped_count': 1, 'peak_probe_slots': 0,
-        'skipped_streams': [{'id': 42}, {'id': 43}],  # includes one non-target
-    })
+        'skipped_streams': [{'id': 42, 'skip_reason': 'active_viewer_protected'}, {'id': 43}],
+    }, targets={1: ['42']})
     metrics = report['check_timings']
     assert metrics['counts']['skipped'] == 1
     assert metrics['counts']['measured'] == metrics['counts']['peak_per_channel'] == 0
     assert not metrics['phases']
+    details = report['periods'][0]['channels'][0]['steps'][0]['details']
+    assert details['skipped_streams'] == [{'id': 42, 'skip_reason': 'active_viewer_protected'}]
+
+
+def test_targeted_capacity_skip_keeps_cached_ranking_but_omits_non_target_from_skips():
+    result = {
+        'planned_streams_count': 1, 'planned_skipped_count': 1,
+        'skipped_streams': [{'id': 43, 'name': 'Out of scope'}],
+        'checked_streams': [
+            {'stream_id': 43, 'from_cache': True},
+            {'stream_id': 42, 'from_cache': True, 'provider_limit_skipped': True,
+             'provider_check': {'wait_s': 5}},
+        ],
+    }
+    report = _quality_report(result, targets={1: [42]})
+    details = report['periods'][0]['channels'][0]['steps'][0]['details']
+    assert details['skipped_streams_count'] == 1
+    assert details['skipped_streams'] == []
+    assert details['checked_streams'] == result['checked_streams']
+    assert report['check_timings']['phases']['wait_s']['count'] == 1
+    assert result['skipped_streams'] == [{'id': 43, 'name': 'Out of scope'}]
+
+
+def test_normal_grace_skips_are_identified_without_modifying_checker_results():
+    result = {'skipped_streams': [{'id': 43, 'name': 'Feed'}]}
+    report = _quality_report(result)
+    details = report['periods'][0]['channels'][0]['steps'][0]['details']
+    assert details['skipped_streams'][0]['skip_reason'] == 'grace_period'
+    assert 'skip_reason' not in result['skipped_streams'][0]
 
 
 def test_early_account_limit_is_visible_as_skipped():

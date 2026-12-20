@@ -46,11 +46,29 @@ def _step_has_impact(step):
     return step['step'] == 'Channel Visibility' and bool(details.get('changed'))
 
 
+def _scope_skips(result, targets):
+    """Keep ranking rows but report skips only for streams the run selected."""
+    skipped = result.get('skipped_streams')
+    if not skipped:
+        return result
+    selected = None if targets is None else {str(sid) for sid in targets}
+    rows = []
+    for row in skipped:
+        if selected is not None and str(row.get('id', row.get('stream_id'))) not in selected:
+            continue
+        # The checker returns name and ID alone for an in-scope grace skip.
+        if selected is None and row.keys() <= {'id', 'name'}:
+            row = {**row, 'skip_reason': 'grace_period'}
+        rows.append(row)
+    return {**result, 'skipped_streams': rows}
+
+
 def build_run_report(
     *, duration_str, channels_with_periods, run_snapshot, active_periods, profiles,
     validation_details, assignment_details, channel_visibility_events, check_results,
     matching_periods, quality_periods, failed_refresh_requests, refresh_degraded,
     refresh_success, refreshed_accounts, provider_refresh_failed_count,
+    target_stream_ids=None,
 ):
     run_results = {
         'duration': duration_str,
@@ -160,7 +178,7 @@ def build_run_report(
                 })
 
             if quality_periods.get(int(c_id)) == p_id and int(c_id) in check_results:
-                c_result = check_results[int(c_id)]
+                c_result = _scope_skips(check_results[int(c_id)], (target_stream_ids or {}).get(int(c_id)))
                 timings.add_channel(int(c_id), c_result)
                 ch_dead = c_result.get('dead_streams_count', 0)
                 ch_revived = c_result.get('revived_streams_count', 0)

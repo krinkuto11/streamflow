@@ -6708,6 +6708,7 @@ class AutomatedStreamManager:
                 validation_details=validation_details, assignment_details=assignment_details,
                 channel_visibility_events=channel_visibility_events, check_results=check_results,
                 matching_periods=matching_periods, quality_periods=quality_periods,
+                target_stream_ids=selected_target_stream_ids,
                 failed_refresh_requests=failed_refresh_requests, refresh_degraded=refresh_degraded,
                 refresh_success=refresh_success, refreshed_accounts=refreshed_accounts,
                 provider_refresh_failed_count=provider_refresh_failed_count,

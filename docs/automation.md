@@ -236,6 +236,13 @@ counts require complete data for the corresponding phase. A measured stream
 can be omitted from the final ranking. Cached measurements do not count as
 fresh probes. A capacity skip can keep a previously ranked stream.
 
+Expand **Quality Check** under a channel to see why StreamFlow skipped
+sources. A cached score retained after a capacity timeout is marked
+**Cached** in the results. Reusing the score leaves the last measurement
+timestamp unchanged. For checks limited to new assignments, only the
+selected sources count as skipped. Other streams can still appear in the
+ranking with their cached scores.
+
 For each stream the report combines initial and bitrate-recheck time in the
 same phase. P95 uses nearest rank, ceil(n * 0.95), sorted by duration. The peak per
 channel is the highest number of simultaneous initial analyses in one

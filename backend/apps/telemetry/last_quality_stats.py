@@ -85,6 +85,10 @@ def _find_stream_payload(run: Run, stream_id: int) -> Dict[str, Any]:
         for payload in _iter_dicts(root):
             if not _stream_payload_matches(payload, stream_id):
                 continue
+            # A shared stream can be skipped on one channel and measured
+            # on another during this run. Only use the measured row's status.
+            if payload.get("from_cache") or payload.get("provider_limit_skipped") or payload.get("skip_reason"):
+                continue
             if not best_match:
                 best_match = payload
             if any(

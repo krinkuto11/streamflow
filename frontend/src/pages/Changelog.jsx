@@ -381,7 +381,42 @@ function StepHeader({ step, isExpanded, onToggle }) {
   )
 }
 
-function StepContent({ step }) {
+function SkippedStreams({ details }) {
+  if (!(details.skipped_streams_count > 0)) return null
+  // A capacity timeout can keep an old score on the ranked row. That
+  // source is absent from skipped_streams but still counts as a skip.
+  const rows = [
+    ...(details.skipped_streams || []),
+    ...(details.checked_streams || []).filter(stream => stream.provider_limit_skipped),
+  ]
+  return (
+    <div className="text-xs space-y-1 opacity-90">
+      <p className="font-semibold text-muted-foreground">Skipped Streams ({details.skipped_streams_count})</p>
+      {rows.length ? (
+        <ul className="list-none pl-1 space-y-1 max-h-32 overflow-y-auto pr-1 custom-scrollbar">
+          {rows.map((stream, index) => {
+            const reason = stream.skip_reason || stream.reason_detail
+            return (
+              <li key={index}>
+                <div className="flex items-center gap-2">
+                  <span className="truncate text-muted-foreground">
+                    <NetworkText>{stream.name || stream.stream_name || `Stream ${stream.id ?? stream.stream_id}`}</NetworkText>
+                  </span>
+                  {reason && <QualityReasonValue stream={{ reason_detail: reason }} />}
+                </div>
+                {!stream.from_cache && <ProviderCheckResult stream={stream} />}
+              </li>
+            )
+          })}
+        </ul>
+      ) : details.skip_reason ? (
+        <QualityReasonValue stream={{ reason_detail: details.skip_reason }} />
+      ) : <p>No individual skip details recorded.</p>}
+    </div>
+  )
+}
+
+export function StepContent({ step }) {
   const privateText = useNetworkText()
   const { step: name, details } = step
   const hasSilentAudio = Array.isArray(details.checked_streams) && details.checked_streams.some(hasSilentAudioResult)
@@ -492,25 +527,14 @@ function StepContent({ step }) {
             </div>
           )}
 
-          {details.skipped_streams_count > 0 && (
-            <div className="text-xs space-y-1 opacity-90">
-              <p className="font-semibold text-muted-foreground">Skipped Streams (Grace Period) ({details.skipped_streams_count}):</p>
-              <div className="max-h-32 overflow-y-auto pr-1 custom-scrollbar">
-                <ul className="list-none pl-1 space-y-1">
-                  {details.skipped_streams.map((s, idx) => (
-                    <li key={idx} className="flex items-center gap-2">
-                      <div className="w-1 h-1 rounded-full bg-muted-foreground/50" />
-                      <span className="truncate text-muted-foreground"><NetworkText>{s.name || `Stream ${s.id}`}</NetworkText></span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            </div>
-          )}
+          <SkippedStreams details={details} />
 
           {details.checked_streams && details.checked_streams.length > 0 && (
             <div className="text-xs space-y-1 opacity-90 pt-1">
-              <p className="font-semibold text-muted-foreground">Analyzed Streams ({details.checked_streams.length}):</p>
+              <p className="font-semibold text-muted-foreground">
+                {details.checked_streams.some(s => s.from_cache || s.provider_limit_skipped)
+                  ? 'Stream results' : 'Analyzed Streams'} ({details.checked_streams.length})
+              </p>
               <div className="rounded-md border bg-card/50 overflow-hidden">
                 <Table>
                   <TableHeader>
@@ -567,6 +591,9 @@ function StepContent({ step }) {
                           {s.video_codec || '-'} / {s.audio_codec || '-'}
                         </TableCell>
                         <TableCell className="py-1 max-w-[220px] text-xs">
+                          {(s.from_cache || s.provider_limit_skipped) && (
+                            <Badge variant="outline" className="mr-1">Cached</Badge>
+                          )}
                           <QualityReasonValue stream={s} />
                           <ProviderCheckResult stream={s} />
                         </TableCell>
@@ -890,8 +917,10 @@ export function ChangelogEntry({ entry, onExport, exportingScope }) {
           )}
           {details.streams_analyzed !== undefined && (
             <div>
-              <p className="text-[10px] text-muted-foreground uppercase tracking-tight font-bold">Streams Analyzed</p>
-              <p className="text-lg font-bold">{details.streams_analyzed}</p>
+              <p className="text-[10px] text-muted-foreground uppercase tracking-tight font-bold">
+                {details.check_timings?.counts ? 'Streams Measured' : 'Streams Analyzed'}
+              </p>
+              <p className="text-lg font-bold">{details.check_timings?.counts?.measured ?? details.streams_analyzed}</p>
             </div>
           )}
           {details.dead_streams !== undefined && (
