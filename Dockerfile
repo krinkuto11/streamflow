@@ -12,9 +12,11 @@ COPY backend/scripts/build_image_ffmpeg.sh /tmp/
 RUN sed -i 's/\r$//' /tmp/build_image_ffmpeg.sh && sh /tmp/build_image_ffmpeg.sh
 
 FROM base AS python
-ADD --chmod=0644 --checksum=sha256:81d7d4b75f5592f0070e3137ae15d149a44a64d4f91e22defc3800d759eadbde \
-    https://keyserver.ubuntu.com/pks/lookup?op=get&search=0xF23C5A6CF475977595C89F51BA6932366A755776 /etc/apt/keyrings/deadsnakes.asc
-RUN sh /tmp/image_packages.sh python
+# Launchpad deadsnakes PPA signing key F23C5A6CF475977595C89F51BA6932366A755776
+COPY backend/scripts/deadsnakes.asc /etc/apt/keyrings/deadsnakes.asc
+RUN sed -i 's/\r$//' /etc/apt/keyrings/deadsnakes.asc \
+    && echo 'a49e51890d901a905c0399f0d66fe26191450b6c9266c0b567715f055d8afe69  /etc/apt/keyrings/deadsnakes.asc' | sha256sum -c - \
+    && sh /tmp/image_packages.sh python
 
 FROM python AS vision
 RUN sh /tmp/image_packages.sh vision && python3.11 -m venv /opt/streamflow-venv
