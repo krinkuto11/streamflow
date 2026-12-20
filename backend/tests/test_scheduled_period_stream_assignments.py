@@ -284,8 +284,12 @@ def test_selected_checking_profile_preserves_grace_and_manual_force(period_run, 
         "checked_stream_ids": assigned, "last_check": datetime.now().isoformat(),
     }
 
-    period_run.run(manual=manual, selected_period=period if manual else None)
-
+    report = period_run.run(manual=manual, selected_period=period if manual else None)
+    quality, = [step["details"] for p in report["periods"] for c in p["channels"]
+                for step in c["steps"] if step["step"] == "Quality Check"]
+    assert quality["skipped_streams_count"] == (0 if manual else len(assigned))
+    assert len(quality["checked_streams"]) == 10
+    assert all(bool(row.get("from_cache")) is not manual for row in quality["checked_streams"])
     assert set(period_run.probed) == (set(assigned) if manual else set())
     assert len(period_run.channels[6]["streams"]) == 10
     assert {cid for cid, _ in period_run.writes} == set(GROUP_B)

@@ -93,6 +93,7 @@ class CheckerLoopProbesMixin:
             s for s in analyzed_streams
             if s.get('score', 0) >= LOOP_PROBE_SCORE_THRESHOLD
             and s.get('status') != 'cached'
+            and not s.get('cached') and not s.get('provider_limit_skipped')
         ]
 
         if not candidates:
