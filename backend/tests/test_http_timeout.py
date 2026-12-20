@@ -20,7 +20,7 @@ class TestHTTPTimeout(unittest.TestCase):
     """Test that HTTP requests have timeout parameters."""
     
     @patch('apps.core.http_transport.get')
-    @patch('udi.fetcher.os.getenv')
+    @patch('apps.udi.fetcher.os.getenv')
     def test_udi_fetcher_fetch_url_has_timeout(self, mock_getenv, mock_get):
         """Test that UDI fetcher _fetch_url includes timeout parameter."""
         from apps.udi.fetcher import UDIFetcher

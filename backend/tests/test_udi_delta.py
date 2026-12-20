@@ -192,7 +192,11 @@ def test_unreachable_managed_hidden_channel_stays_and_blocks_other_deletions(udi
     'deleted', 'timeout', 'proxy', 'missing_route', 'malformed', 'redirect', 'forbidden',
 ])
 def test_hidden_removal_requires_two_explicit_detail_404s(udi, monkeypatch, first_response):
-    fetcher = UDIFetcher.__new__(UDIFetcher)
+    # Legacy tests may also load udi.fetcher. Bind the test doubles and the
+    # class to the same module object regardless of test collection order.
+    from apps.udi import fetcher as fetcher_module
+
+    fetcher = fetcher_module.UDIFetcher.__new__(fetcher_module.UDIFetcher)
     fetcher.base_url = 'http://test.invalid'
     fetcher._record_request_timing = Mock()
     udi.fetcher.fetch_channels_by_ids.side_effect = fetcher.fetch_channels_by_ids
@@ -216,9 +220,9 @@ def test_hidden_removal_requires_two_explicit_detail_404s(udi, monkeypatch, firs
         return response
 
     get = Mock(side_effect=[reply(first_response), reply('deleted')])
-    monkeypatch.setattr('apps.udi.fetcher._get_auth_headers', Mock(return_value={}))
-    monkeypatch.setattr('apps.udi.fetcher.GET_RETRY_ATTEMPTS', 1)
-    monkeypatch.setattr('apps.udi.fetcher.http_transport.get', get)
+    monkeypatch.setattr(fetcher_module, '_get_auth_headers', Mock(return_value={}))
+    monkeypatch.setattr(fetcher_module, 'GET_RETRY_ATTEMPTS', 1)
+    monkeypatch.setattr(fetcher_module, 'http_transport', Mock(get=get))
     confirmed = first_response == 'deleted'
     assert udi.refresh_delta() is confirmed
     assert get.call_count == 2
