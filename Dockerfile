@@ -8,8 +8,8 @@ RUN sed -i 's/\r$//' /tmp/image_packages.sh
 
 FROM base AS media
 RUN sh /tmp/image_packages.sh media
-COPY backend/scripts/build_image_ffmpeg.sh /tmp/
-RUN sed -i 's/\r$//' /tmp/build_image_ffmpeg.sh && sh /tmp/build_image_ffmpeg.sh
+COPY backend/scripts/build_image_ffmpeg.sh backend/scripts/ffmpeg-backports.txt /tmp/
+RUN sed -i 's/\r$//' /tmp/build_image_ffmpeg.sh /tmp/ffmpeg-backports.txt && sh /tmp/build_image_ffmpeg.sh
 
 FROM base AS python
 # Launchpad deadsnakes PPA signing key F23C5A6CF475977595C89F51BA6932366A755776
@@ -40,13 +40,12 @@ WORKDIR /app
 
 # Test the final shared libraries without requiring a GPU on the builder.
 RUN --mount=type=bind,from=vision,source=/tmp/build_image_opencv.sh,target=/tmp/verify.sh \
+    --mount=type=bind,from=media,source=/tmp/build_image_ffmpeg.sh,target=/tmp/media.sh \
     set -eu; \
     python3 -m pip check; \
     python3 -c "import imutils, sys; assert sys.version_info[:2] == (3, 11)"; \
     sh /tmp/verify.sh verify; \
-    ffmpeg -version | grep -F 'ffmpeg version 9.1 '; \
-    ffprobe -version | grep -F 'ffprobe version 9.1 '; \
-    ffmpeg -hide_banner -protocols | grep -w rist; \
+    sh /tmp/media.sh verify; \
     ffmpeg -hide_banner -hwaccels | grep -x vaapi; \
     if [ "$(dpkg --print-architecture)" = amd64 ]; then \
         ffmpeg -hide_banner -hwaccels | grep -x cuda; \

@@ -1,20 +1,79 @@
 #!/bin/sh
-# Build the two command-line tools from the signed upstream release. Ubuntu
-# supplies the external libraries in both the build and runtime stages.
+# Build the command-line tools and their pinned media dependencies.
 set -eu
+if [ "${1:-}" = verify ]; then
+    # Check the libraries selected by the loader in the final runtime.
+    for tool in ffmpeg ffprobe; do
+        "$tool" -version | grep -F "$tool version 9.1 "
+        ldd "$(command -v "$tool")" | grep -F 'libsrt.so.1.5 => /usr/local/lib/libsrt.so.1.5'
+        ldd "$(command -v "$tool")" | grep -F 'libass.so.9 => /usr/local/lib/libass.so.9'
+    done
+    python3 -I -B - <<'PY'
+from ctypes import CDLL
+
+if CDLL("libsrt.so.1.5").srt_getversion() != 0x010507:
+    raise SystemExit("Expected SRT 1.5.7")
+if CDLL("libass.so.9").ass_library_version() != 0x01705000:
+    raise SystemExit("Expected libass 0.17.5")
+PY
+    for protocol in rist srt; do
+        ffmpeg -hide_banner -protocols | grep -w "$protocol"
+    done
+    ffmpeg -hide_banner -filters | grep -w subtitles
+    exit 0
+fi
+
+script_dir=$(dirname "$(realpath "$0")")
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
-curl -fsSL --retry 4 --proto '=https' -o ffmpeg.tar.xz \
-    https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz
-echo '1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433  ffmpeg.tar.xz' | sha256sum -c -
-tar -xJf ffmpeg.tar.xz --strip-components=1
+
+download() {
+    curl -fsSL --retry 4 --proto '=https' -o "$1" "$2"
+    printf '%s  %s\n' "$3" "$1" | sha256sum -c -
+}
+
+# Upstream release/9.1, 2026-12-17. Apply the remaining upstream fixes in
+# order. One patch also edits the newer manual, which we do not build.
+ffmpeg_ref=7b146437302f8fa39c94e26a088cc1b9ca0483fc
+ffmpeg_src="https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/$ffmpeg_ref"
+download ffmpeg.tar.gz "$ffmpeg_src" af45dfc68d3d1c63fdbe2822210ff13ddcd929072caf61d7cdfc14f0b8605a77
+tar -xzf ffmpeg.tar.gz --strip-components=1
+test "$(cat RELEASE)" = 9.1
+test "$(wc -l < "$script_dir/ffmpeg-backports.txt")" -eq 30
+while read -r cve commit digest; do
+    download "$cve.patch" "https://github.com/FFmpeg/FFmpeg/commit/$commit.patch" "$digest"
+    git apply --exclude=doc/filters.texi "$cve.patch"
+done < "$script_dir/ffmpeg-backports.txt"
+
+# Install shared libraries under /usr/local so both tools use the same
+# implementations. Keep encryption and subtitle shaping enabled.
+download srt.tar.gz https://codeload.github.com/Haivision/srt/tar.gz/refs/tags/v1.5.7 \
+    017cd1e437ef2073a4dd10ddf7b55e86bc3d6ebac0393d13bd22f6a57055d32b
+mkdir srt
+tar -xzf srt.tar.gz --strip-components=1 -C srt
+cmake -S srt -B srt/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr/local -DCMAKE_INSTALL_LIBDIR=lib \
+    -DENABLE_APPS=OFF -DENABLE_STATIC=OFF -DENABLE_SHARED=ON \
+    -DENABLE_ENCRYPTION=ON -DUSE_ENCLIB=openssl-evp
+cmake --build srt/build --parallel "${FFMPEG_BUILD_JOBS:-4}"
+cmake --install srt/build --strip
+pkg-config --exact-version=1.5.7 srt
+
+download ass.tar.xz https://github.com/libass/libass/releases/download/0.17.5/libass-0.17.5.tar.xz \
+    2dca25c0e0c837ddf00b52011b3f82cac1e4ddd3ad018227806b0c2288864acc
+mkdir ass
+tar -xJf ass.tar.xz --strip-components=1 -C ass
+meson setup ass/build ass --prefix=/usr/local --libdir=lib --buildtype=release \
+    --wrap-mode=nodownload -Dauto_features=disabled -Dfontconfig=enabled \
+    -Dlibunibreak=enabled -Dasm=enabled
+meson install -C ass/build --strip
+pkg-config --exact-version=0.17.5 libass
 
 # Keep RIST support using the system GnuTLS and Nettle libraries. Do not
 # fall back to vendored libraries if a development package goes missing.
-curl -fsSL --retry 4 --proto '=https' -o rist.tar.gz \
-    https://code.videolan.org/rist/librist/-/archive/v0.2.20/librist-v0.2.20.tar.gz
-echo '9e40eeb87f014790531ad41326cc271b930a65962e4b15231b301fc59b29fe31  rist.tar.gz' | sha256sum -c -
+download rist.tar.gz https://code.videolan.org/rist/librist/-/archive/v0.2.20/librist-v0.2.20.tar.gz \
+    9e40eeb87f014790531ad41326cc271b930a65962e4b15231b301fc59b29fe31
 mkdir rist
 tar -xzf rist.tar.gz --strip-components=1 -C rist
 # 0.2.20 checks use_nettle in its public headers and use_gnutls in the
@@ -27,9 +86,8 @@ ldconfig
 
 set --
 if [ "$(dpkg --print-architecture)" = amd64 ]; then
-    curl -fsSL --retry 4 --proto '=https' -o headers.tar.gz \
-        https://codeload.github.com/FFmpeg/nv-codec-headers/tar.gz/refs/tags/n13.0.19.0
-    echo '86d15d1a7c0ac73a0eafdfc57bebfeba7da8264595bf531cf4d8db1c22940116  headers.tar.gz' | sha256sum -c -
+    download headers.tar.gz https://codeload.github.com/FFmpeg/nv-codec-headers/tar.gz/refs/tags/n13.0.19.0 \
+        86d15d1a7c0ac73a0eafdfc57bebfeba7da8264595bf531cf4d8db1c22940116
     mkdir headers
     tar -xzf headers.tar.gz --strip-components=1 -C headers
     make -C headers install PREFIX=/usr/local
@@ -45,7 +103,7 @@ fi
     --enable-libharfbuzz --enable-libopus --enable-libsoxr --enable-libmp3lame \
     --enable-libvorbis --enable-libwebp --enable-libzimg --enable-libopenjpeg "$@"
 make -j"${FFMPEG_BUILD_JOBS:-4}" ffmpeg ffprobe
-# Record the two native builds in the installed package inventory and SBOM.
+# Record the native builds in the installed package inventory and SBOM.
 package() {
     mkdir -p "$1-pkg/DEBIAN" /out
     cat > "$1-pkg/DEBIAN/control" <<EOF
@@ -61,9 +119,17 @@ EOF
 }
 install -Dm755 -t ffmpeg-pkg/usr/local/bin ffmpeg ffprobe
 install -Dm644 -t ffmpeg-pkg/usr/share/doc/streamflow-ffmpeg COPYING.GPLv3 LICENSE.md
-printf '%s\n' 'https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz' > ffmpeg-pkg/usr/share/doc/streamflow-ffmpeg/SOURCE
+printf '%s\n' "$ffmpeg_src" > ffmpeg-pkg/usr/share/doc/streamflow-ffmpeg/SOURCE
+install -Dm644 -t ffmpeg-pkg/usr/share/doc/streamflow-ffmpeg "$script_dir/ffmpeg-backports.txt"
 # Match the Ubuntu FFmpeg epoch so package tools compare upstream versions correctly.
-package ffmpeg 7:9.1 https://ffmpeg.org/
+package ffmpeg 7:9.1+git20261217.7b14643 https://ffmpeg.org/
+mkdir -p srt-pkg/usr/local/lib libass-pkg/usr/local/lib
+cp -a /usr/local/lib/libsrt.so.* srt-pkg/usr/local/lib/
+install -Dm644 srt/LICENSE srt-pkg/usr/share/doc/streamflow-srt/copyright
+package srt 1.5.7 https://github.com/Haivision/srt
+cp -a /usr/local/lib/libass.so.* libass-pkg/usr/local/lib/
+install -Dm644 ass/COPYING libass-pkg/usr/share/doc/streamflow-libass/copyright
+package libass 1:0.17.5 https://github.com/libass/libass
 mkdir -p librist-pkg/usr/local/lib
 cp -a /usr/local/lib/librist.so.* librist-pkg/usr/local/lib/
 install -Dm644 rist/COPYING librist-pkg/usr/share/doc/streamflow-librist/copyright
