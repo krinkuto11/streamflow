@@ -787,7 +787,7 @@ class AutomationConfigManager:
             return copy.deepcopy(snapshot['periods'].get(str(pid)))
         session = get_session()
         try:
-            return self._period_to_dict(session.query(AutomationPeriod).get(pid))
+            return self._period_to_dict(session.get(AutomationPeriod, pid))
         finally:
             session.close()
 
@@ -829,7 +829,7 @@ class AutomationConfigManager:
             return False
         session = get_session()
         try:
-            p = session.query(AutomationPeriod).get(pid)
+            p = session.get(AutomationPeriod, pid)
             if not p: return False
             if "name" in period_data: p.name = period_data["name"]
             if "enabled" in period_data: p.enabled = period_data["enabled"]
@@ -869,7 +869,7 @@ class AutomationConfigManager:
             return False
         session = get_session()
         try:
-            p = session.query(AutomationPeriod).get(pid)
+            p = session.get(AutomationPeriod, pid)
             if not p: return False
             session.delete(p)
             session.commit()

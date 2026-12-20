@@ -19,9 +19,9 @@ export const streamSessionsAPI = {
    * @param {string} sessionId - Session ID
    * @returns {Promise} Session details including streams
    */
-  getSession: (sessionId, sinceTimestamp = null) => {
+  getSession: (sessionId, sinceTimestamp = null, signal) => {
     const params = sinceTimestamp ? { since_timestamp: sinceTimestamp } : {};
-    return api.get(`/stream-sessions/${sessionId}`, { params });
+    return api.get(`/stream-sessions/${sessionId}`, { params, signal });
   },
 
   /**
@@ -113,8 +113,8 @@ export const streamSessionsAPI = {
    * @param {string} sessionId - Session ID
    * @returns {Promise} Array of alive stream screenshots
    */
-  getAliveScreenshots: (sessionId) => {
-    return api.get(`/stream-sessions/${sessionId}/alive-screenshots`);
+  getAliveScreenshots: (sessionId, signal) => {
+    return api.get(`/stream-sessions/${sessionId}/alive-screenshots`, { signal });
   },
 
   /**
@@ -149,8 +149,8 @@ export const streamSessionsAPI = {
    * Get list of stream IDs currently being played
    * @returns {Promise} Array of playing stream IDs
    */
-  getPlayingStreams: () => {
-    return api.get('/proxy/playing-streams');
+  getPlayingStreams: (signal) => {
+    return api.get('/proxy/playing-streams', { signal });
   },
 
   /**

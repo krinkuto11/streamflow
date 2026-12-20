@@ -5,7 +5,7 @@ export function createVisiblePoller({ poll, intervalMs, document: doc = document
   let refreshPending = false
   const visible = () => doc.visibilityState !== 'hidden'
   const schedule = delay => {
-    if (stopped || !visible()) return
+    if (stopped || !visible() || delay == null) return
     if (timer !== null) clearTimer(timer)
     timer = setTimer(run, delay)
   }
@@ -40,6 +40,11 @@ export function createVisiblePoller({ poll, intervalMs, document: doc = document
       if (!stopped) return
       stopped = false
       doc.addEventListener('visibilitychange', visibilityChanged)
+      if (controller) refreshPending = true
+      else schedule(0)
+    },
+    refresh() {
+      if (stopped || !visible()) return
       if (controller) refreshPending = true
       else schedule(0)
     },
