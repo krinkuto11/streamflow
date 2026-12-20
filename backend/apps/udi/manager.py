@@ -224,6 +224,10 @@ class UDIManager(ChannelMetadataMixin):
     # dynamically-created Mock attribute before relying on lease semantics.
     supports_account_authority_lease = True
     supports_provider_profile_access = True
+
+    # Metadata-only instances can publish rows before any full refresh. The
+    # first write under the instance lock creates its own revision counter.
+    _inventory_revision = 0
     
     def __init__(self):
         """Initialize the UDI Manager (pure in-memory, no local persistence)."""
@@ -256,7 +260,6 @@ class UDIManager(ChannelMetadataMixin):
         # Re-entrant because account-authority leases deliberately keep this
         # lock held while consumers may perform read-only UDI helper calls.
         self._lock = threading.RLock()
-        self._inventory_revision = 0
         self._delta_error: Optional[str] = None
         self._last_inventory_sync: Optional[datetime] = None
         self._watcher_marker_lock = threading.Lock()
