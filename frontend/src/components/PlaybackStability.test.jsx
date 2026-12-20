@@ -35,15 +35,38 @@ describe('Playback Stability controls and evidence', () => {
     ]
     const html = renderToStaticMarkup(<PlaybackStabilityHistory status={{ enabled: true, streams }} />)
     expect([...html.matchAll(/<th [^>]*><button[^>]*>([^<]+)/g)].map(match => match[1])).toEqual([
-      'Stream source', 'Provider', 'Observed', 'Stalled', 'Failovers', 'Stability',
+      'Stream source', 'Provider', 'Last start', 'Observed', 'Stalled', 'Failovers', 'Stability',
     ])
-    expect(html).toMatch(/Sports HD<\/td><td[^>]*>North \(3\)<\/td><td>10 min/)
-    expect(html).toMatch(/Sports HD<\/td><td[^>]*>South \(7\)<\/td><td>20 min/)
+    const rows = html.split('<tbody>')[1].split('</tr>')
+    expect(rows[0]).toMatch(/Sports HD<\/td><td[^>]*>North \(3\)<\/td>/)
+    expect(rows[0]).toContain('<td>10 min</td>')
+    expect(rows[1]).toMatch(/Sports HD<\/td><td[^>]*>South \(7\)<\/td>/)
+    expect(rows[1]).toContain('<td>20 min</td>')
+  })
+  it('shows the session start in local time independently of when the source was last seen', () => {
+    const start = new Date('2026-12-19T23:59:45.125Z')
+    const streams = [{ ...source, stream_id: 1, started_at: start.getTime() / 1000, last_seen: start.getTime() / 1000 + 600 }]
+    const view = { page: 1, sort: 'started_at', order: 'desc', search: '' }
+    const html = renderToStaticMarkup(<PlaybackStabilityHistory status={{ enabled: true, streams }} view={view} />)
+    expect(html).toMatch(/aria-sort="descending"><button[^>]*>Last start/)
+    expect(html).toMatch(/<time [^>]*datetime="2026-12-19T23:59:45\.125Z"/i)
+    expect(html).toContain(start.toLocaleDateString())
+    expect(html).toContain(start.toLocaleTimeString())
+    expect(html).toContain('your local time')
+  })
+  it('leaves old records and invalid timestamps unavailable without substituting last_seen', () => {
+    const streams = [undefined, null, 0, -1, 'invalid', Infinity, 1e15].map((started_at, i) => ({
+      ...source, stream_id: i + 1, started_at, last_seen: 1797720000,
+    }))
+    const html = renderToStaticMarkup(<PlaybackStabilityHistory status={{ enabled: true, streams }} />)
+    expect(html.match(/>Unavailable<\/span>/g)).toHaveLength(streams.length)
+    expect(html).not.toContain('<time ')
+    expect(html).not.toContain('Invalid Date')
   })
   it('sorts from page one without losing the search and toggles only the active column', () => {
     const view = { page: 4, sort: 'recent', order: 'desc', search: 'North' }
     for (const [key, order] of Object.entries({
-      stream_name: 'asc', provider: 'asc', observed_seconds: 'desc',
+      stream_name: 'asc', provider: 'asc', started_at: 'desc', observed_seconds: 'desc',
       stalled_seconds: 'desc', failovers: 'desc', score: 'asc',
     })) {
       const sorted = sortHistory(view, key)

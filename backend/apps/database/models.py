@@ -356,6 +356,7 @@ class PlaybackObservation(Base):
     channel_id = Column(Integer, nullable=False, index=True)
     stream_id = Column(Integer, nullable=False, index=True)
     source_fingerprint = Column(String(64), nullable=False)
+    started_at = Column(Float, nullable=True)  # Dispatcharr proxy session, unavailable on legacy rows
     last_seen = Column(Float, nullable=False, index=True)
     observed_seconds = Column(Float, nullable=False, default=0)
     stalled_seconds = Column(Float, nullable=False, default=0)

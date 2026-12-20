@@ -12,6 +12,12 @@ The **Provider** column next to **Stream source** shows the current Dispatcharr 
 account name and ID, for example `North (3)`. If the name is unavailable, the table
 shows `Unknown (3)`. A dash means the source has no usable account ID.
 
+**Last start** shows the local date and time when the most recently observed
+Dispatcharr playback session for that source began. If the session switched
+sources, its start can be earlier than the switch. Select the heading to see
+the latest starts first. Records saved before the update lack a start time.
+They show **Unavailable** and stay at the bottom in both sort directions.
+
 Search by stream name, provider name or account ID. Include the parentheses
 to distinguish `(3)` from `(30)`. Search ignores case and covers the
 entire retained history, including sources on other pages.
