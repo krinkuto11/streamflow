@@ -24,13 +24,34 @@ case "${STREAMFLOW_RUN_AS_ROOT,,}" in
     true|1|yes|on) run_as_root=true ;;
 esac
 
-if [ "$(id -u)" = "0" ] && [ "$run_as_root" != "true" ]; then
-    case "$PUID:$PGID" in
-        *[!0-9:]*|:*|*:)
-            echo "[ERROR] PUID and PGID must be numeric." >&2
-            exit 1
-            ;;
-    esac
+runtime_uid="$(id -u)"
+if [ "$runtime_uid" = "0" ] && [ "$run_as_root" != "true" ]; then
+    # Validate both fields before changing any account or mounted file. UID 0
+    # would re-enter this branch. Linux reserves the all-ones value for "no change".
+    if [[ ! "$PUID" =~ ^[0-9]{1,10}$ || ! "$PGID" =~ ^[0-9]{1,10}$ ]]; then
+        echo "[ERROR] PUID and PGID must be numeric." >&2
+        exit 1
+    fi
+    PUID=$((10#$PUID))
+    PGID=$((10#$PGID))
+    if (( PUID == 0 || PUID >= 4294967295 || PGID >= 4294967295 )); then
+        echo "[ERROR] Invalid PUID or PGID. Root requires STREAMFLOW_RUN_AS_ROOT=true." >&2
+        exit 1
+    fi
+
+    # Keep Docker group_add access to devices such as /dev/dri without
+    # carrying the bootstrap process's root group into StreamFlow.
+    group_ids="$(id -G)"
+    extra_groups=""
+    for gid in $group_ids; do
+        if [ "$gid" != "0" ] && [ "$gid" != "$PGID" ]; then
+            extra_groups="${extra_groups:+$extra_groups,}$gid"
+        fi
+    done
+    group_args=(--clear-groups)
+    if [ -n "$extra_groups" ]; then
+        group_args=(--groups "$extra_groups")
+    fi
 
     target_group="$(getent group "$PGID" | cut -d: -f1 || true)"
     if [ -z "$target_group" ]; then
@@ -47,7 +68,8 @@ if [ "$(id -u)" = "0" ] && [ "$run_as_root" != "true" ]; then
     chmod 700 csv logs "$CONFIG_DIR"
     find "$CONFIG_DIR" -maxdepth 1 -type f -exec chmod 600 {} +
     echo "[INFO] Dropping runtime privileges to ${PUID}:${PGID}."
-    exec gosu "$PUID:$PGID" "$0" "$@"
+    exec setpriv --reuid "$PUID" --regid "$PGID" "${group_args[@]}" \
+        --inh-caps=-all --no-new-privs -- "$0" "$@"
 fi
 
 # Deprecated: Old manual interval approach (kept for backward compatibility warnings)

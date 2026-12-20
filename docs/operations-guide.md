@@ -475,7 +475,7 @@ services:
       TZ: Europe/Berlin
       CONFIG_DIR: /app/data
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:5000/api/health"]
+      test: ["CMD", "python3", "scripts/healthcheck.py"]
       interval: 30s
       timeout: 10s
       retries: 3

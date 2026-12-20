@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 
@@ -11,7 +12,9 @@ def test_dockerfile_uses_the_direct_entrypoint_without_bundled_services():
     assert "supervisor" not in content.lower()
     assert "redis-server" not in content.lower()
     assert 'ENTRYPOINT ["/app/entrypoint.sh"]' in content
-    assert "gosu" in content
+    assert "util-linux" in content
+    assert "rm -f /usr/bin/pebble" in content
+    assert "--require-hashes -r requirements-bootstrap.lock" in content
     assert "ENV PUID=99" in content
     assert "ENV PGID=100" in content
     assert "ENV STREAMFLOW_RUN_AS_ROOT=false" in content
@@ -25,8 +28,33 @@ def test_dockerfile_installs_the_hashed_production_lock():
     assert "COPY backend/requirements.txt ." not in content
 
 
+def test_image_excludes_opencv_wheels_from_runtime_dependencies():
+    for filename in ("requirements-runtime.txt", "requirements.lock"):
+        requirements = (BACKEND_DIR / filename).read_text(encoding="utf-8")
+        assert not re.search(r"^opencv[-_]", requirements, re.MULTILINE | re.IGNORECASE)
+
+    dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert "build_image_opencv.sh" in dockerfile
+
+
+def test_standalone_and_ci_opencv_match_the_image_source_release():
+    standalone = (BACKEND_DIR / "requirements.txt").read_text(encoding="utf-8").splitlines()
+    test_lock = (BACKEND_DIR / "requirements-test.lock").read_text(encoding="utf-8")
+    builder = (BACKEND_DIR / "scripts" / "build_image_opencv.sh").read_text(encoding="utf-8")
+
+    assert "-r requirements-runtime.txt" in standalone
+    release = re.search(r"opencv_python_headless-([0-9.]+)\.tar\.gz", builder)
+    assert release
+    pin = f"opencv-python-headless=={release[1]}"
+    assert pin in standalone
+    assert pin in test_lock
+    source_hash = re.search(r"([0-9a-f]{64}) +source\.tar\.gz", builder)
+    assert source_hash
+    assert f"--hash=sha256:{source_hash[1]}" in test_lock
+
+
 def test_production_lock_overrides_base_setuptools_with_hashed_pin():
-    requirements = (BACKEND_DIR / "requirements.txt").read_text(encoding="utf-8")
+    requirements = (BACKEND_DIR / "requirements-runtime.txt").read_text(encoding="utf-8")
     lock = (BACKEND_DIR / "requirements.lock").read_text(encoding="utf-8")
     test_lock = (BACKEND_DIR / "requirements-test.lock").read_text(encoding="utf-8")
 
@@ -64,7 +92,8 @@ def test_entrypoint_execs_the_api_as_pid_one():
 
     assert "supervisord" not in content
     assert "exec python3 apps/api/web_api.py" in content
-    assert 'exec gosu "$PUID:$PGID" "$0" "$@"' in content
+    assert "exec setpriv" in content
+    assert "gosu" not in content
     assert 'chown -R "$PUID:$PGID" csv logs "$CONFIG_DIR"' in content
     assert 'find "$CONFIG_DIR" -maxdepth 1 -type f -exec chmod 600 {} +' in content
 
@@ -78,3 +107,11 @@ def test_compose_exposes_unraid_compatible_runtime_identity_defaults():
 
 def test_removed_supervisor_config_stays_removed():
     assert not (BACKEND_DIR / "supervisord.conf").exists()
+
+
+def test_dev_and_production_build_the_same_runtime():
+    production = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
+    development = (BACKEND_DIR / "Dockerfile.dev").read_text(encoding="utf-8")
+    runtime = production.split("# Copy backend application code")[0].replace("COPY backend/", "COPY ")
+    assert development.startswith(runtime)
+    assert 'CMD ["python3", "scripts/healthcheck.py"]' in production
