@@ -20,10 +20,38 @@ env:
 
 permissions:
   contents: read
-  packages: write
+  actions: read
 
 jobs:
+  tests:
+    uses: ./.github/workflows/tests.yml
+  analysis:
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    uses: ./.github/workflows/codeql.yml
+
+  metadata:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.image.outputs.tag }}
+      version: ${{ steps.image.outputs.version }}
+      release: ${{ steps.image.outputs.release }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - id: image
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: python3 scripts/image_release.py metadata
+
   build:
+    needs: metadata
+    permissions:
+      contents: read
+      packages: write
     runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
@@ -35,10 +63,12 @@ jobs:
 
     steps:
     - name: Checkout repository
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        persist-credentials: false
 
     - name: Set up Node.js
-      uses: actions/setup-node@v7
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
       with:
         node-version: '24'
         cache: 'npm'
@@ -50,33 +80,11 @@ jobs:
         npm ci
 
     - name: Generate version file
+      env:
+        VERSION: ${{ needs.metadata.outputs.version }}
       run: |
-        # Determine version based on event and branch
-        if [ "${{ github.event_name }}" = "release" ]; then
-          # For releases, use the tag name (strip leading "v" if present)
-          raw_tag="${GITHUB_REF##*/}"
-          VERSION="${raw_tag#v}"
-        elif [ -n "${{ github.event.inputs.version }}" ]; then
-          VERSION="${{ github.event.inputs.version }}"
-        else
-          # For non-release builds, use branch name and build date
-          BRANCH_NAME="${GITHUB_REF##*/}"
-          # Sanitize branch name (replace / and other special chars with -)
-          SANITIZED_BRANCH=$(echo "${BRANCH_NAME}" | tr '/._' '---')
-          BUILD_DATE=$(date -u +%Y%m%d)
-          VERSION="${SANITIZED_BRANCH}-${BUILD_DATE}"
-        fi
-        
-        echo "Generated version: $VERSION"
-        
-        # Create version file for backend
-        echo "$VERSION" > backend/version.txt
-        mkdir -p backend/apps/api
-        echo "$VERSION" > backend/apps/api/version.txt
-        
-        # Create version file for frontend build
         mkdir -p frontend/public
-        echo "$VERSION" > frontend/public/version.txt
+        printf '%s\n' "$VERSION" | tee backend/version.txt backend/apps/api/version.txt frontend/public/version.txt
 
     - name: Build frontend
       run: |
@@ -86,18 +94,18 @@ jobs:
     - name: Set up Docker Buildx
       id: buildx
       continue-on-error: true
-      uses: docker/setup-buildx-action@v4
+      uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
     # Hosted runners can exhaust Docker Hub's shared limits. This is the
     # same multi-platform BuildKit digest used by the last successful build.
     - name: Retry Buildx with a verified BuildKit image from Google's mirror
       if: steps.buildx.outcome == 'failure'
-      uses: docker/setup-buildx-action@v4
+      uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       with:
         driver-opts: image=mirror.gcr.io/moby/buildkit@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
 
     - name: Cache Docker layers
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: /tmp/.buildx-cache
         key: ${{ runner.os }}-${{ runner.arch }}-buildx-${{ github.sha }}
@@ -105,49 +113,26 @@ jobs:
           ${{ runner.os }}-${{ runner.arch }}-buildx-
 
     - name: Log in to GitHub Container Registry
-      uses: docker/login-action@v4
+      uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
       with:
         registry: ghcr.io
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
 
-    - name: Set image tag based on branch
-      id: set_tag
-      run: |
-        # For release events, use the tag name (strip leading "v" if present) so semver dots are preserved.
-        if [ "${{ github.event_name }}" = "release" ]; then
-          raw_tag="${GITHUB_REF##*/}"
-          # strip leading v if present, e.g. v2.0 -> 2.0
-          raw_tag="${raw_tag#v}"
-          image_tag="${raw_tag}"
-        elif [ -n "${{ github.event.inputs.version }}" ]; then
-          image_tag="${{ github.event.inputs.version }}"
-        elif [ "${GITHUB_REF##*/}" = "main" ]; then
-          image_tag="latest"
-        elif [ "${GITHUB_REF##*/}" = "dev" ]; then
-          image_tag="dev"
-        else
-          # Replace / and other invalid chars with -
-          branch_name="${GITHUB_REF##*/}"
-          sanitized_branch=$(echo "${branch_name}" | tr '/._' '---')
-          image_tag="${sanitized_branch}"
-        fi
-        echo "tag=$image_tag" >> $GITHUB_OUTPUT
-
     - name: Extract metadata
       id: meta
-      uses: docker/metadata-action@v6
+      uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
       with:
         images: ghcr.io/${{ github.repository_owner }}/streamflow
         tags: |
-          type=raw,value=${{ steps.set_tag.outputs.tag }}
+          type=raw,value=${{ needs.metadata.outputs.tag }}
           type=semver,pattern={{version}}
           type=semver,pattern={{major}}.{{minor}}
           type=semver,pattern={{major}}
 
     - name: Build and push Docker image by digest
       id: build
-      uses: docker/build-push-action@v7
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
       with:
         context: .
         file: ./Dockerfile
@@ -155,7 +140,36 @@ jobs:
         labels: ${{ steps.meta.outputs.labels }}
         cache-from: type=local,src=/tmp/.buildx-cache
         cache-to: type=local,dest=/tmp/.buildx-cache-new,mode=max
+        sbom: true
         outputs: type=image,name=ghcr.io/${{ github.repository_owner }}/streamflow,push-by-digest=true,name-canonical=true,push=true
+
+    - name: Record packages with known advisories in the final image
+      uses: anchore/scan-action@e1165082ffb1fe366ebaf02d8526e7c4989ea9d2 # v7
+      with:
+        image: registry:ghcr.io/${{ github.repository_owner }}/streamflow@${{ steps.build.outputs.digest }}
+        fail-build: false
+        output-format: json
+        output-file: /tmp/packages.json
+
+    - name: Record image identity and verify report
+      env:
+        DIGEST: ${{ steps.build.outputs.digest }}
+        PLATFORM: ${{ matrix.platform }}
+      run: |
+        jq -e '.matches | type == "array"' /tmp/packages.json
+        jq -n --arg digest "$DIGEST" --arg platform "$PLATFORM" --arg commit "$GITHUB_SHA" \
+          '{digest: $digest, platform: $platform, commit: $commit}' > /tmp/identity.json
+        jq -r '.matches | group_by(.vulnerability.severity)[] | "\(.[0].vulnerability.severity): \(length)"' /tmp/packages.json >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Archive package report by architecture
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      with:
+        name: packages-${{ runner.arch }}-${{ github.sha }}
+        path: |
+          /tmp/packages.json
+          /tmp/identity.json
+        if-no-files-found: error
+        retention-days: 30
 
     - name: Export digest
       run: |
@@ -164,7 +178,7 @@ jobs:
         touch "/tmp/digests/${digest#sha256:}"
 
     - name: Upload digest
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
       with:
         name: digests-${{ strategy.job-index }}
         path: /tmp/digests/*
@@ -178,77 +192,43 @@ jobs:
 
   merge:
     runs-on: ubuntu-latest
-    needs:
-      - build
+    needs: [metadata, tests, analysis, build]
+    permissions:
+      contents: read
+      packages: write
+    concurrency:
+      group: publish-${{ needs.metadata.outputs.release == '1' && 'release' || needs.metadata.outputs.tag }}
+      cancel-in-progress: false
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Download digests
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: /tmp/digests
           pattern: digests-*
           merge-multiple: true
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         with:
           # Manifest assembly only needs imagetools and no extra BuildKit container.
           driver: docker
 
-      - name: Set image tag based on branch
-        id: set_tag
-        run: |
-          if [ "${{ github.event_name }}" = "release" ]; then
-            raw_tag="${GITHUB_REF##*/}"
-            raw_tag="${raw_tag#v}"
-            image_tag="${raw_tag}"
-          elif [ -n "${{ github.event.inputs.version }}" ]; then
-            image_tag="${{ github.event.inputs.version }}"
-          elif [ "${GITHUB_REF##*/}" = "main" ]; then
-            image_tag="latest"
-          elif [ "${GITHUB_REF##*/}" = "dev" ]; then
-            image_tag="dev"
-          else
-            branch_name="${GITHUB_REF##*/}"
-            sanitized_branch=$(echo "${branch_name}" | tr '/._' '---')
-            image_tag="${sanitized_branch}"
-          fi
-          echo "tag=$image_tag" >> $GITHUB_OUTPUT
-
-      - name: Docker meta
-        id: meta
-        uses: docker/metadata-action@v6
-        with:
-          images: ghcr.io/${{ github.repository_owner }}/streamflow
-          tags: |
-            type=raw,value=${{ steps.set_tag.outputs.tag }}
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}}
-
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Create manifest list and push
-        working-directory: /tmp/digests
+      - name: Publish the tested digests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_TAG: ${{ needs.metadata.outputs.tag }}
+          RELEASE: ${{ needs.metadata.outputs.release }}
+          IMAGE: ghcr.io/${{ github.repository_owner }}/streamflow
         run: |
-          # Start with the primary tag (preserves the sanitized or semver tag chosen above)
-          tags="-t ghcr.io/${{ github.repository_owner }}/streamflow:${{ steps.set_tag.outputs.tag }}"
-          # For published releases, or manual dispatches with an explicit version,
-          # also add semver-style tags from metadata and :latest.
-          if [ "${{ github.event_name }}" = "release" ] || { [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ github.event.inputs.version }}" ]; }; then
-            tags="$tags -t ghcr.io/${{ github.repository_owner }}/streamflow:latest $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< '${{ steps.meta.outputs.json }}')"
-          fi
-
-          # Buildx imagetools expects a list of tag args followed by the list of digests
-          # The files in this directory are the digest filenames (sha256:... stripped when created above)
-          digest_args=$(printf 'ghcr.io/${{ github.repository_owner }}/streamflow@sha256:%s ' *)
-
-          docker buildx imagetools create $tags $digest_args
-
-      - name: Inspect image
-        run: |
-          docker buildx imagetools inspect ghcr.io/${{ github.repository_owner }}/streamflow:${{ steps.set_tag.outputs.tag }}
+          python3 scripts/image_release.py publish
+          docker buildx imagetools inspect "$IMAGE:$IMAGE_TAG"
