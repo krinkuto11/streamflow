@@ -884,9 +884,10 @@ class CheckerConcurrentChannelMixin:
                 # Rebuild batch list with updated scores post-penalty
                 batch_stats_list = []
                 for analyzed in analyzed_streams:
-                    if analyzed.get('provider_limit_skipped'):
-                        # A fresh sibling can trigger this rebuild even if
-                        # the deferred source supplied only cached scores.
+                    if (analyzed.get('provider_limit_skipped') or analyzed.get('cached')
+                            or analyzed.get('status') == 'cached'):
+                        # Cached siblings participate in ranking only. Writing their
+                        # old measurements would override the fresh server snapshot.
                         continue
                     stats_item = self._prepare_stream_stats_for_batch(analyzed)
                     if stats_item:
