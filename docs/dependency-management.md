@@ -66,6 +66,14 @@ Drop incorporated patches on upgrade, verify the remaining patches against
 upstream and update the count in the script. The image includes this list
 and the source URL under `/usr/share/doc/streamflow-ffmpeg/`.
 
+The three scaler fixes from [FFmpeg #26813](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/26813)
+share a CVE and must stay in order. The media stage also runs the
+[upstream regression suite](https://github.com/FFmpeg/FFmpeg/commit/a6e9c950d7ca1bba1d137795ffaf3d63366a5a95)
+directly with `libswscale/tests/swscale -v 16 -scaler_params 1`. Its source
+checksum covers the adjustments for the older 9.1 test runner. Once FFmpeg
+includes the fixes and test, switch to its native `fate-sws-scaler-params`
+target and remove the test backport.
+
 The local FFmpeg, SRT, libass, cJSON and librist packages retain the source names
 in the image inventory. Distribution advisories may still match the source
 name after an upstream fix. Review the installed versions and backports

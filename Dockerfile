@@ -51,6 +51,7 @@ WORKDIR /app
 RUN --mount=type=bind,from=vision,source=/tmp/build_image_opencv.sh,target=/tmp/verify.sh \
     --mount=type=bind,from=media,source=/tmp/build_image_ffmpeg.sh,target=/tmp/media.sh \
     set -eu; \
+    curl --version >/dev/null; \
     python3 -m pip check; \
     python3 -c "import imutils, sys; assert sys.version_info[:2] == (3, 11)"; \
     sh /tmp/verify.sh verify; \

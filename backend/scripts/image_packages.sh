@@ -25,7 +25,8 @@ case "$1" in
             libjpeg-turbo8-dev libpng-dev libwebp-dev zlib1g-dev
         ;;
     runtime)
-        set -- ca-certificates util-linux passwd \
+        # Compose files through 2.10 override the image healthcheck with curl.
+        set -- ca-certificates curl util-linux passwd \
             libssl3t64 libxml2-16 liblzma5 libbz2-1.0 zlib1g liblz4-1 \
             libgnutls30t64 libnettle8t64 libhogweed6t64 libgmp10 \
             libdrm2 libva2 libva-drm2 libva-x11-2 mesa-libgallium libvulkan1 \

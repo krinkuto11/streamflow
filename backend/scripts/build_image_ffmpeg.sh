@@ -41,11 +41,22 @@ ffmpeg_src="https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/$ffmpeg_ref"
 download ffmpeg.tar.gz "$ffmpeg_src" af45dfc68d3d1c63fdbe2822210ff13ddcd929072caf61d7cdfc14f0b8605a77
 tar -xzf ffmpeg.tar.gz --strip-components=1
 test "$(cat RELEASE)" = 9.1
-test "$(wc -l < "$script_dir/ffmpeg-backports.txt")" -eq 31
+test "$(wc -l < "$script_dir/ffmpeg-backports.txt")" -eq 34
 while read -r cve commit digest; do
-    download "$cve.patch" "https://github.com/FFmpeg/FFmpeg/commit/$commit.patch" "$digest"
-    git apply --exclude=doc/filters.texi "$cve.patch"
+    download "$cve-$commit.patch" "https://github.com/FFmpeg/FFmpeg/commit/$commit.patch" "$digest"
+    git apply --exclude=doc/filters.texi "$cve-$commit.patch"
 done < "$script_dir/ffmpeg-backports.txt"
+
+# FFmpeg #26813. The 9.1 runner predates -coverage and the newer FATE
+# targets. Adapt only the patch context, then verify the exact test source.
+download regression.patch https://github.com/FFmpeg/FFmpeg/commit/a6e9c950d7ca1bba1d137795ffaf3d63366a5a95.patch \
+    74abfe23425da5b9c45bb9c2e54439875fa2ec0e7e2f99969617dd505c4a5d3d
+sed '/^     int coverage;$/d
+     /^ .*Set up each conversion/,/^ .*MD5 of the per-conversion lines/d
+     /^ .*"-coverage"/,/^ .*opts->coverage =/d' regression.patch > regression-9.1.patch
+git apply --recount --include=libswscale/tests/swscale.c regression-9.1.patch
+sed -i '/^#include "libswscale\/format.h"$/a #include "libswscale/swscale_internal.h"' libswscale/tests/swscale.c
+echo '2a70318d51825e798e871332cf2415d75993af31fa45af225a896464931a353e  libswscale/tests/swscale.c' | sha256sum -c -
 
 # Install shared libraries under /usr/local so both tools use the same
 # implementations. Keep encryption and subtitle shaping enabled.
@@ -128,7 +139,8 @@ fi
     --enable-libass --enable-libfreetype --enable-libfontconfig --enable-libfribidi \
     --enable-libharfbuzz --enable-libopus --enable-libsoxr --enable-libmp3lame \
     --enable-libvorbis --enable-libwebp --enable-libzimg --enable-libopenjpeg "$@"
-make -j"${FFMPEG_BUILD_JOBS:-4}" ffmpeg ffprobe
+make -j"${FFMPEG_BUILD_JOBS:-4}" ffmpeg ffprobe libswscale/tests/swscale
+libswscale/tests/swscale -v 16 -scaler_params 1
 # Record the native builds in the installed package inventory and SBOM.
 package() {
     mkdir -p "$1-pkg/DEBIAN" /out
@@ -148,7 +160,7 @@ install -Dm644 -t ffmpeg-pkg/usr/share/doc/streamflow-ffmpeg COPYING.GPLv3 LICEN
 printf '%s\n' "$ffmpeg_src" > ffmpeg-pkg/usr/share/doc/streamflow-ffmpeg/SOURCE
 install -Dm644 -t ffmpeg-pkg/usr/share/doc/streamflow-ffmpeg "$script_dir/ffmpeg-backports.txt"
 # Match the Ubuntu FFmpeg epoch so package tools compare upstream versions correctly.
-package ffmpeg 7:9.1+git20261217.7b14643-0streamflow1 https://ffmpeg.org/
+package ffmpeg 7:9.1+git20261217.7b14643-0streamflow2 https://ffmpeg.org/
 mkdir -p srt-pkg/usr/local/lib libass-pkg/usr/local/lib
 cp -a /usr/local/lib/libsrt.so.* srt-pkg/usr/local/lib/
 install -Dm644 srt/LICENSE srt-pkg/usr/share/doc/streamflow-srt/copyright
