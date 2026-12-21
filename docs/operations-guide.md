@@ -327,12 +327,11 @@ If hardware initialization fails and fallback is enabled, StreamFlow should retr
 the analysis on CPU. If fallback is disabled, unavailable hardware can make the
 stream check fail.
 
-The same hardware acceleration setting is passed into the ffmpeg probes used for
-stream analysis, blank detection, freeze detection, and loop probing. Some
-detection filters still run as software filters, but hardware decode can be used
-when ffmpeg supports the selected mode. CPU fallback only retries failures that
-look like hardware/device initialization errors; normal dead streams, HTTP
-failures, and timeouts are still handled as stream results.
+Hardware acceleration applies to probes that decode video, including blank,
+freeze and loop detection. Some filters still run on the CPU. With CPU fallback
+enabled, a decoder initialization error or timeout can trigger a software retry.
+Bitrate checks copy compressed video packets. They skip GPU setup and the
+associated CPU retry, while the normal stream retry policy still applies.
 
 ### Container Template Notes
 
@@ -395,7 +394,9 @@ services:
 
 The container prepares mounted directories as root and then runs migrations,
 StreamFlow, and ffmpeg as `PUID:PGID` (`99:100` by default for Unraid-style
-hosts). Set both values to the owner expected by the host volume. The explicit
+hosts). Set both values to the owner expected by the host volume. Use a
+nonzero `PUID` for normal operation. A value of zero stops startup with a
+configuration error. The explicit
 `STREAMFLOW_RUN_AS_ROOT=true` compatibility escape hatch should only be used
 when a legacy or remote mount cannot support the non-root runtime. NVIDIA
 devices that are exposed with normal container-runtime permissions continue to
@@ -482,9 +483,11 @@ services:
       start_period: 40s
 ```
 
-If you change `API_PORT`, keep the port mapping and healthcheck URL in sync. For
-example, `API_PORT: 4919` should use a `4919:4919` mapping and
-`http://localhost:4919/api/health` in the healthcheck.
+The image includes a healthcheck that reads `API_PORT`. With `API_PORT: 4919`
+you can use a `4919:4919` mapping and leave the Python command unchanged.
+Older Compose files may override the image with a `curl` check on port 5000.
+The image still includes curl for these installations. When changing the
+internal port, remove the old override or use the Python command above.
 
 After starting a hardware template, open StreamFlow, keep CPU fallback enabled,
 and run a targeted quality check before enabling GPU decode for large full

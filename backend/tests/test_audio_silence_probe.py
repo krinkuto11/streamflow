@@ -149,14 +149,17 @@ def test_invalid_filter_input_or_parser_errors_cannot_break_the_basis_probe():
     assert parsed['bitrate_kbps'] == malformed['bitrate_kbps']
 
 
-def test_cpu_fallback_keeps_the_same_audio_output():
-    with (patch.object(probe, '_get_ffmpeg_hwaccel_args', return_value=['-hwaccel', 'auto']),
-          patch.object(probe, '_run_ffmpeg_with_optional_fallback', return_value=_process(SILENT)) as run):
-        result = probe.get_stream_info_and_bitrate(URL, silence_config=ENABLED)
+def test_audio_analysis_still_runs_on_the_single_video_copy_probe():
+    with patch.object(probe, '_run_ffmpeg_with_optional_fallback', return_value=_process(SILENT)) as run:
+        result = probe.get_stream_info_and_bitrate(
+            URL, silence_config=ENABLED,
+            hardware_acceleration={'enabled': True, 'mode': 'auto', 'allow_fallback': True},
+        )
+    run.assert_called_once()
     primary = run.call_args.args[0]
-    fallback = run.call_args.kwargs['fallback_command']
-    assert '-hwaccel' in primary and '-hwaccel' not in fallback
-    assert primary[primary.index('-af'):] == fallback[fallback.index('-af'):]
+    assert '-hwaccel' not in primary and run.call_args.kwargs['fallback_command'] is None
+    assert primary[primary.index('-c:v') + 1] == 'copy'
+    assert 'silencedetect=' in primary[primary.index('-af') + 1]
     assert result['silent_audio_detected'] is True
 
 
