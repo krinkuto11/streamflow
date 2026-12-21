@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade from 2.10.0
+
+Back up `/app/data` and keep your volume and device mappings. Normal startup requires a nonzero `PUID`. The built-in healthcheck follows `API_PORT`. Existing Compose checks using curl on port 5000 remain supported. See the [2.11.0 upgrade notes](https://github.com/krinkuto11/streamflow/blob/dev/docs/release-2.11.0.md).
+
+### Playback and Quality Checks
+
+- Checks protect active viewer sources across channels, prefer idle logins and account for provider profile limits. Teamarr preflight uses the same safeguards.
+- Changelog entries separate measured and skipped streams and show queue, capacity and analysis timings. Playback history can be sorted by the actual session start.
+- Bitrate measurement avoids a second identical video copy after a timeout. Visual checks retain hardware decoding and CPU fallback.
+- Statistics updates read the current Dispatcharr values in batches to preserve external measurements, including the new join buffer in Dispatcharr 0.35.0.
+
+### Channel management and maintenance
+
+- Delete selected shared patterns across channels. Concurrent edits are reported and skipped. Unselected rules retain their order.
+- Incremental inventory refreshes validate additions and removals. An index speeds up dead-stream history lookups.
+- The runtime includes FFmpeg 9.1 with verified maintenance patches, SRT 1.5.7 and libass 0.17.5. Image builds publish package reports for AMD64 and ARM64.
+
 ## [2.10.0] - 2026-12-19
 
 You can keep one schedule and choose how deeply to check each provider. This release also adds audio checks, makes ranking decisions easier to understand and shows when Shadow Monitor runs out of capacity. The changes below are relative to **2.9.0**.
