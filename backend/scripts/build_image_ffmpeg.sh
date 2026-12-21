@@ -2,6 +2,10 @@
 # Build the command-line tools and their pinned media dependencies.
 set -eu
 if [ "${1:-}" = verify ]; then
+    curl --version | grep -F 'curl 8.24.0 '
+    curl --version | grep -x 'Protocols: http https'
+    test -s /usr/share/doc/streamflow-curl/copyright
+    test -s /usr/share/doc/streamflow-curl/SOURCE
     # Check the libraries selected by the loader in the final runtime.
     for tool in ffmpeg ffprobe; do
         "$tool" -version | grep -F "$tool version 9.1 "
@@ -177,3 +181,28 @@ mkdir -p librist-pkg/usr/local/lib
 cp -a /usr/local/lib/librist.so.* librist-pkg/usr/local/lib/
 install -Dm644 rist/COPYING librist-pkg/usr/share/doc/streamflow-librist/copyright
 package librist 0.2.20-0streamflow1 https://code.videolan.org/rist/librist
+
+# Older Compose files use curl -f for the HTTP healthcheck. Build the actual
+# CLI with its own libcurl and the same system OpenSSL and zlib as the runtime.
+# This keeps Kerberos, LDAP and RTMP dependencies out of the final image.
+curl_src=https://curl.se/download/curl-8.24.0.tar.xz
+download curl.tar.xz "$curl_src" \
+    fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174
+mkdir curl-cli
+tar -xJf curl.tar.xz --strip-components=1 -C curl-cli
+(
+    cd curl-cli
+    ./configure --disable-shared --enable-static --with-openssl \
+        --with-ca-bundle=/etc/ssl/certs/ca-certificates.crt \
+        --disable-docs --disable-manual --disable-cookies --without-libpsl \
+        --without-brotli --without-zstd --without-libidn2 --without-nghttp2 \
+        --disable-kerberos-auth --disable-negotiate-auth --disable-ldap --disable-ldaps \
+        --disable-ftp --disable-file --disable-ipfs --disable-rtsp --disable-dict \
+        --disable-telnet --disable-tftp --disable-pop3 --disable-imap --disable-smtp \
+        --disable-gopher --disable-mqtt --disable-websockets
+    make -j"${FFMPEG_BUILD_JOBS:-4}"
+)
+install -Ds -m755 curl-cli/src/curl curl-pkg/usr/local/bin/curl
+install -Dm644 curl-cli/COPYING curl-pkg/usr/share/doc/streamflow-curl/copyright
+printf '%s\n' "$curl_src" > curl-pkg/usr/share/doc/streamflow-curl/SOURCE
+package curl 8.24.0-0streamflow1 https://curl.se/

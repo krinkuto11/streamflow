@@ -7,7 +7,7 @@ These notes cover changes since 2.10.0. Check the [published releases](https://g
 1. Back up the entire persistent `/app/data` directory and keep the current image reference and container settings for rollback. Allow active checks to finish before switching images.
 2. Verify that `PUID` is a nonzero user ID and that `PGID` matches the group that owns the volume. The Unraid defaults remain 99 and 100. Keep any supplemental GPU groups and device mappings. See the [operations guide](operations-guide.md) for permissions and hardware setup.
 3. Keep the existing Dispatcharr administrator connection. Dispatcharr 0.35.0 restricts provider fields on lower-level accounts. StreamFlow needs those fields to select the correct provider login.
-4. The bundled healthcheck follows `API_PORT`. Existing Compose files using `curl -f http://localhost:5000/api/health` continue to work on port 5000. If you change the internal port, remove that override or use `test: ["CMD", "python3", "scripts/healthcheck.py"]`.
+4. The bundled healthcheck follows `API_PORT`. Existing Compose files using `curl -f http://localhost:5000/api/health` continue to work on port 5000. The image includes an HTTP/HTTPS build of curl for these checks. If you change the internal port, remove that override or use `test: ["CMD", "python3", "scripts/healthcheck.py"]`.
 
 ## After updating
 

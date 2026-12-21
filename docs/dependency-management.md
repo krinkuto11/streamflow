@@ -40,6 +40,14 @@ and [security update guidance](https://docs.github.com/en/code-security/how-tos/
 
 ## Python locks and media images
 
+For older Compose healthchecks, the media stage also packages the
+[curl CLI](https://curl.se/download.html) with HTTP and HTTPS support.
+It links libcurl statically and uses the system OpenSSL and zlib. Review
+[curl advisories](https://curl.se/docs/security.html) when updating the image.
+Update the pinned tarball, SHA-256, runtime version check and package version
+together in `backend/scripts/build_image_ffmpeg.sh`. Verify the legacy
+`curl -f http://localhost:5000/api/health` check alongside the bundled check.
+
 Python updates remain coordinated, reviewed lockfile updates. Dependabot's
 current pip fetcher discovers `.txt` and `.in` requirements, and its pip-compile
 integration pairs `.in` inputs with `.txt` outputs. StreamFlow instead has

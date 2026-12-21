@@ -108,7 +108,12 @@ def test_compose_exposes_unraid_compatible_runtime_identity_defaults():
 def test_legacy_compose_healthcheck_dependency_is_in_the_runtime_image():
     packages = (BACKEND_DIR / "scripts" / "image_packages.sh").read_text(encoding="utf-8")
     runtime = packages.split("    runtime)", 1)[1].split(";;", 1)[0]
-    assert "curl" in runtime.split()
+    assert "curl" not in runtime.split()
+    build = (BACKEND_DIR / "scripts" / "build_image_ffmpeg.sh").read_text(encoding="utf-8")
+    version = re.search(r"^package curl ([0-9.]+)-", build, re.MULTILINE).group(1)
+    assert f"https://curl.se/download/curl-{version}.tar.xz" in build
+    assert f"curl --version | grep -F 'curl {version} '" in build
+    assert "curl --version | grep -x 'Protocols: http https'" in build
     compose = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
     assert 'test: ["CMD", "python3", "scripts/healthcheck.py"]' in compose
 
