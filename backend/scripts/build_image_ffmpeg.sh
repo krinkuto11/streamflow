@@ -2,6 +2,7 @@
 # Build the command-line tools and their pinned media dependencies.
 set -eu
 if [ "${1:-}" = verify ]; then
+    test "$(command -v curl)" = /usr/bin/curl
     curl --version | grep -F 'curl 8.24.0 '
     curl --version | grep -x 'Protocols: http https'
     test -s /usr/share/doc/streamflow-curl/copyright
@@ -202,7 +203,7 @@ tar -xJf curl.tar.xz --strip-components=1 -C curl-cli
         --disable-gopher --disable-mqtt --disable-websockets
     make -j"${FFMPEG_BUILD_JOBS:-4}"
 )
-install -Ds -m755 curl-cli/src/curl curl-pkg/usr/local/bin/curl
+install -Ds -m755 curl-cli/src/curl curl-pkg/usr/bin/curl
 install -Dm644 curl-cli/COPYING curl-pkg/usr/share/doc/streamflow-curl/copyright
 printf '%s\n' "$curl_src" > curl-pkg/usr/share/doc/streamflow-curl/SOURCE
 package curl 8.24.0-0streamflow1 https://curl.se/

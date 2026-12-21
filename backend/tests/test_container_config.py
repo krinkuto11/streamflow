@@ -111,6 +111,7 @@ def test_legacy_compose_healthcheck_dependency_is_in_the_runtime_image():
     assert "curl" not in runtime.split()
     build = (BACKEND_DIR / "scripts" / "build_image_ffmpeg.sh").read_text(encoding="utf-8")
     version = re.search(r"^package curl ([0-9.]+)-", build, re.MULTILINE).group(1)
+    assert "curl-pkg/usr/bin/curl" in build
     assert f"https://curl.se/download/curl-{version}.tar.xz" in build
     assert f"curl --version | grep -F 'curl {version} '" in build
     assert "curl --version | grep -x 'Protocols: http https'" in build
