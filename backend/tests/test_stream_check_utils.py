@@ -721,6 +721,8 @@ class TestPreemptibleMediaCommand(unittest.TestCase):
 
         def communicate(self, timeout=None):
             self.communicate_timeouts.append(timeout)
+            if self.returncode is None and self.poll() is None:
+                raise subprocess.TimeoutExpired(cmd='ffprobe', timeout=timeout)
             return '', ''
 
     @staticmethod
@@ -810,7 +812,41 @@ class TestPreemptibleMediaCommand(unittest.TestCase):
         self.assertEqual(preempt_check.call_count, 2)
         self.assertEqual(process.terminate_count, 0)
         self.assertEqual(process.kill_count, 0)
-        sleep.assert_called_once_with(stream_check_utils.PROBE_PREEMPT_POLL_SECONDS)
+        sleep.assert_not_called()
+        self.assertEqual(process.communicate_timeouts, [stream_check_utils.PROBE_PREEMPT_POLL_SECONDS])
+
+    def test_partial_ffprobe_output_never_blocks_a_new_viewer(self):
+        process = self.FakeProcess([None, None, None])
+        preempt_check = MagicMock(side_effect=[False, False, True])
+        with patch.object(stream_check_utils.subprocess, 'Popen', return_value=process):
+            with self.assertRaises(stream_check_utils.StreamProbePreempted):
+                self.run_command(preempt_check)
+        self.assertEqual(process.terminate_count, 1)
+        self.assertEqual(process.communicate_timeouts, [
+            stream_check_utils.PROBE_PREEMPT_POLL_SECONDS,
+            stream_check_utils.PROBE_PREEMPT_PROCESS_GRACE_SECONDS,
+        ])
+
+    def test_ffprobe_drains_both_pipes_while_waiting_for_completion(self):
+        # A multi-track response or noisy source can exceed both OS buffers.
+        script = (
+            "import sys; "
+            "sys.stderr.write('warning\\n' * 32768); "
+            "sys.stdout.write(' ' * 262144 + '{\"streams\":[]}')"
+        )
+        result = stream_check_utils._run_ffmpeg_with_optional_fallback(
+            [sys.executable, '-c', script],
+            fallback_command=None,
+            timeout=5,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            context='ffprobe media fallback',
+            preempt_check=lambda: False,
+        )
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(json.loads(result.stdout), {'streams': []})
+        self.assertEqual(result.stderr.count('warning'), 32768)
 
 
 class TestVisualProbeViewerPreemption(unittest.TestCase):

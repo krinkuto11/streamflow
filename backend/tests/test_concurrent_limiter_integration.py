@@ -2164,7 +2164,7 @@ def test_cached_incomplete_bitrate_is_na_current_but_uses_history_for_scoring():
         ) as mock_update_channel,
         patch(
             'apps.stream.stream_checker_service.batch_update_stream_stats',
-            return_value=(2, 0),
+            return_value=(1, 0),
         ) as mock_batch_update,
         patch(
             'apps.stream.stream_checker_service._get_base_url',
@@ -2225,17 +2225,11 @@ def test_cached_incomplete_bitrate_is_na_current_but_uses_history_for_scoring():
     assert cached_report_row['bitrate_recheck_attempted'] is True
     assert cached_report_row['bitrate_recheck_outcome'] == 'unavailable'
 
-    cached_persist_payload = next(
-        item['stream_stats']
-        for item in mock_batch_update.call_args.args[0]
-        if item['stream_id'] == cached_stream['id']
-    )
-    assert 'ffmpeg_output_bitrate' not in cached_persist_payload
-    assert cached_persist_payload['measurement_incomplete'] is True
-    assert cached_persist_payload['measurement_incomplete_reason'] == 'missing_bitrate_after_recheck'
-    assert cached_persist_payload['bitrate_recheck_required'] is True
-    assert cached_persist_payload['bitrate_recheck_attempted'] is True
-    assert cached_persist_payload['bitrate_recheck_outcome'] == 'unavailable'
+    # Retain the cached evidence in the report without replaying it over
+    # a newer measurement in Dispatcharr.
+    writes = mock_batch_update.call_args.args[0]
+    assert [row['stream_id'] for row in writes] == [new_stream['id']]
+    assert writes[0]['stream_stats']['ffmpeg_output_bitrate'] == measured_new_result['bitrate_kbps']
 
 
 if __name__ == '__main__':

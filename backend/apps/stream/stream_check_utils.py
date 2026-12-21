@@ -738,11 +738,24 @@ def _run_ffmpeg_with_optional_fallback(
                     preempted = True
                     process.terminate()
                     break
-                if time.monotonic() >= deadline:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
                     timed_out = True
                     process.kill()
                     break
-                time.sleep(PROBE_PREEMPT_POLL_SECONDS)
+                interval = min(PROBE_PREEMPT_POLL_SECONDS, remaining)
+                if stdout == subprocess.PIPE:
+                    # ffprobe can fill either pipe before it exits. Drain both
+                    # while the reservation is held, polling for viewers just
+                    # as often. communicate() preserves data across timeouts.
+                    try:
+                        out, err = process.communicate(timeout=interval)
+                    except subprocess.TimeoutExpired:
+                        continue
+                    return subprocess.CompletedProcess(
+                        command_to_run, process.returncode, stdout=out, stderr=err,
+                    )
+                time.sleep(interval)
 
             if preempted:
                 try:
@@ -829,6 +842,21 @@ def _run_ffmpeg_with_optional_fallback(
         )
         return _run(fallback_command)
     return result
+
+
+def _bitrate_remux_command(url: str, duration: int, user_agent: str) -> List[str]:
+    """Measure real-time MPEG-TS output without opening a video decoder.
+
+    Both the basis and the optional silence output copy video. A hardware
+    fallback here would repeat the same remux on another provider connection
+    for an entire timeout before ffprobe or the scheduled recheck could run.
+    """
+    return [
+        'ffmpeg', '-re', '-v', 'info', '-stats',
+        '-user_agent', user_agent, *_get_ffmpeg_extra_args(),
+        '-i', url, '-t', str(duration),
+        '-c', 'copy', '-f', 'mpegts', 'pipe:1',
+    ]
 
 
 def _stream_analysis_timeout(
@@ -1868,7 +1896,7 @@ def get_stream_info_and_bitrate(
         freeze_check_min_duration: Minimum continuous frozen duration in seconds
         freeze_check_noise_threshold: freezedetect noise threshold
         freeze_check_ratio_threshold: Probe-window ratio required to flag frozen
-        hardware_acceleration: Optional ffmpeg hwaccel config; CPU remains default
+        hardware_acceleration: Optional video decoding settings for visual checks
         preempt_check: Optional callback returning True when the probe should abort
         silence_config: Optional stream_checking settings for silence and audio health
 
@@ -1923,52 +1951,7 @@ def get_stream_info_and_bitrate(
 
     stream_startup_buffer = effective_stream_startup_buffer(url, stream_startup_buffer)
     logger.debug(f"Analyzing stream with ffmpeg for {duration}s: {url_ref(url)}")
-
-    extra_args = _get_ffmpeg_extra_args()
-    hwaccel_config = _resolve_ffmpeg_hwaccel_config(hardware_acceleration)
-    hwaccel_args = _get_ffmpeg_hwaccel_args(hwaccel_config)
-
-    # Flag rationale:
-    #   -re      : read at native frame rate so bitrate reflects real playback
-    #   -v info  : minimum verbosity that still emits Input#/Stream# lines
-    #              (-v warning and below suppress them entirely)
-    #   -stats   : force the "frame= fps= bitrate= speed=" progress line to
-    #              stderr even when stderr is a pipe, not a TTY
-    # Remux to MPEG-TS on stdout rather than discarding with -f null.
-    # This gives ffmpeg a real continuous output pipeline — identical to
-    # how Dispatcharr's proxy operates — so the frame=/fps=/bitrate=/speed=
-    # stats line fires reliably for all stream types including HLS.
-    #
-    # With -f null, ffmpeg discards output internally and loses the timing
-    # baseline needed to calculate bitrate across HLS segment boundaries.
-    # Writing real MPEG-TS to stdout (pipe:1) and draining it via
-    # subprocess.DEVNULL means ffmpeg measures a genuine real-time output
-    # pipeline — the same condition Dispatcharr's proxy creates naturally.
-    #
-    # -c copy: remux only, no decode/encode — negligible CPU overhead.
-    command = [
-        'ffmpeg', '-re', '-v', 'info', '-stats',
-        '-user_agent', user_agent,
-    ] + hwaccel_args + extra_args + [
-        '-i', url, '-t', str(duration),
-        '-c', 'copy', '-f', 'mpegts', 'pipe:1'
-    ]
-    fallback_command = None
-    if hwaccel_args and hwaccel_config.get('allow_fallback', True):
-        fallback_command = [
-            'ffmpeg', '-re', '-v', 'info', '-stats',
-            '-user_agent', user_agent,
-        ] + extra_args + [
-            '-i', url, '-t', str(duration),
-            '-c', 'copy', '-f', 'mpegts', 'pipe:1'
-        ]
-
-    _log_ffmpeg_hwaccel_request(
-        "stream analysis",
-        hwaccel_config,
-        hwaccel_args,
-        decode_filters=False,
-    )
+    command = _bitrate_remux_command(url, duration, user_agent)
 
     # Total subprocess timeout: analysis window + startup and completion headroom.
     actual_timeout = _stream_analysis_timeout(timeout, duration, stream_startup_buffer)
@@ -2037,7 +2020,7 @@ def get_stream_info_and_bitrate(
     def run_analysis(extra_output):
         return _run_ffmpeg_with_optional_fallback(
             command + extra_output,
-            fallback_command=fallback_command + extra_output if fallback_command else None,
+            fallback_command=None,
             stdout=subprocess.DEVNULL,  # OS drains stdout so ffmpeg never blocks
             stderr=subprocess.PIPE,
             timeout=actual_timeout,
@@ -2407,7 +2390,7 @@ def get_stream_bitrate(
         timeout: Base timeout in seconds (actual timeout includes duration + overhead)
         user_agent: User agent string to use for HTTP requests
         stream_startup_buffer: Buffer in seconds for stream startup (default: 10s)
-        hardware_acceleration: Optional ffmpeg hwaccel config; CPU remains default
+        hardware_acceleration: Retained for compatibility. Video is copied here.
 
     Returns:
         Tuple of (bitrate_kbps, status, elapsed_time)
@@ -2417,32 +2400,7 @@ def get_stream_bitrate(
     """
     stream_startup_buffer = effective_stream_startup_buffer(url, stream_startup_buffer)
     logger.debug(f"Analyzing bitrate for {duration}s...")
-    extra_args = _get_ffmpeg_extra_args()
-    hwaccel_config = _resolve_ffmpeg_hwaccel_config(hardware_acceleration)
-    hwaccel_args = _get_ffmpeg_hwaccel_args(hwaccel_config)
-    command = [
-        'ffmpeg', '-re', '-v', 'info', '-stats',
-        '-user_agent', user_agent,
-    ] + hwaccel_args + extra_args + [
-        '-i', url, '-t', str(duration),
-        '-c', 'copy', '-f', 'mpegts', 'pipe:1'
-    ]
-    fallback_command = None
-    if hwaccel_args and hwaccel_config.get('allow_fallback', True):
-        fallback_command = [
-            'ffmpeg', '-re', '-v', 'info', '-stats',
-            '-user_agent', user_agent,
-        ] + extra_args + [
-            '-i', url, '-t', str(duration),
-            '-c', 'copy', '-f', 'mpegts', 'pipe:1'
-        ]
-
-    _log_ffmpeg_hwaccel_request(
-        "bitrate analysis",
-        hwaccel_config,
-        hwaccel_args,
-        decode_filters=False,
-    )
+    command = _bitrate_remux_command(url, duration, user_agent)
 
     bitrate = None
     status = "OK"
@@ -2452,7 +2410,7 @@ def get_stream_bitrate(
         start = time.monotonic()
         result = _run_ffmpeg_with_optional_fallback(
             command,
-            fallback_command=fallback_command,
+            fallback_command=None,
             stdout=subprocess.DEVNULL,  # OS drains stdout so ffmpeg never blocks
             stderr=subprocess.PIPE,
             timeout=actual_timeout,

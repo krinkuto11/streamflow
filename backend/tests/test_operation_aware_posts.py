@@ -86,6 +86,8 @@ def test_statistics_partial_failure_publishes_only_acknowledged_records(monkeypa
                10: {'id': 10, 'stream_stats': {'quality_score': 2}}}
     udi = Mock()
     udi.get_stream_by_id.side_effect = streams.get
+    udi.fetcher.base_url = 'http://dispatcharr.invalid'
+    udi.fetcher.fetch_streams_by_ids.return_value = list(streams.values())
     udi.update_stream.side_effect = lambda sid, data: streams.update({sid: data}) or True
     monkeypatch.setattr(api_utils, 'get_udi_manager', lambda: udi)
     monkeypatch.setattr(api_utils, '_get_base_url', lambda: 'http://dispatcharr.invalid')

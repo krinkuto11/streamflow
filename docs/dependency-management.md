@@ -40,6 +40,14 @@ and [security update guidance](https://docs.github.com/en/code-security/how-tos/
 
 ## Python locks and media images
 
+For older Compose healthchecks, the media stage also packages the
+[curl CLI](https://curl.se/download.html) with HTTP and HTTPS support.
+It links libcurl statically and uses the system OpenSSL and zlib. Review
+[curl advisories](https://curl.se/docs/security.html) when updating the image.
+Update the pinned tarball, SHA-256, runtime version check and package version
+together in `backend/scripts/build_image_ffmpeg.sh`. Verify the legacy
+`curl -f http://localhost:5000/api/health` check alongside the bundled check.
+
 Python updates remain coordinated, reviewed lockfile updates. Dependabot's
 current pip fetcher discovers `.txt` and `.in` requirements, and its pip-compile
 integration pairs `.in` inputs with `.txt` outputs. StreamFlow instead has
@@ -65,6 +73,14 @@ upstream commit and SHA-256 of each additional patch in application order.
 Drop incorporated patches on upgrade, verify the remaining patches against
 upstream and update the count in the script. The image includes this list
 and the source URL under `/usr/share/doc/streamflow-ffmpeg/`.
+
+The three scaler fixes from [FFmpeg #26813](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/26813)
+share a CVE and must stay in order. The media stage also runs the
+[upstream regression suite](https://github.com/FFmpeg/FFmpeg/commit/a6e9c950d7ca1bba1d137795ffaf3d63366a5a95)
+directly with `libswscale/tests/swscale -v 16 -scaler_params 1`. Its source
+checksum covers the adjustments for the older 9.1 test runner. Once FFmpeg
+includes the fixes and test, switch to its native `fate-sws-scaler-params`
+target and remove the test backport.
 
 The local FFmpeg, SRT, libass, cJSON and librist packages retain the source names
 in the image inventory. Distribution advisories may still match the source

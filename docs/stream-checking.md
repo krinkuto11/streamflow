@@ -21,8 +21,10 @@ even when a channel has streams from several accounts.
 - **Custom** lets each switch inherit its current setting or turn on or off.
   Leave the sample length, timeout and retry count empty to inherit them.
   Choose CPU only or the configured accelerator for individual accounts.
-  A serial bitrate recheck uses the same duration, timeout and hardware choice
-  without repeating visual or audio analysis.
+  A serial bitrate recheck uses the same duration and timeout without repeating
+  visual or audio analysis. The initial bitrate measurement and its recheck
+  copy video packets. They do not start a second copy when hardware fallback
+  is enabled. Video decoding for visual checks still uses the selected device.
 
 Assignments follow Dispatcharr M3U account IDs. Renaming a provider keeps its
 settings. New accounts inherit Standard. Remove unavailable entries in the

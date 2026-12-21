@@ -105,6 +105,20 @@ def test_compose_exposes_unraid_compatible_runtime_identity_defaults():
     assert "PGID=100" in content
 
 
+def test_legacy_compose_healthcheck_dependency_is_in_the_runtime_image():
+    packages = (BACKEND_DIR / "scripts" / "image_packages.sh").read_text(encoding="utf-8")
+    runtime = packages.split("    runtime)", 1)[1].split(";;", 1)[0]
+    assert "curl" not in runtime.split()
+    build = (BACKEND_DIR / "scripts" / "build_image_ffmpeg.sh").read_text(encoding="utf-8")
+    version = re.search(r"^package curl ([0-9.]+)-", build, re.MULTILINE).group(1)
+    assert "curl-pkg/usr/bin/curl" in build
+    assert f"https://curl.se/download/curl-{version}.tar.xz" in build
+    assert f"curl --version | grep -F 'curl {version} '" in build
+    assert "curl --version | grep -x 'Protocols: http https'" in build
+    compose = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    assert 'test: ["CMD", "python3", "scripts/healthcheck.py"]' in compose
+
+
 def test_removed_supervisor_config_stays_removed():
     assert not (BACKEND_DIR / "supervisord.conf").exists()
 
@@ -131,6 +145,20 @@ def test_ffmpeg_backport_manifest_is_complete_and_pinned():
     assert f'ffmpeg-backports.txt")" -eq {len(rows)}\n' in builder
     assert "sha256sum -c -" in builder
     assert "git apply" in builder
+
+
+def test_scaler_backports_are_ordered_and_run_upstream_regression_checks():
+    scripts = BACKEND_DIR / "scripts"
+    records = (scripts / "ffmpeg-backports.txt").read_text(encoding="ascii").splitlines()
+    assert [row.split()[1] for row in records if row.startswith("CVE-2026-150646 ")] == [
+        "9b549fe43de316f360614e47a0a86f0787812a24",
+        "29836ea942678eb9436837bd3222f02605c1e6b8",
+        "0a4757173b2fc76c359e7d3ac6bc7096f9e427ea",
+    ]
+    builder = (scripts / "build_image_ffmpeg.sh").read_text(encoding="utf-8")
+    assert "a6e9c950d7ca1bba1d137795ffaf3d63366a5a95.patch" in builder
+    test = builder.index("\nlibswscale/tests/swscale -v 16 -scaler_params 1\n")
+    assert builder.index("ffmpeg ffprobe libswscale/tests/swscale") < test < builder.index("package ffmpeg ")
 
 
 def test_media_libraries_have_no_parallel_distribution_copies():
