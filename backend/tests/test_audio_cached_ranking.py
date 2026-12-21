@@ -37,7 +37,7 @@ def cached_channel(monkeypatch):
     automation = Mock()
     automation.get_profile.side_effect = profiles.get
     write = Mock(return_value=True)
-    stats_write = Mock(return_value=(2, 0))
+    stats_write = Mock(return_value=(1, 0))
     scheduler = Mock()
     monkeypatch.setattr(checker, "get_udi_manager", lambda: udi)
     monkeypatch.setattr(checker, "get_automation_config_manager", lambda: automation)

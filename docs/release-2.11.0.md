@@ -21,6 +21,6 @@ These notes cover changes since 2.10.0. Check the [published releases](https://g
 
 Playback history supports sorting by **Last start**. In the shared channel patterns dialog, **Delete Selected** removes only the chosen rules. Review any skipped channels if another edit changed those rules in the meantime.
 
-StreamFlow reads the latest Dispatcharr statistics before submitting measurements so it can retain fields such as the provider's initial buffer. If current statistics cannot be read, it skips the affected write. Dispatcharr still accepts an entire statistics object, so simultaneous changes between the read and write can conflict.
+StreamFlow reads the latest Dispatcharr statistics before submitting measurements so it can retain fields such as the provider's initial buffer. In partial checks, cached streams still participate in ranking and keep their stored measurements. If current statistics cannot be read, it skips the affected write. Dispatcharr still accepts an entire statistics object, so simultaneous changes between the read and write can conflict.
 
 The runtime uses FFmpeg 9.1 with pinned maintenance patches, including [the scaler correction](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/26813). SRT and libass have also been updated. Each platform build runs the scaler regression check before the image is published.
