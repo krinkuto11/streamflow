@@ -207,7 +207,7 @@ class TestStreamMonitoring(unittest.TestCase):
             fps=None,
             bitrate='17870',
         )
-        session = Mock(streams={42: stream_info})
+        session = Mock(streams={42: stream_info}, channel_id=None)
         udi = Mock()
         udi.get_stream_by_id.return_value = {
             'stream_stats': json.dumps({
@@ -236,6 +236,10 @@ class TestStreamMonitoring(unittest.TestCase):
 
         from apps.core.api_utils import batch_update_stream_stats
 
+        udi.fetcher.base_url = 'http://dispatcharr.test'
+        udi.fetcher.fetch_streams_by_ids.return_value = [
+            {'id': 42, 'stream_stats': udi.get_stream_by_id.return_value['stream_stats']},
+        ]
         response = Mock(status_code=200)
         with (
             patch('apps.core.api_utils._get_base_url', return_value='http://dispatcharr.test'),
@@ -267,7 +271,7 @@ class TestStreamMonitoring(unittest.TestCase):
             fps=None,
             bitrate='12000',
         )
-        session = Mock(streams={43: stream_info})
+        session = Mock(streams={43: stream_info}, channel_id=None)
         udi = Mock()
         udi.get_stream_by_id.return_value = {
             'stream_stats': {
@@ -299,6 +303,13 @@ class TestStreamMonitoring(unittest.TestCase):
         # Conditional bitrate recovery must revalidate and preserve it.
         from apps.core.api_utils import batch_update_stream_stats
 
+        udi.fetcher.base_url = 'http://dispatcharr.test'
+        udi.fetcher.fetch_streams_by_ids.return_value = [
+            {'id': 43, 'stream_stats': udi.get_stream_by_id.return_value['stream_stats']},
+        ]
+        udi.get_stream_by_id.return_value = {
+            'stream_stats': {'measurement_incomplete_reason': 'missing_bitrate'},
+        }
         response = Mock(status_code=200)
         with (
             patch('apps.core.api_utils._get_base_url', return_value='http://dispatcharr.test'),

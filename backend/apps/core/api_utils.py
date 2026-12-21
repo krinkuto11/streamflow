@@ -19,6 +19,7 @@ from apps.core import http_transport
 from apps.core.dispatcharr_gate import DispatcharrPaused
 from apps.core.retry_after import retry_after_seconds
 from apps.core.operation_timing import STREAM_OPERATION_TIMINGS
+from apps.core.stream_stats_snapshot import read_stream_stats
 from pathlib import Path
 from dotenv import load_dotenv, set_key
 
@@ -1073,120 +1074,93 @@ def _merge_stream_stats_update(
     return {**existing_stats, **incoming}
 
 
-def batch_update_stream_stats(stream_stats_list: List[Dict[str, Any]], batch_size: int = 10) -> Tuple[int, int]:
+def _write_stats_batch(udi, base_url, batch):
+    """Serialize a read and its writes with other local stats publishers.
+
+    Dispatcharr replaces the entire stream_stats JSON value. Use the server
+    snapshot even when UDI has older metadata. A remote writer can still race
+    this sequence until Dispatcharr offers a conditional or field-level update.
     """
-    Write stream stats in bounded chunks through the existing per-stream API.
-    
-    This function updates multiple stream stats in batches to optimize performance
-    during large-scale stream checking operations. Instead of making one API call
-    per stream, it groups updates to reduce network overhead.
-    
-    Parameters:
-        stream_stats_list (List[Dict[str, Any]]): List of dicts with keys:
-            - stream_id: int
-            - stream_stats: dict with resolution, source_fps, video_codec, audio_codec, ffmpeg_output_bitrate
-        batch_size (int): Number of streams to update per batch (default: 10)
-        
-    Returns:
-        Tuple[int, int]: (successful_updates, failed_updates)
-        
-    Example:
-        >>> stats = [
-        ...     {'stream_id': 123, 'stream_stats': {'resolution': '1920x1080', 'source_fps': 30}},
-        ...     {'stream_id': 124, 'stream_stats': {'resolution': '1280x720', 'source_fps': 25}}
-        ... ]
-        >>> success, failed = batch_update_stream_stats(stats, batch_size=10)
-    """
-    import json
-    
-    base_url = _get_base_url()
-    if not base_url:
-        logger.error("DISPATCHARR_BASE_URL not set")
-        return 0, len(stream_stats_list)
-    
     successful = 0
-    failed = 0
+    with _stream_stats_update_lock:
+        fetcher = udi.fetcher
+        if (fetcher.base_url or "").rstrip("/") != base_url:
+            raise DispatcharrPaused("Dispatcharr configuration changed")
+        latest = read_stream_stats(fetcher, base_url, batch)
+        for item in batch:
+            sid = item["stream_id"]
+            if (fetcher.base_url or "").rstrip("/") != base_url:
+                break
+            if sid not in latest:
+                logger.warning("Skipping stream %s without current Dispatcharr statistics", sid)
+                continue
+            try:
+                if not udi.get_stream_by_id(sid):
+                    logger.warning("Skipping stream %s absent from UDI", sid)
+                    continue
+                updated = _merge_stream_stats_update(
+                    latest[sid], item["stream_stats"],
+                    recover_bitrate_state=bool(item.get("recover_bitrate_state")),
+                )
+                # Never replay a stale whole-field payload after an ambiguous
+                # write. A subsequent sync must obtain a fresh snapshot first.
+                response = patch_request(
+                    f"{base_url}/api/channels/streams/{sid}/",
+                    {"stream_stats": updated}, max_retries=0,
+                )
+                if response.status_code not in (200, 204):
+                    latest.pop(sid, None)
+                    logger.warning("Stream %s stats update returned %s", sid, response.status_code)
+                    continue
+
+                # A stream may appear in multiple sessions within this batch.
+                latest[sid] = updated
+                successful += 1
+                current = udi.get_stream_by_id(sid)
+                if current and (fetcher.base_url or "").rstrip("/") == base_url:
+                    udi.update_stream(sid, {**current, "stream_stats": updated})
+            except DispatcharrPaused:
+                break
+            except Exception as exc:
+                latest.pop(sid, None)
+                logger.warning("Could not sync stream %s statistics (%s)", sid, type(exc).__name__)
+    return successful
+
+
+def batch_update_stream_stats(stream_stats_list: List[Dict[str, Any]], batch_size: int = 10) -> Tuple[int, int]:
+    """Read fresh statistics in chunks and count acknowledged per-stream writes."""
     total = len(stream_stats_list)
-    
-    # Get UDI manager for cache updates
+    base_url = (_get_base_url() or "").rstrip("/")
+    if not base_url or not total:
+        return 0, total
     try:
         udi = get_udi_manager()
-        if not udi:
-            logger.error("UDI manager not available, cannot perform batch update")
-            return 0, total
-    except Exception as e:
-        logger.error(f"Failed to get UDI manager: {e}")
+    except Exception as exc:
+        logger.error("Could not access UDI for statistics (%s)", type(exc).__name__)
         return 0, total
-    
-    # Group sequential writes into chunks; Dispatcharr has no bulk stats endpoint here.
-    for i in range(0, total, batch_size):
-        batch = stream_stats_list[i:i + batch_size]
-        logger.debug(f"Processing batch {i // batch_size + 1}/{(total + batch_size - 1) // batch_size} ({len(batch)} streams)")
-        
-        for item in batch:
-            stream_id = item.get('stream_id')
-            stream_stats = item.get('stream_stats', {})
-            recover_bitrate_state = bool(item.get('recover_bitrate_state'))
-            
-            if not stream_id or not stream_stats:
-                logger.warning(f"Invalid stream stats item: {item}")
-                failed += 1
+    if not udi:
+        return 0, total
+
+    # Limit the size of the query string and the window between reading
+    # Dispatcharr's first row and writing the last one in the same chunk.
+    batch_size = min(25, max(1, batch_size))
+    successful = 0
+    for start in range(0, total, batch_size):
+        batch = []
+        for item in stream_stats_list[start:start + batch_size]:
+            if not isinstance(item, dict) or not isinstance(item.get("stream_stats"), dict) or not item["stream_stats"]:
                 continue
-            
-            # Construct URL for this stream
-            stream_url = f"{base_url}/api/channels/streams/{int(stream_id)}/"
-            
-            lock_acquired = False
-            try:
-                _stream_stats_update_lock.acquire()
-                lock_acquired = True
-                # Fetch existing stream data from UDI cache
-                existing_stream_data = udi.get_stream_by_id(int(stream_id))
-                if not existing_stream_data:
-                    logger.warning(f"Stream {stream_id} not found in UDI cache, skipping stats update")
-                    failed += 1
-                    continue
-                
-                # Get existing stats or empty dict
-                existing_stats = existing_stream_data.get("stream_stats") or {}
-                if isinstance(existing_stats, str):
-                    try:
-                        existing_stats = json.loads(existing_stats)
-                    except json.JSONDecodeError:
-                        existing_stats = {}
-                
-                # Re-evaluate conditional bitrate recovery against the final
-                # cache snapshot inside the same local write transaction. This
-                # prevents an earlier monitoring snapshot from erasing newer
-                # visual-probe evidence written by Stream Checker.
-                updated_stats = _merge_stream_stats_update(
-                    existing_stats,
-                    stream_stats,
-                    recover_bitrate_state=recover_bitrate_state,
-                )
-                
-                # Send PATCH request
-                patch_payload = {"stream_stats": updated_stats}
-                response = patch_request(stream_url, patch_payload)
-                
-                if response and response.status_code in [200, 204]:
-                    # Update UDI cache to keep it in sync
-                    updated_stream_data = existing_stream_data.copy()
-                    updated_stream_data['stream_stats'] = updated_stats
-                    udi.update_stream(int(stream_id), updated_stream_data)
-                    successful += 1
-                    logger.debug(f"Updated stats for stream {stream_id}")
-                else:
-                    status = response.status_code if response else 'None'
-                    logger.warning(f"Failed to update stream {stream_id}: status {status}")
-                    failed += 1
-                    
-            except Exception as e:
-                logger.error(f"Error updating stream {stream_id} stats: {e}")
-                failed += 1
-            finally:
-                if lock_acquired:
-                    _stream_stats_update_lock.release()
-    
-    logger.debug(f"Batch stats update complete: {successful} successful, {failed} failed out of {total} total")
-    return successful, failed
+            sid = item.get("stream_id")
+            if isinstance(sid, str) and sid.isdecimal():
+                sid = int(sid)
+            if type(sid) is int and sid > 0:
+                batch.append({**item, "stream_id": sid})
+        if not batch:
+            continue
+        try:
+            successful += _write_stats_batch(udi, base_url, batch)
+        except DispatcharrPaused:
+            break
+        except Exception as exc:
+            logger.warning("Skipping stats batch without fresh Dispatcharr data (%s)", type(exc).__name__)
+    return successful, total - successful

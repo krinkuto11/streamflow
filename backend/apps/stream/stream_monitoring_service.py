@@ -560,10 +560,10 @@ class StreamMonitoringService:
                 if stats:
                     stats_to_update.append({
                         'stream_id': stream_id,
+                        'channel_id': getattr(session, 'channel_id', None),
                         'stream_stats': stats,
-                        # The batch updater evaluates this against its final UDI
-                        # snapshot so a newer visual reason is never cleared by
-                        # a stale monitoring decision.
+                        # Recheck against Dispatcharr at write time so a newer
+                        # visual failure survives a bitrate-only recovery.
                         'recover_bitrate_state': 'ffmpeg_output_bitrate' in stats,
                     })
         
