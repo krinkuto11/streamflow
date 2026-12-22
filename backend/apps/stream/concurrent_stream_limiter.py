@@ -24,9 +24,11 @@ import re
 import threading
 import time
 from apps.core.operation_timing import STREAM_OPERATION_TIMINGS
+from apps.stream.probe_admission import ProbeAdmission, SlotSignal, is_internal_capacity_wait
 from apps.core.provider_profile_access import checking_account, checking_accounts, account_access_reason
 import uuid
-from collections import defaultdict
+from collections import defaultdict, deque
+from dataclasses import dataclass
 from contextlib import ExitStack, nullcontext
 from typing import Dict, List, Optional, Any, Callable
 from concurrent.futures import ThreadPoolExecutor, Future
@@ -487,6 +489,39 @@ class AcquireResult(tuple):
         return bool(self[0])
 
 
+@dataclass(frozen=True, repr=False)
+class _ProbeSource:
+    """Source identity kept off the public reservation and out of logs."""
+
+    stream_id: Optional[int]
+    source_hash: str
+    upstream_hash: str
+
+    @classmethod
+    def from_stream(cls, stream, resolved_url):
+        stored = stream.get('url')
+        return cls(
+            _strict_positive_id(stream.get('id')),
+            hashlib.sha256(stored.encode()).hexdigest() if isinstance(stored, str) and stored else '',
+            hashlib.sha256(resolved_url.encode()).hexdigest(),
+        )
+
+    def in_use(self, context, route_profile_ids):
+        # A proxy can be attached to a different channel. The upstream URL
+        # identifies the actual login even when profile rewrite rules overlap.
+        for pid, row in context.items():
+            if not isinstance(row, dict) or not row.get('active_streams'):
+                continue
+            if self.upstream_hash in row.get('url_hashes', ()):
+                return True
+            if _strict_positive_id(pid) in route_profile_ids and (
+                self.stream_id in row.get('stream_ids', ())
+                or self.source_hash in row.get('source_hashes', ())
+            ):
+                return True
+        return False
+
+
 class ReservedProfile(dict):
     """Dictionary-compatible profile carrying one exact reservation identity."""
 
@@ -511,6 +546,7 @@ class ReservedProfile(dict):
         # report the capacity that was actually acquired.
         self.effective_limit = effective_limit
         self.authority_fingerprint = authority_fingerprint
+        self.probe_source: Optional[_ProbeSource] = None
 
 
 class AccountStreamLimiter:
@@ -1480,6 +1516,14 @@ class AccountStreamLimiter:
                             usage_profile_id
                         )
 
+            # Keep configured order among equivalent choices. Avoid filling a
+            # login carrying a viewer while another compatible login is free.
+            busy_routes = {
+                key for key, ids in authoritative_route_profile_ids.items()
+                if any(_usage_context(active_usage, pid)['active_streams'] for pid in ids)
+            }
+            candidates.sort(key=lambda candidate: candidate[2] in busy_routes)
+            protected_source = False
             for (
                 profile,
                 profile_id,
@@ -1503,6 +1547,12 @@ class AccountStreamLimiter:
                 ):
                     continue
                 authoritative_candidate_seen = True
+                probe_source = _ProbeSource.from_stream(stream, resolved_url)
+                if probe_source.in_use(
+                    active_usage, authoritative_route_profile_ids.get(route_key, {profile_id})
+                ):
+                    protected_source = True
+                    continue
 
                 max_streams = _safe_int(
                     self.profile_limits.get(
@@ -1565,10 +1615,9 @@ class AccountStreamLimiter:
                         route_limit,
                         initial_authority_fingerprint,
                     )
+                    reserved_profile.probe_source = probe_source
                     return (True, 'acquired', reserved_profile, resolved_url)
 
-                if checking_count > 0 or route_checking_count > 0:
-                    checker_blocked = True
                 profile_external_blocked = max_streams > 0 and active_count >= max_streams
                 route_external_blocked = (
                     route_limit > 0 and route_active_count >= route_limit
@@ -1585,11 +1634,17 @@ class AccountStreamLimiter:
                         and external_block_reason != 'active_viewers'
                     ):
                         external_block_reason = 'shadow_watchers'
+                elif checking_count > 0 or route_checking_count > 0:
+                    # Only wait indefinitely if releasing our own reservation
+                    # could actually make this route eligible.
+                    checker_blocked = True
 
+        if protected_source:
+            return (False, 'stream_in_use', None, '')
         if checker_blocked:
             return (False, 'checking_capacity', None, '')
         if external_blocked:
-            return (False, external_block_reason or 'active_viewers', None, '')
+            return (False, external_block_reason or 'provider_capacity', None, '')
         if compatible_profile_seen:
             if not authoritative_candidate_seen:
                 return (False, 'provider_profile_unavailable', None, '')
@@ -2343,6 +2398,16 @@ class AccountStreamLimiter:
                 else 0
             )
 
+            def route_members(route_key: str) -> set[int]:
+                aliases = current_component_aliases.get(route_key, set())
+                return {
+                    pid
+                    for mapping in (self.account_profile_usage_route_keys.get(resolved_account_id, {}),
+                                    current_usage_aliases)
+                    for pid, keys in mapping.items()
+                    if keys & aliases
+                }
+
             def route_excess_for(route_key: Optional[str]) -> int:
                 if (
                     route_key is None
@@ -2359,23 +2424,7 @@ class AccountStreamLimiter:
                     # A component changed after this reservation was made.
                     # Unknown current attribution must preempt, not continue.
                     return max(1, self.route_checking_counts.get(route_identity, 0))
-                usage_aliases_by_profile = {
-                    usage_profile_id: set(alias_keys)
-                    for usage_profile_id, alias_keys in self.account_profile_usage_route_keys.get(
-                        resolved_account_id,
-                        {},
-                    ).items()
-                }
-                for usage_profile_id, alias_keys in current_usage_aliases.items():
-                    usage_aliases_by_profile.setdefault(
-                        usage_profile_id,
-                        set(),
-                    ).update(alias_keys)
-                route_profile_ids = {
-                    usage_profile_id
-                    for usage_profile_id, alias_keys in usage_aliases_by_profile.items()
-                    if alias_keys & route_aliases
-                }
+                route_profile_ids = route_members(route_key)
                 route_real_streams = sum(
                     _usage_context(context, route_profile_id)['real_viewer_streams']
                     for route_profile_id in route_profile_ids
@@ -2454,8 +2503,16 @@ class AccountStreamLimiter:
             )
             local_capacity_excess = max(local_profile_excess, local_route_excess)
             account_only_excess = max(0, account_excess - local_capacity_excess)
+            # A late tune to this exact upstream can displace an existing
+            # viewer even below the limit, including on unlimited profiles.
+            source = getattr(profile, 'probe_source', None)
+            same_stream = (
+                source is not None and context is not None
+                and source.in_use(context, route_members(reservation_route_key) | {profile_id})
+            )
             should_preempt = (
-                profile_excess > 0
+                same_stream
+                or profile_excess > 0
                 or reservation_route_excess > 0
                 or account_only_excess > 0
             )
@@ -2541,11 +2598,10 @@ class SmartStreamScheduler:
                 return 'active_viewers'
         return reason or 'provider_capacity'
 
-    @staticmethod
-    def _is_internal_capacity_wait(reason: str) -> bool:
-        """Reasons caused by StreamFlow's own scheduler should wait for completion."""
-        return reason in {'checking_capacity', 'global_worker_limit', 'provider_capacity'}
-    
+    # Loop probes share this classification when waiting for a sibling
+    # preflight's account or profile reservation.
+    _is_internal_capacity_wait = staticmethod(is_internal_capacity_wait)
+
     def check_streams_with_limits(
         self,
         streams: List[Dict[str, Any]],
@@ -2606,18 +2662,18 @@ class SmartStreamScheduler:
         for account_id, account_streams in account_groups.items():
             limit = self.account_limiter.get_account_limit(account_id) if account_id else 0
             limit_str = "unlimited" if limit == 0 else str(limit)
-            logger.info(f"  Account {account_id}: {len(account_streams)} streams, limit={limit_str}")
+            logger.info(f"  Account {account_id}: {len(account_streams)} streams, aggregate limit={limit_str}")
 
         # Account-wise round-robin keeps the scheduler from filling every
         # coordination worker with the same saturated provider before reaching
         # streams from providers that still have free capacity.
         scheduled_streams = []
-        round_robin_groups = {account_id: list(account_streams) for account_id, account_streams in account_groups.items()}
+        round_robin_groups = {account_id: deque(account_streams) for account_id, account_streams in account_groups.items()}
         while round_robin_groups:
             for account_id in list(round_robin_groups.keys()):
                 account_streams = round_robin_groups[account_id]
                 if account_streams:
-                    scheduled_streams.append(account_streams.pop(0))
+                    scheduled_streams.append(account_streams.popleft())
                 if not account_streams:
                     del round_robin_groups[account_id]
         
@@ -2648,6 +2704,10 @@ class SmartStreamScheduler:
             self.global_limit,
         )
 
+        # Only admission to a real probe triggers notifications on release.
+        # Failed tentative reservations would otherwise wake one another.
+        global_signal = SlotSignal()
+        account_signals = {account_id: SlotSignal() for account_id in account_groups}
         with ThreadPoolExecutor(max_workers=worker_count) as executor:
             futures: Dict[Future, Dict[str, Any]] = {}
             
@@ -2669,12 +2729,14 @@ class SmartStreamScheduler:
                         'active_viewers': 'quota_consumed_by_active_viewers',
                         'shadow_watchers': 'shadow_watcher_capacity',
                         'viewer_preempted': 'viewer_preempted',
+                        'stream_in_use': 'stream_in_use',
                         'profile_url_incompatible': 'profile_url_incompatible',
                         'provider_profile_unavailable': 'provider_profile_unavailable',
                         'provider_profile_not_allowed': 'provider_profile_not_allowed',
                         'provider_permissions_unverified': 'provider_permissions_unverified',
                     }.get(reason_detail, 'provider_capacity_unavailable')
                     return {
+                        **cached_stats,
                         'stream_id': stream['id'],
                         'stream_name': stream.get('name', 'Unknown'),
                         'stream_url': stream.get('url', ''),
@@ -2683,47 +2745,25 @@ class SmartStreamScheduler:
                         'provider_limit_skipped': True,
                         'skipped_reason': skipped_reason,
                         'reason_detail': reason_detail,
-                        **cached_stats,
                     }
 
-                def check_stream_can_run() -> tuple[bool, Optional[str]]:
-                    if not account_id or not self.account_limiter.udi_manager:
-                        return (True, None)
+                account_signal = account_signals[account_id]
+                submitted_at = time.monotonic()
 
-                    checker = getattr(self.account_limiter.udi_manager, 'check_stream_can_run', None)
-                    if not callable(checker):
-                        return (True, None)
-
-                    try:
-                        result = checker(stream)
-                    except Exception as e:
-                        logger.warning(f"Could not check provider profile capacity for stream {stream['id']}: {e}")
-                        return (True, None)
-
-                    if isinstance(result, tuple) and len(result) >= 2:
-                        return (bool(result[0]), result[1])
-
-                    return (True, None)
-
-                def wrapped_check(preempted_for_viewer: bool = False):
-                    """Wrapper that waits for provider capacity without consuming probe slots."""
+                def wrapped_check():
+                    """One worker owns admission, retries and a single terminal transition."""
+                    timing = ProbeAdmission(submitted_at, provider_wait_timeout)
                     result = None
                     acquired_account = False
                     acquired_profile = None
                     acquired_stream_url = None
                     acquired_global = False
-                    wait_started = time.monotonic()
-                    wait_recorded = False
-                    wait_reason = None
-                    retrying_after_preempt = False
+                    last_reason = None
                     preemption_token = object()
                     preemption_claimed = False
 
                     def release_current_reservation():
                         nonlocal acquired_global, acquired_profile, acquired_stream_url, acquired_account
-                        if acquired_global:
-                            global_probe_slots.release()
-                            acquired_global = False
                         if acquired_profile:
                             self.account_limiter.release_profile(acquired_profile)
                             acquired_profile = None
@@ -2731,9 +2771,14 @@ class SmartStreamScheduler:
                         if acquired_account:
                             self.account_limiter.release(account_id)
                             acquired_account = False
+                        if acquired_global:
+                            global_probe_slots.release()
+                            acquired_global = False
+                            global_signal.release()
+                            account_signal.release()
 
                     def final_wait_reason(reason: str) -> str:
-                        if preempted_for_viewer and reason == 'active_viewers':
+                        if timing.preemptions and reason == 'active_viewers':
                             return 'viewer_preempted'
                         return reason
 
@@ -2757,6 +2802,17 @@ class SmartStreamScheduler:
                                 timeout=0,
                             )
                             if not acquired_account:
+                                # A full account never reaches profile selection.
+                                # Avoid waiting through the provider timeout for
+                                # a source that is already being served.
+                                if start_reason in ('active_viewers', 'shadow_watchers', 'provider_capacity'):
+                                    playing = getattr(self.account_limiter.udi_manager, 'get_playing_stream_ids', None)
+                                    if callable(playing):
+                                        try:
+                                            if _strict_positive_id(stream.get('id')) in playing():
+                                                return False, 'stream_in_use', None
+                                        except Exception as exc:
+                                            logger.debug("Playing stream lookup unavailable (%s)", type(exc).__name__)
                                 return False, start_reason, None
 
                             (
@@ -2809,7 +2865,7 @@ class SmartStreamScheduler:
                                 return False, 'aborted', None
                             return True, None, None
 
-                    def finalize_completion():
+                    def finalize_completion(admission):
                         """Release capacity and publish the matching terminal row atomically."""
                         nonlocal completed_count
 
@@ -2836,14 +2892,13 @@ class SmartStreamScheduler:
                             with lock:
                                 if completion_result is not None:
                                     results.append(completion_result)
-                                elif not retrying_after_preempt and not (
-                                    abort_event and abort_event.is_set()
-                                ):
+                                elif not (abort_event and abort_event.is_set()):
                                     completion_result = {
                                         'stream_id': stream['id'],
                                         'stream_name': stream.get('name', 'Unknown'),
                                         'stream_url': stream.get('url', ''),
                                         'status': 'ERROR',
+                                        'provider_check': admission,
                                         'resolution': '0x0',
                                         'bitrate_kbps': 0,
                                         'fps': 0,
@@ -2862,15 +2917,12 @@ class SmartStreamScheduler:
 
                                 if completion_result is not None:
                                     completed_count += 1
-                                    current_completed = completed_count
-                                else:
-                                    current_completed = completed_count
+                                current_completed = completed_count
 
-                            if not retrying_after_preempt:
-                                logger.debug(
-                                    f"Completed {current_completed}/{total_streams}: "
-                                    f"Stream {stream['id']} - {stream.get('name', 'Unknown')}"
-                                )
+                            logger.debug(
+                                f"Completed {current_completed}/{total_streams}: "
+                                f"Stream {stream['id']} - {stream.get('name', 'Unknown')}"
+                            )
 
                             if progress_callback and completion_result is not None:
                                 try:
@@ -2886,142 +2938,111 @@ class SmartStreamScheduler:
                                         e,
                                     )
 
-                    try:
-                        while True:
-                            if abort_event and abort_event.is_set():
-                                logger.info("Abort requested while waiting for provider capacity")
-                                return None
+                    def publish_wait(reason):
+                        nonlocal last_reason
+                        if defer_callback and reason != last_reason:
+                            with lock:
+                                defer_callback(stream, reason)
+                        last_reason = reason
 
-                            # reserve_profile_for_stream_with_url is the
-                            # authoritative capacity and route check. Calling the
-                            # older UDI pre-check first can hide an incompatible
-                            # rewrite behind a generic capacity response.
-                            can_run, reason = (True, None)
-
-                            if can_run:
-                                started, reason, immediate_result = try_start_probe()
-                                if immediate_result is not None:
-                                    result = immediate_result
-                                    return result
-                                if started:
-                                    break
-                                if reason == 'aborted':
-                                    return None
-
-                            wait_reason = self._normalize_wait_reason(reason)
-                            if defer_callback:
-                                try:
-                                    with capacity_transition_context():
-                                        with lock:
-                                            defer_callback(stream, wait_reason)
-                                except Exception as e:
-                                    logger.error(f"Error in defer_callback for stream {stream['id']}: {e}")
-                                    raise
-
-                            if wait_reason in {
-                                'profile_url_incompatible',
-                                'provider_profile_unavailable',
-                            }:
-                                result = provider_wait_result(wait_reason)
-                                return result
-
-                            if (
-                                provider_wait_timeout is not None
-                                and not self._is_internal_capacity_wait(wait_reason)
-                            ):
-                                elapsed = time.monotonic() - wait_started
-                                if elapsed >= provider_wait_timeout:
-                                    logger.warning(
-                                        f"Provider capacity wait timed out for stream {stream['id']} "
-                                        f"after {elapsed:.1f}s: {wait_reason}"
-                                    )
-                                    result = provider_wait_result(final_wait_reason(wait_reason))
-                                    return result
-
-                            time.sleep(0.5)
-
-                        if abort_event and abort_event.is_set():
-                            return None
-
-                        # The URL was resolved while reserving this exact profile.
-                        # Never transform again here: doing so could reselect or
-                        # fall back to another credential after capacity was taken.
-                        stream_url = acquired_stream_url
-                        if not isinstance(stream_url, str) or not stream_url:
-                            logger.error(
-                                "Reserved profile for stream %s without a usable URL",
-                                stream.get('id'),
-                            )
-                            result = provider_wait_result('profile_url_incompatible')
-                            return result
-
+                    def run_probe():
                         preempt_logged = False
+                        attempt_token = preemption_token
+                        attempt_profile = acquired_profile
 
                         def preempt_check() -> bool:
                             nonlocal preempt_logged, preemption_claimed
+                            if attempt_token is not preemption_token:
+                                return True
                             should_preempt = self.account_limiter.should_preempt_profile_for_viewer(
-                                acquired_profile,
+                                attempt_profile,
                                 account_id=account_id,
-                                reservation_token=preemption_token,
+                                reservation_token=attempt_token,
                             )
                             if should_preempt:
                                 preemption_claimed = True
-                            if should_preempt and not preempt_logged:
-                                preempt_logged = True
-                                logger.info(
-                                    "Preempting stream check for stream %s because active viewer capacity is needed",
-                                    stream.get('id'),
-                                )
+                                if not preempt_logged:
+                                    preempt_logged = True
+                                    logger.info("Yielding stream %s to an active viewer", stream.get('id'))
                             return should_preempt
 
                         runtime_params = dict(check_params)
                         if acquired_profile or account_id is not None:
                             runtime_params['preempt_check'] = preempt_check
-
-                        provider_wait = time.monotonic() - wait_started
-                        STREAM_OPERATION_TIMINGS.record('provider_wait', provider_wait)
-                        wait_recorded = True
+                        timing.start_probe()
                         with STREAM_OPERATION_TIMINGS.measure('analysis'):
-                            result = check_function(
-                                stream_url=stream_url,
+                            return check_function(
+                                stream_url=acquired_stream_url,
                                 stream_id=stream['id'],
                                 stream_name=stream.get('name', 'Unknown'),
                                 **runtime_params
                             )
-                        if isinstance(result, dict):
-                            if "provider_check" in result:
-                                result["provider_check"]["wait_s"] = round(provider_wait, 3)
-                            # Credential-rewritten URLs are probe-only. Persisted,
-                            # returned, and callback-visible results must retain
-                            # the canonical raw URL associated with the stream.
-                            result['stream_url'] = stream.get('url', '')
-                        if isinstance(result, dict) and result.get('preempted'):
-                            logger.info(
-                                "Retrying stream check for stream %s after viewer preemption",
-                                stream.get('id'),
-                            )
-                            result = None
-                            wait_reason = 'viewer_preempted'
-                            with capacity_transition_context():
-                                release_current_reservation()
-                                release_current_preemption_claim()
-                                if defer_callback:
-                                    try:
-                                        with lock:
-                                            defer_callback(stream, wait_reason)
-                                    except Exception as e:
-                                        logger.error(f"Error in defer_callback for stream {stream['id']}: {e}")
-                                        raise
-                            retrying_after_preempt = True
-                            return wrapped_check(preempted_for_viewer=True)
-                        return result
+
+                    try:
+                        while True:
+                            if abort_event and abort_event.is_set():
+                                return None
+                            signals = {
+                                'checking_capacity': (account_signal, account_signal.snapshot()),
+                                'global_worker_limit': (global_signal, global_signal.snapshot()),
+                            }
+                            attempt_started = time.monotonic()
+                            started, reason, immediate_result = try_start_probe()
+                            if immediate_result is not None:
+                                result = immediate_result
+                                return result
+                            if reason == 'aborted' or (abort_event and abort_event.is_set()):
+                                return None
+                            if started:
+                                last_reason = None
+                                result = run_probe()
+                                if not isinstance(result, dict):
+                                    return result
+                                # Resolved credentials never leave the worker.
+                                result['stream_url'] = stream.get('url', '')
+                                if not result.get('preempted'):
+                                    return result
+                                result = None
+                                wait_reason = 'viewer_preempted'
+                                attempt_started = timing.interrupted()
+                                with capacity_transition_context():
+                                    release_current_reservation()
+                                    release_current_preemption_claim()
+                                    preemption_token = object()
+                                    publish_wait(wait_reason)
+                            else:
+                                wait_reason = self._normalize_wait_reason(reason)
+                                with capacity_transition_context():
+                                    publish_wait(wait_reason)
+                                if wait_reason in {
+                                    'stream_in_use', 'profile_url_incompatible',
+                                    'provider_profile_unavailable',
+                                }:
+                                    result = provider_wait_result(wait_reason)
+                                    return result
+
+                            if abort_event and abort_event.is_set():
+                                return None
+                            if not timing.wait_for_retry(wait_reason, attempt_started, signals):
+                                if abort_event and abort_event.is_set():
+                                    return None
+                                logger.warning(
+                                    "External capacity wait timed out for stream %s after %.1fs",
+                                    stream['id'], timing.external_seconds,
+                                )
+                                result = provider_wait_result(final_wait_reason(wait_reason))
+                                return result
                     finally:
-                        if not wait_recorded:
-                            provider_wait = time.monotonic() - wait_started
-                            STREAM_OPERATION_TIMINGS.record('provider_wait', provider_wait)
-                            if isinstance(result, dict) and result.get('provider_limit_skipped'):
-                                result['provider_wait_s'] = round(provider_wait, 3)
-                        finalize_completion()
+                        admission = timing.finish(_strict_positive_id(account_id))
+                        STREAM_OPERATION_TIMINGS.record('provider_wait', timing.wait_seconds)
+                        if isinstance(result, dict):
+                            if result.get('provider_limit_skipped'):
+                                # Cached measurements may belong to a prior run.
+                                result['provider_wait_s'] = admission['wait_s']
+                                result['provider_check'] = admission
+                            elif isinstance(result.get('provider_check'), dict):
+                                result['provider_check'] = {**result['provider_check'], **admission}
+                        finalize_completion(admission)
 
                 # Submit to executor
                 future = executor.submit(wrapped_check)

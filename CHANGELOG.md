@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.11.0] - 2026-12-22
+
+This release improves playback protection during Quality Checks and supports Dispatcharr 0.35.0. Feeds that start with a blank picture can recover their score once the broadcast begins.
+
+### Upgrade from 2.10.0
+
+- Let active checks finish and back up `/app/data`. Keep your volume and device mappings. Normal startup requires a nonzero `PUID`.
+- Pull `ghcr.io/krinkuto11/streamflow:latest` or pin `ghcr.io/krinkuto11/streamflow:2.11.0`. The built-in healthcheck follows `API_PORT`. Existing Compose checks using curl on port 5000 remain supported.
+- Keep your Dispatcharr administrator connection so StreamFlow can read provider login settings. See the [2.11.0 upgrade guide](https://github.com/krinkuto11/streamflow/blob/2.11.0/docs/release-2.11.0.md) for setup and migration details.
+
+### Playback and Quality Checks
+
+- **Active viewers** ([#596](https://github.com/krinkuto11/streamflow/pull/596)). Checks protect sources already in use across channels, prefer idle logins and respect provider profile limits. Teamarr preflight uses the same safeguards.
+- **Sports feeds and recovery** ([#611](https://github.com/krinkuto11/streamflow/pull/611)). Under **Settings → Profiles → Edit profile → Stream Checking**, turn off **Remove Dead Streams From Channel** to keep failed feeds. After kickoff, run a fresh check. A retained feed that passes regains its score even with **Allow Automatic Revive** off. Stream limits and the separate removal rule for confirmed silence still apply.
+- **Stream order**. Exact ranking ties keep the previous channel order. The Changelog shows the recorded order. Validation skips stale assignment changes.
+- **Check timings**. Open a run in **Changelog** and expand **Quality check timings** to review measured and skipped streams, retries and waits for provider capacity. Sort playback history by **Last start** to see recent sessions first.
+- **Bitrate measurement** ([#609](https://github.com/krinkuto11/streamflow/pull/609)). A timeout releases the slot sooner by avoiding a duplicate copy attempt. Configured follow-up checks still run. Visual checks retain hardware decoding and CPU fallback.
+- **Dispatcharr 0.35.0**. StreamFlow reads current statistics in batches before saving measurements to preserve external values such as the join buffer. Partial checks leave unmeasured sources' stored statistics intact.
+
+### Channel management and maintenance
+
+- Use **Delete Selected** to remove only the chosen shared patterns across channels. Concurrent edits are reported and skipped. Unselected rules keep their order.
+- Incremental inventory refreshes validate additions and removals. A new index speeds up dead-stream history lookups.
+- The runtime includes FFmpeg 9.1 with maintenance patches and scaler regression tests, SRT 1.5.7 and libass 0.17.5. Builds publish package reports for AMD64 and ARM64.
+- Container images omit the optional Pillow ImageMath extension affected by [CVE-2026-137940](https://github.com/python-pillow/Pillow/security/advisories/GHSA-rr9w-vmjp-9cg9). For pip installations, follow the [standalone instructions](https://github.com/krinkuto11/streamflow/blob/2.11.0/docs/dependency-management.md#pillow-1300-runtime-mitigation).
+
+[Full comparison with 2.10.0](https://github.com/krinkuto11/streamflow/compare/2.10.0...2.11.0)
+
 ## [2.10.0] - 2026-12-19
 
 You can keep one schedule and choose how deeply to check each provider. This release also adds audio checks, makes ranking decisions easier to understand and shows when Shadow Monitor runs out of capacity. The changes below are relative to **2.9.0**.

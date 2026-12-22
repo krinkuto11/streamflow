@@ -49,6 +49,11 @@ class TestUDICacheSyncAfterStatsUpdate(unittest.TestCase):
             }
         }
         mock_udi.get_stream_by_id.return_value = existing_stream_data.copy()
+        mock_udi.fetcher.base_url = mock_base_url.return_value
+        mock_udi.fetcher.fetch_streams_by_ids.return_value = [{
+            'id': 123,
+            'stream_stats': {**existing_stream_data['stream_stats'], 'join_prebuffer_seconds': 4.375},
+        }]
         mock_get_udi.return_value = mock_udi
         
         # Setup PATCH mock
@@ -74,12 +79,14 @@ class TestUDICacheSyncAfterStatsUpdate(unittest.TestCase):
         # Verify the result was successful
         self.assertTrue(result, "Stats update should succeed")
         
+        mock_udi.fetcher.fetch_streams_by_ids.assert_called_once_with([123])
         # Verify PATCH was called with merged stats
         mock_patch.assert_called_once()
         patch_call_args = mock_patch.call_args
         patch_payload = patch_call_args[0][1]  # Second argument is the payload
         
         expected_stats = {
+            'join_prebuffer_seconds': 4.375,
             'resolution': '1920x1080',
             'source_fps': 30,
             'video_codec': 'h265',
@@ -122,6 +129,8 @@ class TestUDICacheSyncAfterStatsUpdate(unittest.TestCase):
             'stream_stats': {}
         }
         mock_udi.get_stream_by_id.return_value = existing_stream_data.copy()
+        mock_udi.fetcher.base_url = mock_base_url.return_value
+        mock_udi.fetcher.fetch_streams_by_ids.return_value = [existing_stream_data]
         mock_get_udi.return_value = mock_udi
         
         # Setup PATCH mock to fail
@@ -143,6 +152,7 @@ class TestUDICacheSyncAfterStatsUpdate(unittest.TestCase):
         # Verify the result was failure
         self.assertFalse(result, "Stats update should fail when PATCH fails")
         
+        mock_patch.assert_called_once()
         # Verify UDI cache was NOT updated
         mock_udi.update_stream.assert_not_called()
     
@@ -164,6 +174,8 @@ class TestUDICacheSyncAfterStatsUpdate(unittest.TestCase):
             'stream_stats': json.dumps({'resolution': '1280x720'})  # JSON string
         }
         mock_udi.get_stream_by_id.return_value = existing_stream_data.copy()
+        mock_udi.fetcher.base_url = mock_base_url.return_value
+        mock_udi.fetcher.fetch_streams_by_ids.return_value = [existing_stream_data]
         mock_get_udi.return_value = mock_udi
         
         # Setup PATCH mock

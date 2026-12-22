@@ -795,11 +795,12 @@ class TestUDIManager(unittest.TestCase):
         })
 
         with patch('apps.database.manager.get_db_manager', return_value=fake_db):
-            channels, count = self.manager._rehydrate_managed_hidden_channels([
+            channels, count, deleted = self.manager._rehydrate_managed_hidden_channels([
                 {'id': 1, 'name': 'Visible Channel'},
             ])
 
         self.assertEqual(count, 1)
+        self.assertEqual(deleted, set())
         self.assertEqual({channel['id'] for channel in channels}, {1, 42})
         self.manager.fetcher.fetch_channels_by_ids.assert_called_once_with([42])
 

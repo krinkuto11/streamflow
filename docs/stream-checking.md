@@ -21,8 +21,10 @@ even when a channel has streams from several accounts.
 - **Custom** lets each switch inherit its current setting or turn on or off.
   Leave the sample length, timeout and retry count empty to inherit them.
   Choose CPU only or the configured accelerator for individual accounts.
-  A serial bitrate recheck uses the same duration, timeout and hardware choice
-  without repeating visual or audio analysis.
+  A serial bitrate recheck uses the same duration and timeout without repeating
+  visual or audio analysis. The initial bitrate measurement and its recheck
+  copy video packets. They do not start a second copy when hardware fallback
+  is enabled. Video decoding for visual checks still uses the selected device.
 
 Assignments follow Dispatcharr M3U account IDs. Renaming a provider keeps its
 settings. New accounts inherit Standard. Remove unavailable entries in the
@@ -172,9 +174,9 @@ result with the currently selected profile. Teamarr preflight requires
 positive evidence of audio before reusing a successful check for this profile.
 
 To keep flagged streams at the end of the channel, turn off **Remove Dead
-Streams From Channel**. With **Allow Automatic Revive** enabled, a fresh
-check can restore their rank once audio returns. If removal is enabled,
-flagged streams follow the same removal policy as other failed streams.
+Streams From Channel**. A retained stream can regain its rank when a fresh
+check confirms audio has returned, even with **Allow Automatic Revive** off.
+If removal is enabled, flagged streams follow the normal removal policy.
 
 Blank and freeze detection use a separate visual probe. They can run
 independently of the audio checks.
@@ -272,6 +274,30 @@ Current Progress (active run) -> Stream Progress Tracking -> Status/reason` or
 `GET /api/stream-checker/progress -> streams_detail[].reason_detail|skipped_reason`
 before changing limits.
 
+An active upstream can temporarily have no listed clients. It still occupies
+a slot. A full account in this state reports `provider_capacity` and uses the
+same external wait budget as viewers and Shadow watchers. A viewer interrupting
+a probe releases its reservations and lets it try a free sibling immediately.
+Further interruptions share the remaining wait budget. A timeout preserves
+prior measurements and leaves the stream eligible for the next check.
+Waiting for StreamFlow's own checks or global probe slots does not spend this
+budget. A local slot release wakes a waiter and all limits are checked again.
+
+Run details include the following per-source `provider_check` fields.
+
+- `queue_s` measures submission to worker start. `wait_s` measures total time
+  admitting the worker to a probe, including reservations and repeat attempts.
+- `wait_reasons_s` groups failed attempts and delays by reason. Successful
+  reservation overhead is included only in the total. `checking_capacity`
+  and `global_worker_limit` identify internal contention.
+- `preemptions` counts viewer interruptions. `preempted_s` measures discarded
+  probe time separately from the final `analysis_s`. Serial bitrate retries
+  use the same timing fields prefixed with `recheck_` and `recheck_s` for analysis.
+- A cached score retained on timeout carries `from_cache` and
+  `provider_limit_skipped` on its row. Unmeasured skips appear in
+  `skipped_streams`. Checks omitted from the ranking by profile limits keep
+  their timing in `filtered_provider_checks`. Concurrent waits overlap.
+
 The matrix is visible during an active run at `Stream Checker -> Current
 Progress (active run) -> Profile Matrix (expand)`; its API source is `GET
 /api/stream-checker/progress -> provider_progress[].profile_slots[]`.
@@ -306,7 +332,12 @@ Streams that fail the active profile's checks receive a score of zero. For examp
 
 With **Remove Dead Streams From Channel** off, failed streams can fill spare slots after the passing streams. The provider cap still prefers a mix of providers among passing streams. Turning removal on drops failed streams from the channel. Active-viewer protection continues to reserve streams that are in use.
 
-If `allow_revive: true` is set in the profile, dead streams are re-checked on each run and restored to the channel if they pass.
+Under **Settings → Profiles → Edit profile → Stream Checking**, use the two controls independently.
+
+- With **Remove Dead Streams From Channel** off, a stream still assigned to the channel regains normal scoring and ranking as soon as it passes a fresh, complete check. This works with **Allow Automatic Revive** on or off. A cached result or a skipped check cannot clear its previous failure.
+- **Allow Automatic Revive** lets Stream Matching reconsider a previously failed source. When removal is on, this option also lets a new successful check clear a tracked failure. A source removed for confirmed silence needs a conclusive check with sound under the silence policy.
+
+For a sports feed that shows a blank picture before kickoff, keep the stream assigned and run another check after the broadcast starts. A check before kickoff cannot predict when the signal will return.
 
 ---
 

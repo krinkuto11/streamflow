@@ -24,6 +24,7 @@ Usage:
 """
 
 import copy
+import hashlib
 import json
 import os
 import threading
@@ -33,7 +34,7 @@ from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional, Any, Set, Tuple
+from typing import Dict, Iterator, List, Optional, Any, Set, Tuple
 
 from apps.udi.fetcher import (
     UDIFetcher,
@@ -44,6 +45,11 @@ from apps.udi.fetcher import (
     ProxyStatusTransportError,
 )
 from apps.udi.channel_metadata import ChannelMetadataMixin
+from apps.udi.delta import (
+    Changes, FullRefreshGuard, IncompleteDelta, merge_channels,
+    read_additions, read_inventory, verify_hidden_deletions,
+)
+from apps.udi.indexes import ChannelIndexes, StreamIndexes
 from apps.core.monitoring_channels import index_channels
 from apps.core.request_coalescing import SingleFlight
 from apps.udi.cache import UDICache
@@ -93,6 +99,27 @@ def _normalize_udi_identifier(value: Any) -> Optional[Any]:
         return int(value)
     except (TypeError, ValueError):
         return value
+
+
+def _proxy_stream_ids(status: Dict[str, Any]) -> Set[int]:
+    """Read stream identities from current and legacy proxy payloads, excluding channel IDs."""
+    ids = set()
+
+    def collect(value: Any) -> None:
+        if isinstance(value, dict):
+            collect(value.get('stream_id'))
+            collect(value.get('id'))
+        elif isinstance(value, (list, tuple, set)):
+            for item in value:
+                collect(item)
+        elif isinstance(value, (int, str)) and not isinstance(value, bool):
+            stream_id = _safe_positive_int(value)
+            if stream_id:
+                ids.add(stream_id)
+
+    for key in ('stream_id', 'stream', 'streams', 'active_streams', 'current_stream', 'current_stream_id'):
+        collect(status.get(key))
+    return ids
 
 
 def _strict_active_proxy_profile_id(value: Any) -> Optional[int]:
@@ -200,6 +227,10 @@ class UDIManager(ChannelMetadataMixin):
     # dynamically-created Mock attribute before relying on lease semantics.
     supports_account_authority_lease = True
     supports_provider_profile_access = True
+
+    # Metadata-only instances can publish rows before any full refresh. The
+    # first write under the instance lock creates its own revision counter.
+    _inventory_revision = 0
     
     def __init__(self):
         """Initialize the UDI Manager (pure in-memory, no local persistence)."""
@@ -232,6 +263,11 @@ class UDIManager(ChannelMetadataMixin):
         # Re-entrant because account-authority leases deliberately keep this
         # lock held while consumers may perform read-only UDI helper calls.
         self._lock = threading.RLock()
+        self._delta_error: Optional[str] = None
+        self._last_inventory_sync: Optional[datetime] = None
+        self._watcher_marker_lock = threading.Lock()
+        self._watcher_marker_signature = None
+        self._watcher_marker = SHADOW_MONITOR_DEFAULT_USER_AGENT
         self._channel_reads = SingleFlight()
         self._metadata_reads = SingleFlight()
         self._refresh_thread = None
@@ -504,26 +540,33 @@ class UDIManager(ChannelMetadataMixin):
         with self._lock:
             self._build_indexes_locked()
 
+    def _publish_inventory_locked(self, *, channels=None, streams=None) -> None:
+        """Swap only changed bundles. All local inventory writers advance the revision."""
+        if streams is not None:
+            self._streams_cache = streams.rows
+            self._streams_by_id = streams.by_id
+            self._streams_by_url = streams.by_url
+            self._valid_stream_ids = streams.valid_ids
+            self._streams_by_account_id = streams.by_account
+            self._stream_account_id = streams.accounts
+            self._has_custom_streams = streams.has_custom
+        if channels is not None:
+            self._channels_cache = channels.rows
+            self._channels_by_id = channels.by_id
+            self._channels_by_group_id = channels.by_group
+            self._monitoring_channels = None
+        if channels is not None or streams is not None:
+            self._inventory_revision += 1
+
     def _build_indexes_locked(self) -> None:
-        """Build index caches while ``self._lock`` is held by the caller."""
-        self._monitoring_channels = None
-        self._channels_by_id = {ch.get('id'): ch for ch in self._channels_cache if ch.get('id') is not None}
-        self._streams_by_id = {st.get('id'): st for st in self._streams_cache if st.get('id') is not None}
-        self._streams_by_url = {st.get('url'): st for st in self._streams_cache if st.get('url')}
-        self._valid_stream_ids = set(self._streams_by_id.keys())
+        """Build index caches while holding the UDI state lock."""
+        self._publish_inventory_locked(
+            channels=ChannelIndexes.build(self._channels_cache),
+            streams=StreamIndexes.build(self._streams_cache, self._get_stream_m3u_account_id),
+        )
         self._profiles_by_id = {p.get('id'): p for p in self._channel_profiles_cache if p.get('id') is not None}
         self._channel_groups_by_id = {g.get('id'): g for g in self._channel_groups_cache if g.get('id') is not None}
         self._logos_by_id = {lo.get('id'): lo for lo in self._logos_cache if lo.get('id') is not None}
-
-        # account_id -> [stream, ...] and stream_id -> account_id
-        self._streams_by_account_id = {}
-        self._stream_account_id = {}
-        for st in self._streams_cache:
-            sid = st.get('id')
-            aid = self._get_stream_m3u_account_id(st)
-            if sid is not None and aid is not None:
-                self._stream_account_id[sid] = aid
-                self._streams_by_account_id.setdefault(aid, []).append(st)
 
         # profile_id -> account_id (profiles are nested inside m3u_accounts).
         current_profile_to_account_id = {}
@@ -538,17 +581,9 @@ class UDIManager(ChannelMetadataMixin):
                         current_profile_to_account_id[pid] = aid
         self._remember_profile_account_mappings(current_profile_to_account_id)
 
-        self._has_custom_streams = any(st.get('is_custom', False) for st in self._streams_cache)
-
         self._m3u_accounts_by_id = {
             a.get('id'): a for a in self._m3u_accounts_cache if a.get('id') is not None
         }
-
-        self._channels_by_group_id = {}
-        for ch in self._channels_cache:
-            gid = ch.get('channel_group_id')
-            if gid is not None:
-                self._channels_by_group_id.setdefault(gid, []).append(ch)
 
     @staticmethod
     def _extract_managed_hidden_channel_ids(state: Any) -> Set[int]:
@@ -612,7 +647,8 @@ class UDIManager(ChannelMetadataMixin):
     def _rehydrate_managed_hidden_channels(
         self,
         channels: List[Dict[str, Any]],
-    ) -> Tuple[List[Dict[str, Any]], int]:
+        inventory_ids: Optional[Set[int]] = None,
+    ) -> Tuple[List[Dict[str, Any]], int, Set[int]]:
         """Keep StreamFlow-hidden Dispatcharr channels in UDI even when list APIs hide them.
 
         Dispatcharr's normal channel list and ids endpoints can omit channels
@@ -621,42 +657,30 @@ class UDIManager(ChannelMetadataMixin):
         """
         managed_ids = self._get_managed_hidden_channel_ids()
         if not managed_ids:
-            return channels, 0
+            return channels, 0, set()
 
         cached_ids = {
             channel.get("id")
             for channel in channels
             if channel.get("id") is not None
         }
-        missing_ids = sorted(managed_ids - cached_ids)
+        missing_ids = managed_ids - cached_ids
         if not missing_ids:
-            return channels, 0
+            return channels, 0, set()
 
-        rehydrated = self.fetcher.fetch_channels_by_ids(missing_ids)
-        if not rehydrated:
-            logger.warning(
-                "UDI could not rehydrate %s StreamFlow-managed hidden channel(s): %s",
-                len(missing_ids),
-                missing_ids[:10],
-            )
-            return channels, 0
-
+        rehydrated = self.fetcher.fetch_channels_by_ids(sorted(missing_ids))
+        found = {channel.get("id") for channel in rehydrated}
+        if len(found) != len(rehydrated) or any(type(key) is not int or key not in missing_ids for key in found):
+            raise IncompleteDelta('invalid_batch')
+        deleted = missing_ids - found
+        verify_hidden_deletions(deleted, inventory_ids, getattr(rehydrated, 'not_found', ()))
         merged, changed = self._merge_channel_list_with_rehydrated(channels, rehydrated)
-        fetched_ids = {channel.get("id") for channel in rehydrated}
-        still_missing = [channel_id for channel_id in missing_ids if channel_id not in fetched_ids]
-        if still_missing:
-            logger.warning(
-                "UDI rehydrated %s StreamFlow-managed hidden channel(s); %s still missing: %s",
-                changed,
-                len(still_missing),
-                still_missing[:10],
-            )
-        else:
+        if changed:
             logger.info(
                 "UDI rehydrated %s StreamFlow-managed hidden channel(s) omitted by list APIs",
                 changed,
             )
-        return merged, changed
+        return merged, changed, deleted
 
     def _rehydrate_missing_channel_ids(
         self,
@@ -740,6 +764,14 @@ class UDIManager(ChannelMetadataMixin):
         progress['api_timing'] = self.get_api_timing_summary()
         progress['last_refresh_duration_seconds'] = round(self._last_refresh_duration_seconds, 3)
         progress['last_refresh_time'] = self._last_refresh_time.isoformat() if self._last_refresh_time else None
+        with self._lock:
+            last_sync = self._last_inventory_sync or self._last_refresh_time
+            progress['delta_sync'] = {
+                'degraded': self._delta_error is not None,
+                'reason': self._delta_error,
+                'last_success_time': last_sync.isoformat() if last_sync else None,
+                'age_seconds': max(0, int((datetime.now() - last_sync).total_seconds())) if last_sync else None,
+            }
         started_at = self._init_progress.get('started_at')
         progress['elapsed_seconds'] = round((datetime.now() - started_at).total_seconds(), 3) if started_at else None
         progress['started_at'] = started_at.isoformat() if started_at else None
@@ -1026,6 +1058,7 @@ class UDIManager(ChannelMetadataMixin):
                     with self._lock:
                         # Only add if still not in cache (could have been added by another thread)
                         if channel_id not in self._channels_by_id:
+                            self._inventory_revision += 1
                             self._channels_by_id[channel_id] = channel
                             self._channels_cache.append(channel)
                             self._monitoring_channels = None
@@ -1297,7 +1330,7 @@ class UDIManager(ChannelMetadataMixin):
 
     # === Refresh Methods ===
     
-    def refresh_all(self) -> bool:
+    def refresh_all(self, *, delta_guard: Optional[FullRefreshGuard] = None) -> bool:
         """Refresh all data from the API.
         
         Returns:
@@ -1320,6 +1353,7 @@ class UDIManager(ChannelMetadataMixin):
             self._update_init_progress(status='failed', message='Check Dispatcharr access in Settings → Connection')
             return False
 
+        busy_acquired = False
         try:
             _refresh_start = datetime.now()
 
@@ -1392,9 +1426,14 @@ class UDIManager(ChannelMetadataMixin):
                 pre_ids.get('channels') if isinstance(pre_ids, dict) else None,
                 reason="dispatcharr_ids_oracle",
             )
-            channels_result.items, rehydrated_hidden_count = self._rehydrate_managed_hidden_channels(
-                channels_result.items,
+            channels_result.items, rehydrated_hidden_count, deleted_hidden = self._rehydrate_managed_hidden_channels(
+                channels_result.items, pre_ids.get('channels'),
             )
+            # Legacy list and ID endpoints can both omit managed hidden channels.
+            # Allow the additional verified rows without weakening truncation checks.
+            if (rehydrated_hidden_count and channels_result.expected_count is not None and
+                    len(channels_result) - rehydrated_hidden_count == channels_result.expected_count):
+                channels_result.expected_count = len(channels_result)
 
             existing_channel_count = len(self._channels_cache)
             existing_stream_count = len(self._streams_cache)
@@ -1476,16 +1515,11 @@ class UDIManager(ChannelMetadataMixin):
             new_prof_chans  = profile_channels
 
             # Build every index in local scope — no readers can see these yet.
-            new_channels_by_id = {
-                ch.get('id'): ch for ch in new_channels if ch.get('id') is not None
-            }
-            new_streams_by_id = {
-                st.get('id'): st for st in new_streams if st.get('id') is not None
-            }
-            new_streams_by_url = {
-                st.get('url'): st for st in new_streams if st.get('url')
-            }
-            new_valid_stream_ids: Set[int] = set(new_streams_by_id.keys())
+            channel_indexes = ChannelIndexes.build(new_channels)
+            stream_indexes = StreamIndexes.build(new_streams, self._get_stream_m3u_account_id)
+            if delta_guard is not None and not delta_guard.matches(stream_indexes, channel_indexes, deleted_hidden):
+                self._update_init_progress(status='failed', message='Inventory changed during full sync')
+                return False
             new_profiles_by_id = {
                 p.get('id'): p for p in new_profiles if p.get('id') is not None
             }
@@ -1498,19 +1532,6 @@ class UDIManager(ChannelMetadataMixin):
             new_accounts_by_id = {
                 a.get('id'): a for a in new_accounts if a.get('id') is not None
             }
-            new_channels_by_group: Dict[int, List[Dict[str, Any]]] = {}
-            for ch in new_channels:
-                gid = ch.get('channel_group_id')
-                if gid is not None:
-                    new_channels_by_group.setdefault(gid, []).append(ch)
-            new_streams_by_account: Dict[int, List[Dict[str, Any]]] = {}
-            new_stream_account_id: Dict[int, int] = {}
-            for st in new_streams:
-                sid = st.get('id')
-                aid = self._get_stream_m3u_account_id(st)
-                if sid is not None and aid is not None:
-                    new_stream_account_id[sid] = aid
-                    new_streams_by_account.setdefault(aid, []).append(st)
             new_profile_to_account: Dict[int, int] = {}
             for account in new_accounts:
                 aid = account.get('id')
@@ -1521,7 +1542,6 @@ class UDIManager(ChannelMetadataMixin):
                         pid = profile.get('id')
                         if pid is not None:
                             new_profile_to_account[pid] = aid
-            new_has_custom = any(st.get('is_custom', False) for st in new_streams)
 
             if generation != gate.generation:
                 self._update_init_progress(status='failed', message='Dispatcharr access changed during refresh')
@@ -1529,30 +1549,28 @@ class UDIManager(ChannelMetadataMixin):
 
             # Automation is blocked only for the pointer swap — O(1) assignments.
             self.set_automation_busy()
+            busy_acquired = True
 
             with self._lock:
-                self._channels_cache          = new_channels
-                self._monitoring_channels     = None
-                self._streams_cache           = new_streams
+                if delta_guard is not None and (
+                    delta_guard.revision != self._inventory_revision or delta_guard.generation != gate.generation
+                ):
+                    self._update_init_progress(status='failed', message='Inventory changed during full sync')
+                    return False
+                self._publish_inventory_locked(channels=channel_indexes, streams=stream_indexes)
+                self._last_inventory_sync = datetime.now()
+                self._delta_error = None
                 self._channel_groups_cache    = new_groups
                 self._logos_cache             = new_logos
                 self._m3u_accounts_cache      = new_accounts
                 self._channel_profiles_cache  = new_profiles
                 self._profile_channels_cache  = new_prof_chans
 
-                self._channels_by_id          = new_channels_by_id
-                self._streams_by_id           = new_streams_by_id
-                self._streams_by_url          = new_streams_by_url
-                self._valid_stream_ids        = new_valid_stream_ids
                 self._profiles_by_id          = new_profiles_by_id
                 self._channel_groups_by_id    = new_groups_by_id
                 self._logos_by_id             = new_logos_by_id
                 self._m3u_accounts_by_id      = new_accounts_by_id
-                self._channels_by_group_id    = new_channels_by_group
-                self._streams_by_account_id   = new_streams_by_account
-                self._stream_account_id       = new_stream_account_id
                 self._remember_profile_account_mappings(new_profile_to_account)
-                self._has_custom_streams      = new_has_custom
                 self._initialized             = True
 
             now = datetime.now()
@@ -1596,210 +1614,92 @@ class UDIManager(ChannelMetadataMixin):
             return False
 
         finally:
-            self.clear_automation_busy()
+            if busy_acquired:
+                self.clear_automation_busy()
 
     def refresh_delta(self) -> bool:
-        """Incremental refresh: detect and apply stream/channel structural changes.
+        """Apply one complete structural delta, or retain the previous inventory.
 
-        Uses the /ids/ endpoints to diff Dispatcharr's current ID set against
-        the UDI cache.  Only add/delete events are handled — field-level updates
-        (e.g. a stream's URL changing) require a full refresh_all().
-
-        Falls back to refresh_all() when:
-        - The UDI is not yet network-ready (no prior live fetch)
-        - Either /ids/ endpoint is unreachable
-        - The change ratio exceeds UDI_DELTA_FALLBACK_THRESHOLD (bulk import, etc.)
-
-        Newly added streams are inserted into all stream indexes.  The embedded
-        channel.streams ID lists are NOT updated for new streams (they reflect the
-        last full refresh); use refresh_all() periodically to re-sync assignments.
-        Deleted streams ARE stripped from channel.streams lists immediately.
-
-        Returns:
-            True if the refresh succeeded (delta applied or full fallback).
+        Field edits and assignment changes are still handled by full refreshes.
+        A failed delta is retried by the next eligible background tick.
         """
-        if not self._initialized or not self._network_ready:
-            logger.info("Delta refresh: not network-ready, falling back to full refresh")
+        generation = gate.generation
+        if (not self._initialized or not self._network_ready or
+                getattr(self, '_network_generation', generation) != generation):
             return self.refresh_all()
 
-        config = get_dispatcharr_config()
-        if not config.is_configured():
-            logger.warning("Delta refresh: Dispatcharr not configured")
-            return False
+        with self._lock:
+            revision = self._inventory_revision
+            last_sync = self._last_inventory_sync
+        try:
+            if not get_dispatcharr_config().is_configured():
+                raise IncompleteDelta('not_configured')
+            return self._refresh_delta(generation, revision)
+        except IncompleteDelta as exc:
+            reason = str(exc)
+        except Exception as exc:
+            # Never include arbitrary transport errors or request URLs in status.
+            logger.warning("UDI delta failed (%s)", type(exc).__name__)
+            reason = 'refresh_failed'
 
-        logger.info("Starting delta refresh...")
+        with self._lock:
+            if self._last_inventory_sync == last_sync:
+                self._delta_error = reason
+        logger.warning("UDI retained the previous inventory (%s)", reason)
+        return False
 
-        # ---- Step 1: fetch current ID sets (two concurrent /ids/ calls) ----
-        current_ids = self.fetcher.fetch_all_ids()
-        if not current_ids:
-            logger.warning("Delta refresh: /ids/ endpoints unreachable, falling back to full refresh")
-            return self.refresh_all()
+    def _refresh_delta(self, generation: int, revision: int) -> bool:
+        inventory = read_inventory(self.fetcher)
+        protected = self._get_managed_hidden_channel_ids()
+        with self._lock:
+            if self._inventory_revision != revision or gate.generation != generation:
+                raise IncompleteDelta('inventory_changed')
+            stream_ids = self._valid_stream_ids.copy()
+            channel_ids = set(self._channels_by_id)
+            streams = self._streams_cache
+            channels = self._channels_cache
+            current_channels = self._channels_by_id
 
-        dispatcharr_stream_ids:  Set[int] = current_ids.get('streams',  set())
-        dispatcharr_channel_ids: Set[int] = current_ids.get('channels', set())
-
-        # ---- Step 2: compute delta ----
-        cached_stream_ids:  Set[int] = self._valid_stream_ids.copy()
-        cached_channel_ids: Set[int] = set(self._channels_by_id.keys())
-
-        added_stream_ids    = dispatcharr_stream_ids  - cached_stream_ids
-        deleted_stream_ids  = cached_stream_ids       - dispatcharr_stream_ids
-        added_channel_ids   = dispatcharr_channel_ids - cached_channel_ids
-        deleted_channel_ids = cached_channel_ids      - dispatcharr_channel_ids
-        managed_hidden_channel_ids = self._get_managed_hidden_channel_ids()
-        managed_hidden_deleted_ids = deleted_channel_ids & managed_hidden_channel_ids
-        missing_managed_hidden_ids = managed_hidden_channel_ids - cached_channel_ids
-        if managed_hidden_deleted_ids:
-            deleted_channel_ids -= managed_hidden_deleted_ids
-
-        stream_change_ratio  = (len(added_stream_ids)  + len(deleted_stream_ids))  / max(len(dispatcharr_stream_ids),  1)
-        channel_change_ratio = (len(added_channel_ids) + len(deleted_channel_ids)) / max(len(dispatcharr_channel_ids), 1)
-
-        logger.info(
-            f"Delta: streams +{len(added_stream_ids)} -{len(deleted_stream_ids)} "
-            f"({stream_change_ratio:.1%}), "
-            f"channels +{len(added_channel_ids)} -{len(deleted_channel_ids)} "
-            f"({channel_change_ratio:.1%})"
-        )
-
-        # ---- Step 3: fall back if the delta is too large ----
-        if (stream_change_ratio  > UDI_DELTA_FALLBACK_THRESHOLD or
-                channel_change_ratio > UDI_DELTA_FALLBACK_THRESHOLD):
-            logger.info(
-                f"Delta too large (streams {stream_change_ratio:.1%}, "
-                f"channels {channel_change_ratio:.1%}) — falling back to full refresh"
-            )
-            return self.refresh_all()
-
-        if not any([
-            added_stream_ids,
-            deleted_stream_ids,
-            added_channel_ids,
-            deleted_channel_ids,
-            managed_hidden_deleted_ids,
-            missing_managed_hidden_ids,
-        ]):
-            logger.info("Delta refresh: no structural changes detected")
+        stream_changes = Changes.between(stream_ids, inventory['streams'])
+        channel_changes = Changes.between(channel_ids, inventory['channels'], protected)
+        if max(stream_changes.ratio, channel_changes.ratio) > UDI_DELTA_FALLBACK_THRESHOLD:
+            logger.info("Large UDI delta, requesting full refresh")
+            guard = FullRefreshGuard(inventory, protected, revision, generation)
+            if not self.refresh_all(delta_guard=guard):
+                raise IncompleteDelta('full_refresh_failed')
             return True
 
-        # ---- Step 4: fetch new items — both concurrently (outside the lock) ----
-        new_streams:  List[Dict[str, Any]] = []
-        new_channels: List[Dict[str, Any]] = []
-        hidden_channel_ids_to_rehydrate = sorted(
-            (managed_hidden_deleted_ids | missing_managed_hidden_ids) - added_channel_ids
+        # Older Dispatcharr versions omit managed hidden channels from /ids/.
+        # Re-read those rows even on an otherwise idle tick.
+        additions = read_additions(
+            self.fetcher, inventory, stream_changes.added, channel_changes.added, protected,
         )
 
-        if added_stream_ids or added_channel_ids:
-            with ThreadPoolExecutor(max_workers=2) as _ex:
-                _st_future = (
-                    _ex.submit(self.fetcher.fetch_streams_by_ids, list(added_stream_ids))
-                    if added_stream_ids else None
-                )
-                _ch_future = (
-                    _ex.submit(self.fetcher.fetch_channels_by_ids, list(added_channel_ids))
-                    if added_channel_ids else None
-                )
-                if _st_future is not None:
-                    new_streams = _st_future.result()
-                    logger.info(f"Fetched {len(new_streams)}/{len(added_stream_ids)} new streams")
-                if _ch_future is not None:
-                    new_channels = _ch_future.result()
-                    logger.info(f"Fetched {len(new_channels)}/{len(added_channel_ids)} new channels")
-        if hidden_channel_ids_to_rehydrate:
-            hidden_channels = self.fetcher.fetch_channels_by_ids(hidden_channel_ids_to_rehydrate)
-            new_channels, rehydrated_hidden_count = self._merge_channel_list_with_rehydrated(
-                new_channels,
-                hidden_channels,
-            )
-            logger.info(
-                "Delta refresh rehydrated %s/%s StreamFlow-managed hidden channel(s)",
-                rehydrated_hidden_count,
-                len(hidden_channel_ids_to_rehydrate),
-            )
+        # Build once per changed entity, outside the publication lock. Existing
+        # row objects are shared read-only. A concurrent writer cancels the swap.
+        stream_indexes = None
+        channel_indexes = None
+        if additions.streams or stream_changes.removed:
+            rows = [row for row in streams if row.get('id') not in stream_changes.removed]
+            rows.extend(additions.streams.values())
+            stream_indexes = StreamIndexes.build(rows, self._get_stream_m3u_account_id)
+        removed_streams = stream_changes.removed | additions.vanished_streams
+        removed_channels = channel_changes.removed | (channel_ids & additions.deleted_hidden)
+        if (removed_channels or removed_streams or
+                any(current_channels.get(key) != row for key, row in additions.channels.items())):
+            rows = merge_channels(channels, removed_channels, additions.channels, removed_streams)
+            channel_indexes = ChannelIndexes.build(rows)
 
-        # ---- Step 5: apply delta atomically under lock ----
         with self._lock:
-            # Stream additions
-            for st in new_streams:
-                sid = st.get('id')
-                if sid is None:
-                    continue
-                self._streams_cache.append(st)
-                self._streams_by_id[sid] = st
-                if st.get('url'):
-                    self._streams_by_url[st['url']] = st
-                self._valid_stream_ids.add(sid)
-                aid = self._get_stream_m3u_account_id(st)
-                if aid is not None:
-                    self._stream_account_id[sid] = aid
-                    self._streams_by_account_id.setdefault(aid, []).append(st)
-                if st.get('is_custom'):
-                    self._has_custom_streams = True
-
-            # Stream deletions
-            if deleted_stream_ids:
-                self._streams_cache = [
-                    st for st in self._streams_cache
-                    if st.get('id') not in deleted_stream_ids
-                ]
-                for sid in deleted_stream_ids:
-                    st = self._streams_by_id.pop(sid, None)
-                    if st and st.get('url'):
-                        self._streams_by_url.pop(st['url'], None)
-                    self._valid_stream_ids.discard(sid)
-                    aid = self._stream_account_id.pop(sid, None)
-                    if aid is not None and aid in self._streams_by_account_id:
-                        self._streams_by_account_id[aid] = [
-                            s for s in self._streams_by_account_id[aid]
-                            if s.get('id') != sid
-                        ]
-                # Strip deleted IDs from channel.streams lists for cache consistency.
-                # Mutating ch['streams'] in-place is reflected in _channels_by_id
-                # automatically (both hold references to the same dict objects).
-                for ch in self._channels_cache:
-                    ch_streams = ch.get('streams')
-                    if isinstance(ch_streams, list):
-                        ch['streams'] = [s for s in ch_streams if s not in deleted_stream_ids]
-                self._has_custom_streams = any(
-                    st.get('is_custom', False) for st in self._streams_cache
-                )
-
-            # Channel additions
-            for ch in new_channels:
-                cid = ch.get('id')
-                if cid is None:
-                    continue
-                replaced = False
-                for index, cached_channel in enumerate(self._channels_cache):
-                    if cached_channel.get('id') == cid:
-                        self._channels_cache[index] = ch
-                        replaced = True
-                        break
-                if not replaced:
-                    self._channels_cache.append(ch)
-
-            # Channel deletions
-            if deleted_channel_ids:
-                for cid in deleted_channel_ids:
-                    ch = self._channels_by_id.pop(cid, None)
-                    if ch:
-                        gid = ch.get('channel_group_id')
-                        if gid is not None and gid in self._channels_by_group_id:
-                            self._channels_by_group_id[gid] = [
-                                c for c in self._channels_by_group_id[gid]
-                                if c.get('id') != cid
-                            ]
-                self._channels_cache = [
-                    ch for ch in self._channels_cache
-                    if ch.get('id') not in deleted_channel_ids
-                ]
-            self._build_indexes()
+            if self._inventory_revision != revision or gate.generation != generation:
+                raise IncompleteDelta('inventory_changed')
+            self._publish_inventory_locked(channels=channel_indexes, streams=stream_indexes)
+            self._last_inventory_sync = datetime.now()
+            self._delta_error = None
 
         logger.info(
-            f"Delta refresh complete — "
-            f"streams +{len(new_streams)} -{len(deleted_stream_ids)}, "
-            f"channels +{len(new_channels)} -{len(deleted_channel_ids)} "
-            f"(protected hidden {len(managed_hidden_deleted_ids)})"
+            "UDI delta applied, streams +%d -%d, channels fetched %d removed %d",
+            len(additions.streams), len(stream_changes.removed), len(additions.channels), len(removed_channels),
         )
         return True
 
@@ -1828,10 +1728,10 @@ class UDIManager(ChannelMetadataMixin):
                 channel_ids,
                 reason="refresh_channels_ids_oracle",
             )
-            channels, rehydrated_hidden_count = self._rehydrate_managed_hidden_channels(channels)
+            channels, rehydrated_hidden_count, _ = self._rehydrate_managed_hidden_channels(channels, channel_ids)
+            indexes = ChannelIndexes.build(channels)
             with self._lock:
-                self._channels_cache = channels
-                self._build_indexes()
+                self._publish_inventory_locked(channels=indexes)
             if rehydrated_missing_count or rehydrated_hidden_count:
                 logger.info(
                     "Channel refresh retained %s omitted channel(s), including %s StreamFlow-managed hidden channel(s)",
@@ -1896,22 +1796,9 @@ class UDIManager(ChannelMetadataMixin):
                     result.expected_count,
                 )
                 return False
+            indexes = StreamIndexes.build(result.items, self._get_stream_m3u_account_id)
             with self._lock:
-                self._streams_cache = result.items
-                self._streams_by_id = {
-                    st.get('id'): st for st in result.items if st.get('id') is not None
-                }
-                self._streams_by_url = {st.get('url'): st for st in result.items if st.get('url')}
-                self._valid_stream_ids = set(self._streams_by_id.keys())
-                self._streams_by_account_id = {}
-                self._stream_account_id = {}
-                for st in result.items:
-                    sid = st.get('id')
-                    aid = self._get_stream_m3u_account_id(st)
-                    if sid is not None and aid is not None:
-                        self._stream_account_id[sid] = aid
-                        self._streams_by_account_id.setdefault(aid, []).append(st)
-                self._has_custom_streams = any(st.get('is_custom', False) for st in result.items)
+                self._publish_inventory_locked(streams=indexes)
             self.cache.mark_refreshed('streams')
             return True
         except FetchCancelled:
@@ -2075,6 +1962,7 @@ class UDIManager(ChannelMetadataMixin):
             True if successful
         """
         with self._lock:
+            self._inventory_revision += 1
             is_new = channel_id not in self._channels_by_id
             self._monitoring_channels = None
             self._channels_by_id[channel_id] = channel_data
@@ -2100,6 +1988,7 @@ class UDIManager(ChannelMetadataMixin):
             True if successful
         """
         with self._lock:
+            self._inventory_revision += 1
             existing = self._streams_by_id.get(stream_id)
             is_new = existing is None
             incoming = dict(stream_data)
@@ -2236,6 +2125,11 @@ class UDIManager(ChannelMetadataMixin):
         clients = status.get('clients')
         if clients and len(clients) > 0:
             return True
+
+        # Summary responses may omit clients before the active state is published.
+        if state in (None, '', 'initializing', 'connecting', 'buffering', 'waiting_for_clients'):
+            if _safe_positive_int(status.get('client_count')) and _proxy_stream_ids(status):
+                return True
             
         return False
 
@@ -2262,17 +2156,25 @@ class UDIManager(ChannelMetadataMixin):
         return None
 
     def _shadow_watcher_user_agent(self) -> str:
-        """Return the configured Shadow watcher marker without importing stream services."""
-        try:
-            if SHADOW_MONITOR_CONFIG_FILE.exists():
-                with open(SHADOW_MONITOR_CONFIG_FILE, "r", encoding="utf-8") as handle:
-                    payload = json.load(handle)
-                marker = str(payload.get("watcher_user_agent") or "").strip()
-                if marker:
-                    return marker
-        except Exception as exc:
-            logger.debug("Could not read Shadow watcher user-agent config: %s", exc)
-        return SHADOW_MONITOR_DEFAULT_USER_AGENT
+        """Cache the marker for one file revision. Viewer data remains uncached here."""
+        with self._watcher_marker_lock:
+            try:
+                path = SHADOW_MONITOR_CONFIG_FILE
+                stat = path.stat()
+                signature = (path, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+                if self._watcher_marker_signature != signature:
+                    with path.open('r', encoding='utf-8') as handle:
+                        payload = json.load(handle)
+                    marker = str(payload.get('watcher_user_agent') or '').strip()
+                    self._watcher_marker = marker or SHADOW_MONITOR_DEFAULT_USER_AGENT
+                    self._watcher_marker_signature = signature
+                return self._watcher_marker
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError, AttributeError) as exc:
+                logger.debug("Could not read Shadow watcher user-agent config (%s)", type(exc).__name__)
+            self._watcher_marker_signature = None
+            return SHADOW_MONITOR_DEFAULT_USER_AGENT
 
     def _split_status_profile_usage(self, status: Dict[str, Any], watcher_marker: str) -> Dict[str, int]:
         """Split a proxy status into capacity slots, real viewers, and Shadow watchers."""
@@ -2304,6 +2206,14 @@ class UDIManager(ChannelMetadataMixin):
                 shadow_watchers += 1
             else:
                 real_viewers += 1
+
+        # Dispatcharr caps its summary client list. Count unlisted consumers
+        # conservatively while keeping known Shadow watchers separate.
+        real_viewers = max(
+            real_viewers,
+            _safe_positive_int(status.get('real_client_count')),
+            _safe_positive_int(status.get('client_count')) - shadow_watchers,
+        )
 
         return {
             # Dispatcharr's upstream state is authoritative for the provider
@@ -2494,64 +2404,40 @@ class UDIManager(ChannelMetadataMixin):
             require_authoritative=True,
         )
     
-    def _count_active_streams(self, account_id: int) -> int:
-        """Count streams with active viewers for an account.
-        
-        This method uses real-time proxy status from /proxy/ts/status to determine 
-        which streams are actually running. It correlates the m3u_profile_id from 
-        active channels to find which profiles (and their parent accounts) are in use.
-        
-        Args:
-            account_id: M3U account ID
-            
-        Returns:
-            Number of active streams for this account
-        """
-        # Get real-time proxy status
+    def _active_profile_sessions(
+        self, account_id: int,
+    ) -> Iterator[Tuple[int, Dict[str, Any], Set[int]]]:
+        """Yield one provider connection per active proxy channel for this account."""
         proxy_status = self._get_authoritative_proxy_status()
-        profile_account_owners = self._profile_account_owners()
-        normalized_account_id = _normalize_udi_identifier(account_id)
-        
-        # Count active channels that are using profiles from this account
-        active_count = 0
-        active_profiles = set()
-        
-        for channel_id_str, status in proxy_status.items():
+        owners = self._profile_account_owners()
+        account_id = _normalize_udi_identifier(account_id)
+        for status in proxy_status.values():
             if not self._is_channel_status_active(status):
                 continue
-            
-            # Get the m3u_profile_id from the proxy status
-            profile_id = _strict_active_proxy_profile_id(
-                status.get('m3u_profile_id')
-            )
+            profile_id = _strict_active_proxy_profile_id(status.get('m3u_profile_id'))
+            stream_ids = _proxy_stream_ids(status)
             if profile_id is None:
-                logger.debug(f"Channel {channel_id_str} has no m3u_profile_id in proxy status")
+                # A custom stream can lack a profile. For a known managed
+                # stream we cannot safely attribute the slot to any login.
+                with self._lock:
+                    for stream_id in stream_ids:
+                        owner = self._stream_account_id.get(stream_id)
+                        if owner is not None and owner == account_id:
+                            raise ProxyStatusPayloadError('proxy_status_active_profile_missing')
                 continue
 
             # During profile removal or ID reuse, one status can conservatively
             # consume capacity from more than one observed owner.
-            profile_account_ids = profile_account_owners.get(profile_id, set())
-            if not profile_account_ids:
-                raise ProxyStatusPayloadError(
-                    "proxy_status_active_profile_unowned"
-                )
+            account_ids = owners.get(profile_id)
+            if not account_ids:
+                raise ProxyStatusPayloadError('proxy_status_active_profile_unowned')
+            if account_id in account_ids:
+                yield profile_id, status, stream_ids
 
-            # If this profile belongs to the account we're checking, count it
-            if normalized_account_id in profile_account_ids:
-                active_count += 1
-                active_profiles.add(profile_id)
-                profile_name = status.get('m3u_profile_name', f'Profile {profile_id}')
-                logger.debug(
-                    f"Channel {channel_id_str} is using profile {profile_id} ({profile_name}) "
-                    f"from account {account_id}"
-                )
-        
-        logger.debug(
-            f"Account {account_id} has {active_count} active streams across "
-            f"{len(active_profiles)} profile(s): {sorted(active_profiles)}"
-        )
-        return active_count
-    
+    def _count_active_streams(self, account_id: int) -> int:
+        """Count upstream connections with the same authority as profile admission."""
+        return sum(1 for _ in self._active_profile_sessions(account_id))
+
     def _sum_total_viewers(self, account_id: int) -> int:
         """Sum all current_viewers for an account.
         
@@ -2717,38 +2603,12 @@ class UDIManager(ChannelMetadataMixin):
             }
             return channel_id_str in status_identifiers or bool(channel_uuid and channel_uuid in status_identifiers)
 
-        def collect_stream_ids(value: Any) -> Set[int]:
-            collected: Set[int] = set()
-            if value in (None, ''):
-                return collected
-            if isinstance(value, dict):
-                for item_key in ('stream_id', 'id'):
-                    collected.update(collect_stream_ids(value.get(item_key)))
-                return collected
-            if isinstance(value, (list, tuple, set)):
-                for item in value:
-                    collected.update(collect_stream_ids(item))
-                return collected
-            try:
-                collected.add(int(value))
-            except (TypeError, ValueError):
-                pass
-            return collected
-
         active_stream_ids: Set[int] = set()
-        stream_keys = ('stream_id', 'stream', 'streams', 'active_streams')
-        for key in candidate_keys:
-            status = proxy_status.get(key)
-            if isinstance(status, dict) and self._is_channel_status_active(status):
-                for stream_key in stream_keys:
-                    active_stream_ids.update(collect_stream_ids(status.get(stream_key)))
-
         for key, status in proxy_status.items():
             if not isinstance(status, dict):
                 continue
-            if status_matches_channel(status) and self._is_channel_status_active(status):
-                for stream_key in stream_keys:
-                    active_stream_ids.update(collect_stream_ids(status.get(stream_key)))
+            if (key in candidate_keys or status_matches_channel(status)) and self._is_channel_status_active(status):
+                active_stream_ids.update(_proxy_stream_ids(status))
 
         logger.debug(
             "Channel %s active stream IDs from proxy status: %s",
@@ -2800,69 +2660,37 @@ class UDIManager(ChannelMetadataMixin):
         logger.debug(f"Account {account_id} has {total_viewers} total viewers")
         return total_viewers
     
-    def get_active_stream_context_per_profile(self, account_id: int) -> Dict[int, Dict[str, int]]:
-        """Get active profile capacity context for an account.
+    def get_active_stream_context_per_profile(self, account_id: int) -> Dict[int, Dict[str, Any]]:
+        """Return slot counts and optional in-memory stream identities per profile.
 
-        ``active_streams`` preserves the historical slot-count semantics used
-        for profile capacity. ``real_viewer_streams`` counts those upstream slots
-        that have at least one real client, while ``real_viewers`` and
-        ``shadow_watchers`` expose downstream client counts.
-        
-        Args:
-            account_id: M3U account ID
-            
-        Returns:
-            Dictionary mapping profile_id to active stream context
+        Each proxy channel uses one upstream connection regardless of its client
+        count. The resolved upstream URL identifies exact matches. The source URL
+        only identifies aliases within the same credential route.
         """
         self._ensure_initialized()
-        
-        # Get real-time proxy status
-        proxy_status = self._get_authoritative_proxy_status()
-        profile_account_owners = self._profile_account_owners()
-        normalized_account_id = _normalize_udi_identifier(account_id)
         watcher_marker = self._shadow_watcher_user_agent()
-        
-        # Count active streams per profile
-        profile_counts: Dict[int, Dict[str, int]] = {}
-        
-        for channel_id_str, status in proxy_status.items():
-            if not self._is_channel_status_active(status):
-                continue
-            
-            # Get the m3u_profile_id from the proxy status
-            profile_id = _strict_active_proxy_profile_id(
-                status.get('m3u_profile_id')
-            )
-            if profile_id is None:
-                continue
+        profile_counts: Dict[int, Dict[str, Any]] = {}
 
-            profile_account_ids = profile_account_owners.get(profile_id, set())
-            if not profile_account_ids:
-                raise ProxyStatusPayloadError(
-                    "proxy_status_active_profile_unowned"
-                )
-            if normalized_account_id not in profile_account_ids:
-                continue
-
+        for profile_id, status, stream_ids in self._active_profile_sessions(account_id):
             usage = self._split_status_profile_usage(status, watcher_marker)
-            if usage.get("active_streams", 0) <= 0:
-                continue
+            current = profile_counts.setdefault(profile_id, {})
+            for key, count in usage.items():
+                current[key] = current.get(key, 0) + count
 
-            current = profile_counts.setdefault(
-                profile_id,
-                {
-                    "active_streams": 0,
-                    "real_viewers": 0,
-                    "real_viewer_streams": 0,
-                    "shadow_watchers": 0,
-                },
-            )
-            current["active_streams"] += usage.get("active_streams", 0)
-            current["real_viewers"] += usage.get("real_viewers", 0)
-            current["real_viewer_streams"] += usage.get("real_viewer_streams", 0)
-            current["shadow_watchers"] += usage.get("shadow_watchers", 0)
-        
-        logger.debug(f"Account {account_id} profile usage: {profile_counts}")
+            url = status.get('url')
+            if isinstance(url, str) and url:
+                current.setdefault('url_hashes', set()).add(hashlib.sha256(url.encode()).hexdigest())
+            if stream_ids:
+                current.setdefault('stream_ids', set()).update(stream_ids)
+                # Read only the local inventory. Never fetch stream data or log
+                # URLs and fingerprints while polling for viewer preemption.
+                with self._lock:
+                    for stream_id in stream_ids:
+                        source_url = self._streams_by_id.get(stream_id, {}).get('url')
+                        if isinstance(source_url, str) and source_url:
+                            current.setdefault('source_hashes', set()).add(
+                                hashlib.sha256(source_url.encode()).hexdigest()
+                            )
         return profile_counts
 
     def get_active_streams_count_per_profile(self, account_id: int) -> Dict[int, int]:
@@ -3208,11 +3036,9 @@ class UDIManager(ChannelMetadataMixin):
         playing_stream_ids = set()
         
         # proxy_status is a dict with channel_id -> status mapping
-        for channel_id_str, channel_data in proxy_status.items():
+        for channel_data in proxy_status.values():
             if self._is_channel_status_active(channel_data):
-                stream_id = channel_data.get('stream_id')
-                if stream_id:
-                    playing_stream_ids.add(stream_id)
+                playing_stream_ids.update(_proxy_stream_ids(channel_data))
         
         return playing_stream_ids
     
@@ -3265,6 +3091,7 @@ class UDIManager(ChannelMetadataMixin):
         calls don't emit stale-ID warnings.
         """
         with self._lock:
+            self._inventory_revision += 1
             self._streams_cache = []
             self._streams_by_id = {}
             self._streams_by_url = {}

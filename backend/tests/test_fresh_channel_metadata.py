@@ -48,6 +48,14 @@ def test_stable_id_source_changes_replace_indexes_and_report_drift():
     assert udi._streams_by_account_id[2] == [original_record]
 
 
+def test_metadata_only_publication_advances_only_its_own_inventory_revision():
+    first, second = manager(), manager()
+    assert first._inventory_revision == second._inventory_revision == 0
+    assert first.refresh_channel_metadata(77)['success']
+    assert first._inventory_revision > 0
+    assert second._inventory_revision == 0
+
+
 def test_partial_response_never_publishes_channel_or_streams():
     udi = manager()
     before = copy.deepcopy(udi._channels_cache)

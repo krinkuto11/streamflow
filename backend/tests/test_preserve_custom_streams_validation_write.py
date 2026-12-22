@@ -49,7 +49,8 @@ class TestValidationKeepsCustomStreamsThroughRealWrite(unittest.TestCase):
         self.manager._is_dead_stream_removal_enabled = lambda: True
 
         udi = MagicMock()
-        udi.get_channels.return_value = [CHANNEL]
+        self.channel = dict(CHANNEL, streams=[101, 102, 900])
+        udi.get_channels.return_value = [self.channel]
         udi.get_streams.return_value = STREAMS
         udi.get_channel_streams.side_effect = lambda ch_id: CHANNEL_STREAMS.get(ch_id, [])
         patch('automated_stream_manager.get_udi_manager', return_value=udi).start()
@@ -66,6 +67,10 @@ class TestValidationKeepsCustomStreamsThroughRealWrite(unittest.TestCase):
         patch('apps.stream.dead_streams_tracker.DeadStreamsTracker', return_value=tracker).start()
         patch('apps.core.api_utils.get_streams', return_value=STREAMS).start()
         patch('apps.core.api_utils.get_valid_stream_ids', return_value={101, 102, 900}).start()
+        self.current_ids = patch(
+            'apps.core.api_utils._fetch_authoritative_channel_stream_ids',
+            return_value=list(self.channel['streams']),
+        ).start()
         patch('apps.core.api_utils._verify_channel_assignment_after_patch', return_value=True).start()
         patch('apps.core.api_utils._get_base_url', return_value='http://test.local').start()
         response = MagicMock(status_code=200)
@@ -94,6 +99,28 @@ class TestValidationKeepsCustomStreamsThroughRealWrite(unittest.TestCase):
 
         self.patch_request.assert_called_once()
         self.assertEqual(self.patch_request.call_args.args[1], {'streams': [101]})
+
+    def test_reordered_assignment_is_not_overwritten_by_validation(self):
+        self.current_ids.return_value = [900, 102, 101]
+        result = self._run(_profile(preserve=True))
+
+        self.current_ids.assert_called_once_with(1)
+        self.patch_request.assert_not_called()
+        self.assertFalse(result['success'])
+        self.assertEqual(result['channels_modified'], 0)
+        self.assertEqual(result['streams_removed'], 0)
+
+    def test_missing_metadata_keeps_the_original_position(self):
+        # 777 is assigned in Dispatcharr but absent from the UDI stream cache.
+        self.channel['streams'] = [900, 102, 777, 101]
+        self.current_ids.return_value = list(self.channel['streams'])
+        with patch('apps.core.api_utils.fetch_data_from_url', return_value=[101, 102, 777, 900]):
+            result = self._run(_profile(preserve=True))
+
+        self.patch_request.assert_called_once()
+        self.assertEqual(self.patch_request.call_args.args[1], {'streams': [900, 777, 101]})
+        self.assertEqual(result['streams_removed'], 1)
+        self.assertNotIn('original_ids', result['details'][0])
 
 
 if __name__ == '__main__':

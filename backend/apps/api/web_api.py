@@ -69,6 +69,7 @@ from apps.api.regex_handlers import (
     export_regex_patterns_response,
     get_group_regex_config_response,
     get_common_regex_patterns_response,
+    delete_selected_regex_patterns_response,
     get_regex_global_settings_response,
     import_regex_patterns_response,
     get_regex_patterns_response,
@@ -1126,6 +1127,14 @@ def export_regex_patterns():
 def bulk_delete_regex_patterns():
     """Delete all regex patterns from multiple channels."""
     return bulk_delete_regex_patterns_response(
+        payload=request.get_json(silent=True),
+        get_regex_matcher=get_regex_matcher,
+    )
+
+@app.route('/api/regex-patterns/delete-selected', methods=['POST'])
+def delete_selected_regex_patterns():
+    """Delete only the selected playlist-scoped rules on each channel."""
+    return delete_selected_regex_patterns_response(
         payload=request.get_json(silent=True),
         get_regex_matcher=get_regex_matcher,
     )

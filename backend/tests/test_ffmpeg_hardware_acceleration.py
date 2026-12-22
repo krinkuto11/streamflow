@@ -224,13 +224,14 @@ class TestHardwareAccelerationFfmpegCommand(unittest.TestCase):
         self.assertNotIn("-vaapi_device", command)
 
     @patch.object(stream_check_utils.subprocess, "run")
-    def test_enabled_auto_mode_adds_hwaccel_args(self, mock_run):
+    def test_enabled_auto_mode_only_accelerates_video_decoding(self, mock_run):
         mock_run.return_value = Mock(stderr=_ffmpeg_output(), returncode=0)
 
         get_stream_info_and_bitrate(
             "http://example.com/test.m3u8",
             duration=30,
             timeout=30,
+            blank_check_enabled=True,
             hardware_acceleration={
                 "enabled": True,
                 "mode": "auto",
@@ -238,7 +239,12 @@ class TestHardwareAccelerationFfmpegCommand(unittest.TestCase):
             },
         )
 
+        self.assertEqual(mock_run.call_count, 2)
+        basis = mock_run.call_args_list[0].args[0]
+        self.assertNotIn("-hwaccel", basis)
+        self.assertEqual(basis[basis.index("-c") + 1], "copy")
         command = mock_run.call_args.args[0]
+        self.assertIn("-vf", command)
         self.assertIn("-hwaccel", command)
         self.assertEqual(command[command.index("-hwaccel") + 1], "auto")
         self.assertLess(command.index("-hwaccel"), command.index("-i"))
@@ -254,6 +260,7 @@ class TestHardwareAccelerationFfmpegCommand(unittest.TestCase):
                 "http://example.com/test.m3u8",
                 duration=30,
                 timeout=30,
+                blank_check_enabled=True,
                 hardware_acceleration={
                     "enabled": True,
                     "mode": "auto",
@@ -269,7 +276,7 @@ class TestHardwareAccelerationFfmpegCommand(unittest.TestCase):
         self.assertEqual(command[command.index("-hwaccel") + 1], "vaapi")
         self.assertNotIn("-hwaccel_device", command)
         self.assertIn(
-            "FFmpeg stream analysis hardware acceleration requested: mode=vaapi device=/dev/dri/renderD129 cpu_fallback=False decode_filters=False",
+            "FFmpeg visual stream analysis hardware acceleration requested: mode=vaapi device=/dev/dri/renderD129 cpu_fallback=False decode_filters=True",
             "\n".join(captured.output),
         )
 
@@ -281,6 +288,7 @@ class TestHardwareAccelerationFfmpegCommand(unittest.TestCase):
             "http://example.com/test.m3u8",
             duration=30,
             timeout=30,
+            blank_check_enabled=True,
             hardware_acceleration={
                 "enabled": True,
                 "mode": "cuda",
@@ -304,6 +312,7 @@ class TestHardwareAccelerationFfmpegCommand(unittest.TestCase):
             "http://example.com/test.m3u8",
             duration=30,
             timeout=30,
+            blank_check_enabled=True,
             hardware_acceleration={
                 "enabled": True,
                 "mode": "vaapi",
@@ -327,6 +336,7 @@ class TestHardwareAccelerationFfmpegCommand(unittest.TestCase):
             "http://example.com/test.m3u8",
             duration=30,
             timeout=30,
+            blank_check_enabled=True,
             hardware_acceleration={
                 "enabled": True,
                 "mode": "vaapi",
@@ -344,6 +354,7 @@ class TestHardwareAccelerationFfmpegCommand(unittest.TestCase):
     @patch.object(stream_check_utils.subprocess, "run")
     def test_hwaccel_failure_retries_without_hwaccel(self, mock_run):
         mock_run.side_effect = [
+            Mock(stderr=_ffmpeg_output(), stdout="", returncode=0),
             Mock(stderr="Device creation failed: no device available", stdout="", returncode=1),
             Mock(stderr=_ffmpeg_output(), stdout="", returncode=0),
         ]
@@ -352,6 +363,7 @@ class TestHardwareAccelerationFfmpegCommand(unittest.TestCase):
             "http://example.com/test.m3u8",
             duration=30,
             timeout=30,
+            blank_check_enabled=True,
             hardware_acceleration={
                 "enabled": True,
                 "mode": "auto",
@@ -360,15 +372,19 @@ class TestHardwareAccelerationFfmpegCommand(unittest.TestCase):
         )
 
         self.assertEqual(result["status"], "OK")
-        self.assertEqual(mock_run.call_count, 2)
-        first_command = mock_run.call_args_list[0].args[0]
-        second_command = mock_run.call_args_list[1].args[0]
+        self.assertTrue(result["visual_probe_completed"])
+        self.assertEqual(mock_run.call_count, 3)
+        first_command = mock_run.call_args_list[1].args[0]
+        second_command = mock_run.call_args_list[2].args[0]
+        self.assertIn("-vf", first_command)
+        self.assertIn("-vf", second_command)
         self.assertIn("-hwaccel", first_command)
         self.assertNotIn("-hwaccel", second_command)
 
     @patch.object(stream_check_utils.subprocess, "run")
     def test_hwaccel_timeout_retries_without_hwaccel(self, mock_run):
         mock_run.side_effect = [
+            Mock(stderr=_ffmpeg_output(), stdout="", returncode=0),
             subprocess.TimeoutExpired(cmd="ffmpeg", timeout=90),
             Mock(stderr=_ffmpeg_output(), stdout="", returncode=0),
         ]
@@ -378,6 +394,7 @@ class TestHardwareAccelerationFfmpegCommand(unittest.TestCase):
             duration=30,
             timeout=30,
             stream_startup_buffer=10,
+            blank_check_enabled=True,
             hardware_acceleration={
                 "enabled": True,
                 "mode": "auto",
@@ -388,11 +405,54 @@ class TestHardwareAccelerationFfmpegCommand(unittest.TestCase):
         self.assertEqual(result["status"], "OK")
         self.assertEqual(result["bitrate_kbps"], 3333.3)
         self.assertFalse(result["ffprobe_fallback_ran"])
-        self.assertEqual(mock_run.call_count, 2)
-        first_command = mock_run.call_args_list[0].args[0]
-        second_command = mock_run.call_args_list[1].args[0]
+        self.assertTrue(result["visual_probe_completed"])
+        self.assertEqual(mock_run.call_count, 3)
+        first_command = mock_run.call_args_list[1].args[0]
+        second_command = mock_run.call_args_list[2].args[0]
+        self.assertIn("-vf", first_command)
+        self.assertIn("-vf", second_command)
         self.assertIn("-hwaccel", first_command)
         self.assertNotIn("-hwaccel", second_command)
+
+
+    @patch.object(stream_check_utils.subprocess, "run")
+    def test_copy_timeout_goes_directly_to_ffprobe_and_keeps_recheck(self, mock_run):
+        mock_run.side_effect = [
+            subprocess.TimeoutExpired(cmd="ffmpeg", timeout=90, stderr=_ffmpeg_output()),
+            Mock(returncode=0, stderr="", stdout=(
+                '{"streams":[{"codec_type":"video","codec_name":"h264",'
+                '"width":1920,"height":1080,"avg_frame_rate":"25/1"}]}'
+            )),
+        ]
+        result = analyze_stream(
+            "http://example.com/stream", 42, retries=1, retry_delay=0,
+            defer_missing_bitrate_retry=True,
+            hardware_acceleration={"enabled": True, "mode": "auto", "allow_fallback": True},
+        )
+        self.assertEqual([call.args[0][0] for call in mock_run.call_args_list], ["ffmpeg", "ffprobe"])
+        self.assertEqual(mock_run.call_args_list[0].kwargs["timeout"],
+                         stream_check_utils._stream_analysis_timeout(30, 30, 10))
+        self.assertEqual(result["status"], "OK")
+        self.assertTrue(result["ffprobe_fallback_ran"])
+        self.assertTrue(result["bitrate_recheck_required"])
+        self.assertIsNone(result["bitrate_kbps"])
+        self.assertEqual(result["measurement_incomplete_reason"], "missing_bitrate")
+
+    @patch.object(stream_check_utils.subprocess, "run")
+    def test_bitrate_only_timeout_uses_one_provider_window(self, mock_run):
+        mock_run.side_effect = subprocess.TimeoutExpired(cmd="ffmpeg", timeout=90)
+        with patch.dict(os.environ, {"FFMPEG_EXTRA_ARGS": "-analyzeduration 1500000"}):
+            bitrate, status, _ = stream_check_utils.get_stream_bitrate(
+                "http://example.com/stream",
+                hardware_acceleration={"enabled": True, "mode": "cuda", "allow_fallback": True},
+            )
+        mock_run.assert_called_once()
+        command = mock_run.call_args.args[0]
+        self.assertNotIn("-hwaccel", command)
+        self.assertLess(command.index("-analyzeduration"), command.index("-i"))
+        self.assertEqual(command[command.index("-t") + 1], "30")
+        self.assertIsNone(bitrate)
+        self.assertEqual(status, "Timeout")
 
 
 class TestHardwareAccelerationAnalysis(unittest.TestCase):

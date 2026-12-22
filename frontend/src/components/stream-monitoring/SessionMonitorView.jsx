@@ -1,3 +1,4 @@
+import { useVisiblePolling } from '@/hooks/use-visible-polling';
 import { NetworkText } from '@/components/NetworkPrivacy.jsx'
 import { useState, useEffect, useMemo, useRef } from 'react';
 import * as React from 'react';
@@ -19,7 +20,12 @@ import { TimelineControl } from './TimelineControl';
 const FALLBACK_IMAGE_SVG = 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 225"%3E%3Crect fill="%23111" width="400" height="225"/%3E%3Ctext fill="%23666" x="50%25" y="50%25" text-anchor="middle" dominant-baseline="middle" font-family="sans-serif"%3ENo Image%3C/text%3E%3C/svg%3E';
 const CHANNEL_LOGO_PREFIX = 'streamflow_channel_logo_';
 
-function SessionMonitorView({ sessionId, onBack, onStop }) {
+function SessionMonitorView(props) {
+  // A new session owns fresh cursors, media, and cancellable requests.
+  return <SessionDetail key={props.sessionId} {...props} />;
+}
+
+function SessionDetail({ sessionId, onBack, onStop }) {
   const [session, setSession] = useState(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
@@ -35,7 +41,6 @@ function SessionMonitorView({ sessionId, onBack, onStop }) {
   const { toast } = useToast();
   const latestTimestampRef = useRef(null);
   const sessionActiveRef = useRef(true);
-  const auxiliaryPollRef = useRef({ playing: 0, screenshots: 0 });
 
   // Helper to find the metric closest to the cursor time
   const getSnapshotAtTime = (stream, time) => {
@@ -112,62 +117,32 @@ function SessionMonitorView({ sessionId, onBack, onStop }) {
     }
   }, [session?.channel_id, session?.channel_logo_url]);
 
-  useEffect(() => {
-    latestTimestampRef.current = null;
-    sessionActiveRef.current = true;
-    auxiliaryPollRef.current = { playing: 0, screenshots: 0 };
-    setSession(null);
-    setLoading(true);
-    setLoadError(false);
-  }, [sessionId]);
+  const refreshSession = useVisiblePolling(
+    signal => loadSession(signal),
+    () => sessionActiveRef.current ? 2000 : null,
+  );
+  useVisiblePolling(signal => loadPlayingStreams(signal), 5000, session?.is_active !== false);
+  useVisiblePolling(
+    signal => loadAliveScreenshots(signal),
+    () => sessionActiveRef.current ? 5000 : null,
+    activePreviewTab === 'screenshots',
+  );
 
-  useEffect(() => {
-    let stopped = false;
-    let timer;
-    const poll = async () => {
-      if (document.visibilityState === 'visible' && sessionActiveRef.current) {
-        const now = Date.now();
-        const requests = [loadSession()];
-        if (now - auxiliaryPollRef.current.playing >= 5000) {
-          auxiliaryPollRef.current.playing = now;
-          requests.push(loadPlayingStreams());
-        }
-        if (activePreviewTab === 'screenshots' && now - auxiliaryPollRef.current.screenshots >= 5000) {
-          auxiliaryPollRef.current.screenshots = now;
-          requests.push(loadAliveScreenshots());
-        }
-        await Promise.all(requests);
-      }
-      if (!stopped && sessionActiveRef.current) timer = setTimeout(poll, 2000);
-    };
-    if (activePreviewTab === 'screenshots' && !sessionActiveRef.current) void loadAliveScreenshots();
-    void poll();
-    const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible' && sessionActiveRef.current) {
-        clearTimeout(timer);
-        void poll();
-      }
-    };
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    return () => {
-      stopped = true;
-      clearTimeout(timer);
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-    };
-  }, [sessionId, activePreviewTab]);
-
-  const loadPlayingStreams = async () => {
+  const loadPlayingStreams = async (signal) => {
     try {
-      const response = await streamSessionsAPI.getPlayingStreams();
+      const response = await streamSessionsAPI.getPlayingStreams(signal);
+      if (signal.aborted) return;
       setPlayingStreamIds(new Set(response.data.playing_stream_ids));
     } catch (err) {
+      if (signal.aborted) return;
       console.error('Failed to load playing streams:', err);
     }
   };
 
-  const loadSession = async () => {
+  const loadSession = async (signal) => {
     try {
-      const response = await streamSessionsAPI.getSession(sessionId, latestTimestampRef.current);
+      const response = await streamSessionsAPI.getSession(sessionId, latestTimestampRef.current, signal);
+      if (signal.aborted) return;
       setLoadError(false);
       
       // Update ref with latest timestamp from response
@@ -223,6 +198,7 @@ function SessionMonitorView({ sessionId, onBack, onStop }) {
 
       setLoading(false);
     } catch (err) {
+      if (signal.aborted) return;
       console.error('Failed to load session:', err);
       setLoadError(true);
       // Suppress toast if we already have session data (session exists and we are just refreshing)
@@ -249,9 +225,10 @@ function SessionMonitorView({ sessionId, onBack, onStop }) {
     }
   };
 
-  const loadAliveScreenshots = async () => {
+  const loadAliveScreenshots = async (signal) => {
     try {
-      const response = await streamSessionsAPI.getAliveScreenshots(sessionId);
+      const response = await streamSessionsAPI.getAliveScreenshots(sessionId, signal);
+      if (signal.aborted) return;
       // Only update if screenshots array changed
       setAliveScreenshots(prevScreenshots => {
         const newScreenshots = response.data.screenshots || [];
@@ -272,6 +249,7 @@ function SessionMonitorView({ sessionId, onBack, onStop }) {
         return hasChanged ? newScreenshots : prevScreenshots;
       });
     } catch (err) {
+      if (signal.aborted) return;
       console.error('Failed to load screenshots:', err);
     }
   };
@@ -289,7 +267,7 @@ function SessionMonitorView({ sessionId, onBack, onStop }) {
         description: 'Stream quarantined successfully'
       });
       // Reload session to reflect changes
-      loadSession();
+      refreshSession();
     } catch (err) {
       console.error('Failed to quarantine stream:', err);
       toast({
@@ -307,7 +285,7 @@ function SessionMonitorView({ sessionId, onBack, onStop }) {
         title: 'Success',
         description: 'Stream revived successfully (moved to Under Review)'
       });
-      loadSession();
+      refreshSession();
     } catch (err) {
       console.error('Failed to revive stream:', err);
       toast({
@@ -466,7 +444,7 @@ function SessionMonitorView({ sessionId, onBack, onStop }) {
       <p>Session details could not be loaded.</p>
       <div className="flex flex-wrap gap-2">
         <Button variant="outline" className="min-h-11" onClick={onBack}>Back to sessions</Button>
-        <Button className="min-h-11" onClick={() => loadSession()}>Retry</Button>
+        <Button className="min-h-11" onClick={refreshSession}>Retry</Button>
       </div>
     </div>;
   }

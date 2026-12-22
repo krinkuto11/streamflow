@@ -172,7 +172,8 @@ class StreamStatsWriterMixin:
             return False
         
         successful, failed = batch_update_stream_stats([
-            {'stream_id': stream_id, 'stream_stats': stream_stats_payload}
+            {'stream_id': stream_id, 'channel_id': stream_data.get('channel_id'),
+             'stream_stats': stream_stats_payload}
         ], batch_size=1)
         return successful == 1 and failed == 0
 
@@ -315,6 +316,7 @@ class StreamStatsWriterMixin:
         
         return {
             'stream_id': stream_id,
+            'channel_id': stream_data.get('channel_id'),
             'stream_stats': stream_stats_payload
         }
 

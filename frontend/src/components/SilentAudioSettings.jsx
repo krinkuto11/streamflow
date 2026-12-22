@@ -68,7 +68,7 @@ export function SilentAudioSettings({ settings, onChange }) {
             </Select>
             <p id="silent-audio-action-help" className="text-xs text-muted-foreground" aria-live="polite">
               {actionHelp[action]}
-              {action !== 'report_only' && ' Enable Allow Automatic Revive to restore recovered streams.'}
+              {action === 'remove' && ' Enable Allow Automatic Revive to restore removed streams after a fresh check detects sound.'}
             </p>
           </div>
         </>

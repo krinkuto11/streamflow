@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_CONFIG = {'enabled': False, 'poll_interval_seconds': 10, 'retention_days': 14}
 CLEANUP_INTERVAL_SECONDS = 3600
 HISTORY_PAGE_SIZE = 50
-HISTORY_SORTS = ('recent', 'stream_name', 'provider', 'observed_seconds', 'stalled_seconds', 'failovers', 'score')
+HISTORY_SORTS = ('recent', 'stream_name', 'provider', 'started_at', 'observed_seconds', 'stalled_seconds', 'failovers', 'score')
 
 
 def source_fingerprint(stream):
@@ -96,8 +96,9 @@ def _history_page(streams, query, udi):
             return row['stream_name'].casefold()
         if query.sort == 'provider':
             return _provider_label(row).casefold()
-        if query.sort == 'score' and (not row['eligible'] or row['score'] is None):
-            # Missing evidence follows every measured score, including zero, in both directions.
+        if ((query.sort == 'score' and (not row['eligible'] or row['score'] is None))
+                or (query.sort == 'started_at' and row.get('started_at') is None)):
+            # Missing evidence follows every measured value in both directions.
             return -math.inf if descending else math.inf
         return row['last_seen' if query.sort == 'recent' else query.sort]
 
@@ -234,16 +235,18 @@ class PlaybackStabilityService:
                 started = status['started_at']
                 if isinstance(total, bool) or not isinstance(total, (int, float)) or not math.isfinite(total) or total < 0:
                     continue
-                if isinstance(started, bool) or not isinstance(started, (int, float)) or not math.isfinite(started) or started <= 0:
+                # Dispatcharr reports Unix seconds. Reject malformed or out-of-range
+                # timestamps (including present-day milliseconds) before persistence.
+                if type(started) not in (int, float) or not 0 < started < 253402300800:
                     continue
-            except (KeyError, ValueError, TypeError):
+            except (KeyError, ValueError, TypeError, OverflowError):
                 continue
             fingerprint = source_fingerprint(udi.get_stream_by_id(stream_id))
             if not fingerprint:
                 continue
             snapshots.append({'channel_uuid': str(channel_uuid), 'channel_id': int(channel['id']),
                               'stream_id': stream_id, 'source_fingerprint': fingerprint,
-                              'session': str(started), 'clients': confirmed, 'total_bytes': int(total)})
+                              'started_at': started, 'clients': confirmed, 'total_bytes': int(total)})
         return snapshots
 
     def run_once(self):

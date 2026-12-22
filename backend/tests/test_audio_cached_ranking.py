@@ -37,7 +37,7 @@ def cached_channel(monkeypatch):
     automation = Mock()
     automation.get_profile.side_effect = profiles.get
     write = Mock(return_value=True)
-    stats_write = Mock(return_value=(2, 0))
+    stats_write = Mock(return_value=(1, 0))
     scheduler = Mock()
     monkeypatch.setattr(checker, "get_udi_manager", lambda: udi)
     monkeypatch.setattr(checker, "get_automation_config_manager", lambda: automation)
@@ -107,8 +107,7 @@ def test_mixed_check_uses_cached_audio_without_writing_it_back(cached_channel):
     assert write.call_args.args[1] == [2, 1]
     sent = {item["stream_id"]: item["stream_stats"] for item in stats_write.call_args.args[0]}
     assert sent[2]["audio_stream_present"] is True
-    assert "audio_stream_present" not in sent[1]
-    assert "audio_codec" not in sent[1]
+    assert 1 not in sent  # No measurements for the cached sibling this run.
     service.dead_streams_tracker.mark_as_dead.assert_not_called()
 
 

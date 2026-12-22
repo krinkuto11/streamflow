@@ -12,6 +12,7 @@ import { useVisiblePolling } from '@/hooks/use-visible-polling.js'
 import { useToast } from '@/hooks/use-toast.js'
 import { automationAPI, streamCheckerAPI, viewerActivityAPI, m3uAPI, dispatcharrAPI, environmentAPI } from '@/services/api.js'
 import { getDashboardRunMetrics } from '@/lib/dashboard-run-counts.js'
+import { getInventoryWarning } from '@/lib/udi-sync.js'
 import { getQueueEtaDisplay } from '@/lib/queue-eta-display.js'
 import { getCheckerConcurrencyDisplay } from '@/lib/provider-progress-display.js'
 import {
@@ -129,6 +130,7 @@ export default function Dashboard() {
   const [actionLoading, setActionLoading] = useState('')
   const [togglingPlaylist, setTogglingPlaylist] = useState(null)
   const [periods, setPeriods] = useState([])
+  const udiInterval = useRef(3000)
   const [udiStats, setUdiStats] = useState(null)
   const [udiSyncing, setUdiSyncing] = useState(false)
   const [dashboardNow, setDashboardNow] = useState(() => Date.now())
@@ -148,9 +150,10 @@ export default function Dashboard() {
     await loadStatus(signal)
   }, () => activeRunRef.current ? LIVE_STATUS_POLL_MS : IDLE_STATUS_POLL_MS)
   useVisiblePolling(signal => Promise.allSettled([
-    loadSecondaryStatus(signal), loadPlaylists(signal), loadUdiStats(signal),
+    loadSecondaryStatus(signal), loadPlaylists(signal),
   ]), BACKGROUND_DATA_POLL_MS)
   useVisiblePolling(signal => loadLiveContext(signal), 5000)
+  useVisiblePolling(signal => loadUdiStats(signal), () => udiInterval.current, !udiSyncing)
 
   const loadStatus = async (signal) => {
     if (statusPollInFlight.current) {
@@ -232,6 +235,8 @@ export default function Dashboard() {
       }
       const hasCounts = Object.values(counts).some(value => value != null)
 
+      udiInterval.current = data.status === 'in_progress' || (!hasCounts && !['completed', 'failed'].includes(data.status))
+        ? 3000 : BACKGROUND_DATA_POLL_MS
       if (data.status || hasCounts) {
         setUdiStats({
           syncStatus: data.status || 'unknown',
@@ -275,55 +280,6 @@ export default function Dashboard() {
       console.error('Failed to load environment:', err)
     }
   }
-
-  // On mount, poll getInitializationStatus until the UDI reports completed or
-  // failed.  This handles the common case where the page loads while the
-  // background startup refresh is still running — counts populate automatically
-  // once the refresh finishes rather than requiring a manual Reload UDI.
-  // Also handles navigating away and back — if already completed, the first
-  // poll resolves immediately and the interval is cleared.
-  useEffect(() => {
-    let udiPollInterval = null
-
-    const pollUdiStatus = async () => {
-      // Don't poll if a manual reload already populated stats
-      if (udiStats !== null) {
-        clearInterval(udiPollInterval)
-        return
-      }
-      try {
-        const res = await dispatcharrAPI.getInitializationStatus()
-        const data = res.data || {}
-        const ec = data.entity_counts || {}
-        const counts = {
-          channels_count: ec.channels?.received ?? null,
-          streams_count: ec.streams?.received ?? null,
-          m3u_accounts_count: ec.m3u_accounts?.received ?? null,
-        }
-        const hasCounts = Object.values(counts).some(value => value != null)
-
-        if (hasCounts || data.status === 'completed' || data.status === 'failed') {
-          clearInterval(udiPollInterval)
-          setUdiStats(prev => {
-            if (prev !== null) return prev
-            return {
-              syncStatus: data.status || 'unknown',
-              ...counts,
-            }
-          })
-        }
-        // status is 'in_progress' or 'idle' — keep polling
-      } catch (err) {
-        console.error('UDI status poll error:', err)
-      }
-    }
-
-    // Poll immediately, then every 3 seconds until resolved
-    pollUdiStatus()
-    udiPollInterval = setInterval(pollUdiStatus, 3000)
-
-    return () => clearInterval(udiPollInterval)
-  }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Reload UDI: the POST blocks until the full refresh completes and returns
   // real entity counts.  We use those counts directly — no timer, no polling.
@@ -733,6 +689,7 @@ export default function Dashboard() {
     : ''
   const syncStatus = udiStats?.syncStatus
   const udiInitProgress = status?.udi_status?.init_progress || {}
+  const inventoryWarning = getInventoryWarning(udiInitProgress.delta_sync)
   const udiCacheHasCompleted = Boolean(
     status?.udi_status?.last_refresh_time ||
     udiInitProgress?.last_refresh_time
@@ -1035,7 +992,12 @@ export default function Dashboard() {
         {status?.last_playlist_update && <span>Playlist update: {new Date(status.last_playlist_update).toLocaleString()}</span>}
       </div>
 
-      {syncStatus === 'failed' && (
+      {inventoryWarning ? (
+        <Alert className="border-amber-500">
+          <AlertCircle className="h-4 w-4" />
+          <AlertDescription>{inventoryWarning}</AlertDescription>
+        </Alert>
+      ) : syncStatus === 'failed' && (
         <Alert variant="destructive">
           <WifiOff className="h-4 w-4" />
           <AlertDescription>Dispatcharr cache refresh failed. Open System and maintenance below to retry or review the connection in Settings.</AlertDescription>
@@ -1132,6 +1094,8 @@ export default function Dashboard() {
                   <Badge variant="outline" className="text-xs gap-1 border-blue-400 text-blue-400">
                     <Loader2 className="h-3 w-3 animate-spin" />Syncing
                   </Badge>
+                ) : inventoryWarning ? (
+                  <Badge variant="outline" className="text-xs border-amber-500">Delayed</Badge>
                 ) : syncStatus ? (
                   <Badge variant="outline" className={`text-xs ${syncBadgeClass}`}>
                     {syncStatus === 'completed' && <CheckCircle2 className="h-3 w-3 mr-1" />}

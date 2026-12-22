@@ -19,7 +19,7 @@ services:
       - DEBUG_MODE=true
       - TZ=Europe/Madrid
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:5000/api/health"]
+      test: ["CMD", "python3", "scripts/healthcheck.py"]
       interval: 30s
       timeout: 10s
       retries: 3

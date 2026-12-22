@@ -30,12 +30,12 @@ profiles for individual channels and groups.
 
 </details>
 
-Screenshots use example data. See the [2.10.0 release notes](docs/release-2.10.0.md)
-for the current stable release and the [changelog](CHANGELOG.md) for release history.
+Screenshots use example data. See the [latest stable release](https://github.com/krinkuto11/streamflow/releases/latest),
+the [2.11.0 upgrade notes](docs/release-2.11.0.md) and the [changelog](CHANGELOG.md).
 
 ## Requirements
 
-- A running Dispatcharr instance reachable from the StreamFlow container, with an API key or username/password credentials.
+- A running Dispatcharr instance reachable from the StreamFlow container, with an administrator API key or administrator account (user level 10 or higher).
 - Docker and Docker Compose for the installation below.
 - Optional: Teamarr for event preflight, or an OpenStream server for OpenStream monitoring sessions.
 

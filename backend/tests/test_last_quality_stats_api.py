@@ -1,4 +1,7 @@
+import json
 from datetime import datetime, timedelta, timezone
+
+import pytest
 
 from apps.database import connection
 from apps.database.models import Run, Stream, StreamTelemetry
@@ -101,6 +104,56 @@ def test_last_quality_stats_returns_latest_reusable_measurement():
     assert payload["quality_reason"] == "none"
     assert payload["source"] == "stream_telemetry"
     assert payload["stale"] is False
+
+
+@pytest.mark.parametrize("generic", [False, True])
+@pytest.mark.parametrize("flags", [{"from_cache": True}, {"provider_limit_skipped": True}])
+def test_skipped_streams_keep_the_last_real_measurement_and_timestamp(monkeypatch, generic, flags):
+    from apps.telemetry import telemetry_db
+
+    monkeypatch.setattr(telemetry_db, "get_session", connection.get_session)
+    monkeypatch.setattr("apps.udi.get_udi_manager", lambda: None)
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    measured = now - timedelta(hours=3)
+    source = {"stream_id": 41, "status": "completed", "resolution": "1920x1080",
+              "fps": 25, "video_codec": "h264", "bitrate": 4000}
+
+    def save(row, timestamp):
+        if generic:
+            group = {"group": "check", "items": [{"channel_id": 1, "stats": {"stream_details": [row]}}]}
+            telemetry_db.save_generic_telemetry("batch_stream_check", {}, [group], timestamp.isoformat())
+        else:
+            step = {"step": "Quality Check", "details": {"checked_streams": [row]}}
+            details = {"periods": [{"channels": [{"channel_id": 1, "steps": [step]}]}]}
+            telemetry_db.save_automation_run_telemetry("automation_run", details, timestamp=timestamp.isoformat())
+
+    save(source, measured)
+    original = get_last_quality_stats(41, stale_after_hours=1)
+    assert original["measured"] and original["stale"]
+    assert original["measured_at"] == measured.isoformat().replace("+00:00", "Z")
+    save({**source, **flags, "bitrate": 9000}, now)
+    assert get_last_quality_stats(41, stale_after_hours=1) == original
+    with connection.get_session() as session:
+        assert session.query(StreamTelemetry).count() == 1
+        assert session.query(Run).count() == 2
+        latest = session.query(Run).order_by(Run.timestamp.desc()).first()
+        assert next(iter(flags)) in (latest.raw_subentries if generic else latest.raw_details)
+
+
+def test_shared_stream_uses_the_measured_channel_status_in_a_mixed_run():
+    with connection.get_session() as session:
+        run = _add_run(session, timestamp=datetime.now(timezone.utc))
+        run.raw_details = json.dumps({"periods": [{"channels": [
+            {"skipped_streams": [{"id": 41, "skip_reason": "active_viewer_protected",
+                                  "status": "active_viewer_protected"}]},
+            {"checked_streams": [{"stream_id": 41, "from_cache": True, "status": "freeze"}]},
+            {"checked_streams": [{"stream_id": 41, "status": "completed"}]},
+        ]}]})
+        session.add(StreamTelemetry(run_id=run.id, channel_id=3, stream_id=41, bitrate_kbps=4000,
+                                    resolution_width=1920, resolution_height=1080, fps=25, codec="h264"))
+        session.commit()
+    result = get_last_quality_stats(41)
+    assert result["measured"] and result["status"] == "completed"
 
 
 def test_last_quality_stats_latest_unusable_result_requires_recheck():

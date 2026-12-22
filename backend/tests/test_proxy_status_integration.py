@@ -8,6 +8,7 @@ This test suite verifies that:
 3. The proxy status cache works correctly with TTL
 """
 
+import hashlib
 import sys
 import os
 import threading
@@ -460,6 +461,75 @@ class TestProxyStatusIntegration(unittest.TestCase):
                 {},
             )
             self.assertEqual(self.udi.get_active_streams_for_account(1), 0)
+
+    def test_profile_identity_sets_combine_channels_without_revealing_urls(self):
+        stored = "https://provider.invalid/default/1"
+        upstream = "https://provider.invalid/alternate/1"
+        self.udi._streams_by_id[1]["url"] = stored
+        self.udi._proxy_status_authoritative_ttl = 60
+        snapshot = {
+            "channel-100-uuid": {
+                "m3u_profile_id": "101", "state": "active", "stream_id": "1",
+                "url": upstream, "clients": [{"id": "a"}, {"id": "b"}],
+            },
+            "101": {
+                "m3u_profile_id": 101, "state": "active",
+                "active_streams": [{"id": "2"}, {"stream_id": 3}, False, -1, "invalid"],
+                "clients": [{"id": "c"}],
+            },
+            "102": {"state": "active", "m3u_profile_id": 201, "stream_id": 4},
+            "103": {"state": "idle", "m3u_profile_id": 101, "stream_id": 5},
+        }
+        source_hash = hashlib.sha256(stored.encode()).hexdigest()
+        upstream_hash = hashlib.sha256(upstream.encode()).hexdigest()
+        with patch.object(self.udi.fetcher, "fetch_proxy_status", return_value=snapshot) as fetch, \
+                patch("apps.udi.manager.logger") as log:
+            row = self.udi.get_active_stream_context_per_profile(1)[101]
+            self.assertEqual(row["stream_ids"], {1, 2, 3})
+            self.assertEqual(row["url_hashes"], {upstream_hash})
+            self.assertEqual(row["source_hashes"], {source_hash})
+            self.assertEqual(row["real_viewers"], 3)
+            self.assertEqual(row["real_viewer_streams"], 2)
+            self.assertEqual(self.udi.get_active_streams_for_account(1), 2)
+            self.assertEqual(self.udi.get_active_streams_count_per_profile(1), {101: 2})
+            self.assertEqual(self.udi.get_active_stream_ids_for_channel(101), {2, 3})
+            self.assertEqual(self.udi.get_playing_stream_ids(), {1, 2, 3, 4})
+            fetch.assert_called_once_with()
+        for secret in (stored, upstream, source_hash, upstream_hash):
+            self.assertNotIn(secret, str(log.mock_calls))
+        self.assertNotIn(stored, str(row))
+        self.assertNotIn(upstream, str(row))
+
+    def test_missing_managed_profile_only_blocks_the_affected_account(self):
+        snapshot = {
+            "100": {"state": "active", "stream": {"id": "1"}, "m3u_profile_id": None},
+            "102": {"state": "active", "stream_id": 4, "m3u_profile_id": 201},
+        }
+        with patch.object(self.udi.fetcher, "fetch_proxy_status", return_value=snapshot):
+            for getter in (self.udi.get_active_stream_context_per_profile, self.udi.get_active_streams_for_account):
+                with self.assertRaises(ProxyStatusPayloadError) as raised:
+                    getter(1)
+                self.assertEqual(raised.exception.reason, "proxy_status_active_profile_missing")
+            self.assertEqual(self.udi.get_active_streams_count_per_profile(2), {201: 1})
+            self.assertEqual(self.udi.get_active_streams_for_account(2), 1)
+
+    def test_short_client_list_prioritizes_unlisted_viewers_without_extra_slots(self):
+        watcher = {"user_agent": "shadow-marker"}
+        for clients, reported, viewers, shadow in (
+            ([], 1, 1, 0), ([watcher], 1, 0, 1), ([watcher], 3, 2, 1),
+        ):
+            status = {
+                "stream_id": 1, "state": "buffering", "m3u_profile_id": 101,
+                "clients": clients, "client_count": reported,
+            }
+            with self.subTest(clients=clients, reported=reported), \
+                    patch.object(self.udi, "_get_authoritative_proxy_status", return_value={"100": status}), \
+                    patch.object(self.udi, "_shadow_watcher_user_agent", return_value="shadow-marker"):
+                row = self.udi.get_active_stream_context_per_profile(1)[101]
+                self.assertEqual(row["active_streams"], 1)
+                self.assertEqual(row["real_viewer_streams"], int(viewers > 0))
+                self.assertEqual(row["real_viewers"], viewers)
+                self.assertEqual(row["shadow_watchers"], shadow)
 
     def test_active_upstream_with_empty_clients_still_consumes_profile_slot(self):
         """A transient client gap cannot turn an active upstream into idle."""

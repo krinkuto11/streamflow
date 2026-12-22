@@ -15,7 +15,13 @@ const REASON_LABELS = {
   score_below_threshold: 'Score below threshold',
   no_audio_track: 'No audio track detected',
   silent_audio: 'Silent audio on all tracks',
+  revival_disabled: 'Automatic revival disabled',
   viewer_preempted: 'Viewer needed this profile',
+  active_viewer_protected: 'Active viewer protection',
+  stream_in_use: 'Active viewer protection',
+  grace_period: 'Grace period',
+  shadow_watcher_capacity: 'Shadow watcher using provider capacity',
+  provider_usage_unavailable: 'Provider usage unavailable',
   active_viewers: 'Active viewer protection',
   quota_consumed_by_active_viewers: 'Capacity used by active viewers',
   max_streams_reached: 'Provider stream limit reached',
@@ -64,6 +70,7 @@ const VISUAL_PROBE_INCOMPLETE_LABELS = {
 }
 
 const STATIC_REASON_DETAILS = {
+  revival_disabled: 'The stream passed this check and remains marked dead under this profile',
   viewer_preempted: 'Real playback kept the profile slot; check again later',
   active_viewers: 'Viewer protection kept the stream untouched',
   quota_consumed_by_active_viewers: 'Active viewers are using the available capacity',

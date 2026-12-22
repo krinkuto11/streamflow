@@ -3,7 +3,7 @@
 import threading
 import time
 
-from sqlalchemy import func, literal
+from sqlalchemy import func, literal, select
 from apps.database.connection import get_session
 from apps.database.models import PlaybackObservation
 
@@ -56,7 +56,7 @@ class PlaybackStabilityRepository:
             query = session.query(
                 literal(None) if aggregate_streams else m.channel_id, m.stream_id, m.source_fingerprint,
                 func.sum(m.observed_seconds), func.sum(m.stalled_seconds),
-                func.sum(m.samples), func.sum(m.stalls), func.sum(m.failovers), func.max(m.last_seen),
+                func.sum(m.samples), func.sum(m.stalls), func.sum(m.failovers), func.max(m.last_seen).label('last_seen'),
                 func.min(m.last_seen),
             ).filter(m.last_seen >= cutoff)
             if stream_ids is not None:
@@ -64,15 +64,30 @@ class PlaybackStabilityRepository:
             groups = [m.stream_id, m.source_fingerprint]
             if not aggregate_streams:
                 groups.insert(0, m.channel_id)
-            rows = query.group_by(*groups).all()
+            query = query.group_by(*groups)
+            if aggregate_streams and stream_ids is None:
+                # The same source can play on overlapping channels. Resolve the
+                # start of the most recently observed playback, breaking a poll
+                # tie by latest start. Keep this inside the cached history query,
+                # off the scoring path, and outside the sums to avoid double counting.
+                totals = query.subquery()
+                start = select(func.max(m.started_at)).where(
+                    m.last_seen == totals.c.last_seen,
+                    m.stream_id == totals.c.stream_id,
+                    m.source_fingerprint == totals.c.source_fingerprint,
+                ).correlate(totals).scalar_subquery()
+                query = session.query(totals, start)
+            else:
+                query = query.add_columns(literal(None))
+            rows = query.all()
         result = []
         earliest = float('inf')
-        for cid, sid, fingerprint, observed, stalled, samples, stalls, failovers, last_seen, first_seen in rows:
+        for cid, sid, fingerprint, observed, stalled, samples, stalls, failovers, last_seen, first_seen, started_at in rows:
             earliest = min(earliest, first_seen)
             eligible = observed >= MIN_OBSERVED_SECONDS and samples >= MIN_SAMPLES
             stability = max(0, 1 - stalled / observed) / (1 + failovers * 3600 / observed) if eligible else None
             result.append({'channel_id': cid, 'stream_id': sid, 'source_fingerprint': fingerprint,
                            'observed_seconds': round(observed, 1), 'stalled_seconds': round(stalled, 1),
                            'samples': samples, 'stalls': stalls, 'failovers': failovers,
-                           'last_seen': last_seen, 'score': stability, 'eligible': eligible})
+                           'last_seen': last_seen, 'started_at': started_at, 'score': stability, 'eligible': eligible})
         return result, earliest

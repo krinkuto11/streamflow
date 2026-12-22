@@ -1267,7 +1267,7 @@ export default function StreamChecker() {
                         <div className="space-y-0.5">
                           <Label htmlFor="hardware_acceleration_enabled">Hardware Acceleration</Label>
                           <p className="text-xs text-muted-foreground">
-                            Optional ffmpeg acceleration; CPU is used by default
+                            Accelerate video decoding for visual checks. Bitrate checks copy video packets.
                           </p>
                         </div>
                         <Switch
@@ -1328,7 +1328,7 @@ export default function StreamChecker() {
                           <div className="space-y-0.5">
                             <Label htmlFor="hardware_acceleration_fallback">CPU Fallback</Label>
                             <p className="text-xs text-muted-foreground">
-                              Retry without acceleration if ffmpeg rejects it
+                              Retry on CPU if hardware decoding fails to initialize or times out
                             </p>
                           </div>
                           <Switch

@@ -1,29 +1,17 @@
 #!/usr/bin/env python3
-"""
-Dead Streams Tracker for StreamFlow.
+"""Track dead streams in SQLite using the URL as the source identity."""
 
-This module tracks dead streams in a JSON file using stream URLs as unique keys.
-Stream URLs are used instead of names because multiple streams can have the same name.
-"""
-
-import json
 import os
-import threading
-from datetime import datetime
 from pathlib import Path
-from typing import Dict, Optional, Any, List, Tuple, Iterable
+from typing import Dict, Iterable, Optional
 
-from apps.core.logging_config import setup_logging, log_function_call, log_function_return, log_exception
+from apps.core.logging_config import setup_logging
 from apps.core.log_sanitizer import channel_ref, scrub_urls, stream_context, stream_ref
+from apps.database.manager import get_db_manager
 
-# Setup logging for this module
 logger = setup_logging(__name__)
-
-# Configuration directory
 CONFIG_DIR = Path(os.environ.get('CONFIG_DIR', '/app/data'))
 
-
-from apps.database.manager import get_db_manager
 
 class DeadStreamsTracker:
     """Tracks dead streams utilizing a unified SQL Database backend."""
@@ -108,38 +96,20 @@ class DeadStreamsTracker:
         return self.db.get_dead_streams_for_channel(channel_id, as_dict=True)
     
     def remove_dead_streams_by_channel_id(self, channel_id: int) -> int:
-        removed_count = 0
         try:
-            dead_streams = self.get_dead_streams_for_channel(channel_id)
-            for url, stream_info in dead_streams.items():
-                self.db.remove_dead_stream(url)
-                removed_count += 1
-                
-            if removed_count > 0:
-                logger.info(
-                    f"Removed {removed_count} dead stream(s) from "
-                    f"{channel_ref(channel_id)} before refresh"
-                )
-            return removed_count
-        except Exception as e:
-            logger.error(f"Error removing dead streams for {channel_ref(channel_id)}: {scrub_urls(e)}")
+            removed = self.db.reset_dead_streams_for_channel(channel_id)
+            if removed:
+                logger.info("Removed %d tracked stream(s) for %s before refresh", removed, channel_ref(channel_id))
+            return removed
+        except Exception as exc:
+            logger.error("Could not reset dead streams for %s (%s)", channel_ref(channel_id), type(exc).__name__)
             return 0
     
     def remove_dead_streams_for_channel(self, channel_stream_urls: set) -> int:
-        removed_count = 0
         try:
-            dead_streams = self.get_dead_streams() # Uses DAL cache/fetch
-            for url, stream_info in dead_streams.items():
-                if url in channel_stream_urls:
-                    self.db.remove_dead_stream(url)
-                    removed_count += 1
-                    logger.info(
-                        f"Removed dead stream from channel tracking: "
-                        f"{stream_ref(stream_info.get('stream_id'), url)}"
-                    )
-            return removed_count
-        except Exception as e:
-            logger.error(f"Error removing dead streams for channel: {scrub_urls(e)}")
+            return self.db.reset_dead_streams_for_urls(channel_stream_urls)
+        except Exception as exc:
+            logger.error("Could not reset tracked channel URLs (%s)", type(exc).__name__)
             return 0
     
     def cleanup_removed_streams(self, current_stream_urls: set, channel_id: Optional[int] = None) -> int:
@@ -159,47 +129,15 @@ class DeadStreamsTracker:
         the channel, then cleanup_removed_streams clears the tracker, then the
         next run sees no streams to check.
         """
-        removed_count = 0
-        skipped_low_quality = 0
         try:
-            dead_streams = (
-                self.get_dead_streams_for_channel(channel_id)
-                if channel_id is not None
-                else self.get_dead_streams()
-            )
-            for url, stream_info in dead_streams.items():
-                if url not in current_stream_urls:
-                    reason = stream_info.get('reason', 'unknown')
-                    if reason == 'silent_audio' and channel_id is not None:
-                        continue
-                    if reason == 'low_quality':
-                        # Stream was removed by the checker for failing quality
-                        # thresholds, not because the provider dropped it.
-                        # Keep the tracker entry so subsequent runs know to
-                        # continue excluding it without re-checking.
-                        skipped_low_quality += 1
-                        continue
-                    self.db.remove_dead_stream(url)
-                    removed_count += 1
-                    if channel_id is not None:
-                        logger.info(
-                            f"Removed dead stream no longer in channel playlist: "
-                            f"{stream_context(stream_id=stream_info.get('stream_id'), stream_url=url, channel_id=channel_id)}"
-                        )
-                    else:
-                        logger.info(
-                            f"Removed dead stream no longer in playlist: "
-                            f"{stream_ref(stream_info.get('stream_id'), url)}"
-                        )
-            if skipped_low_quality:
-                scope = f" for {channel_ref(channel_id)}" if channel_id is not None else ""
-                logger.debug(
-                    f"Skipped cleanup of {skipped_low_quality} low_quality stream(s){scope} "
-                    f"— still present in M3U source, excluded from channel by quality threshold"
-                )
-            return removed_count
-        except Exception as e:
-            logger.error(f"Error cleaning up removed streams: {scrub_urls(e)}")
+            removed = self.db.cleanup_missing_dead_streams(current_stream_urls, channel_id)
+            if removed:
+                scope = channel_ref(channel_id) if channel_id is not None else "playlist"
+                logger.info("Removed %d missing dead stream(s) from %s", removed, scope)
+            return removed
+        except Exception as exc:
+            # SQL exceptions can contain every bound URL and stream name.
+            logger.error("Dead stream cleanup rolled back (%s)", type(exc).__name__)
             return 0
     
     def clear_all_dead_streams(self) -> int:

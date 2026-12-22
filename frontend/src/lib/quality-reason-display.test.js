@@ -56,6 +56,13 @@ describe('getQualityReasonDisplay', () => {
     expect(getQualityReasonDisplay({ quality_reason_detail: 'none' })).toBeNull()
   })
 
+  it('explains why a passing stream can still be marked dead', () => {
+    expect(getQualityReasonDisplay({ status: 'dead', quality_reason_detail: 'revival_disabled' })).toMatchObject({
+      code: 'revival_disabled',
+      text: 'Automatic revival disabled: The stream passed this check and remains marked dead under this profile',
+    })
+  })
+
   it('explains incomplete bitrate rows from status fallback', () => {
     expect(getQualityReasonDisplay({
       status: 'incomplete_bitrate',

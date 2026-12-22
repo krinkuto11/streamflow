@@ -15,10 +15,20 @@ function providerLabel(row) {
   return `${row.provider_name?.trim() || 'Unknown'} (${row.provider_id})`
 }
 
+function PlaybackStart({ seconds }) {
+  const date = Number.isFinite(seconds) && seconds > 0 ? new Date(seconds * 1000) : null
+  if (!date || !Number.isFinite(date.getTime())) return <span className="text-muted-foreground">Unavailable</span>
+  return <time dateTime={date.toISOString()} className="whitespace-nowrap">
+    {date.toLocaleDateString()}{' '}
+    <span className="block text-xs text-muted-foreground">{date.toLocaleTimeString()}</span>
+  </time>
+}
+
 const recent = { search: '', sort: 'recent', order: 'desc', page: 1 }
 const columns = [
   ['stream_name', 'Stream source', 'asc'],
   ['provider', 'Provider', 'asc'],
+  ['started_at', 'Last start', 'desc'],
   ['observed_seconds', 'Observed', 'desc'],
   ['stalled_seconds', 'Stalled', 'desc'],
   ['failovers', 'Failovers', 'desc'],
@@ -38,7 +48,7 @@ function HistoryTable({ streams, view, onChange }) {
   }, [view])
 
   return <div ref={scroller} className="max-h-[28rem] overflow-auto rounded-md border">
-    <table className="w-full min-w-[43rem] text-sm tabular-nums [&_td]:px-3 [&_td]:py-2">
+    <table className="w-full min-w-[50rem] text-sm tabular-nums [&_td]:px-3 [&_td]:py-2">
       <caption className="sr-only">Passive playback stability history</caption>
       <thead className="sticky top-0 z-10 bg-card"><tr className="border-b text-left">
         {columns.map(([key, label]) => {
@@ -56,6 +66,7 @@ function HistoryTable({ streams, view, onChange }) {
       <tbody>{streams.map(row => <tr key={row.stream_id} className="border-b last:border-0 hover:bg-muted/50">
         <td className="max-w-72 [overflow-wrap:anywhere]"><NetworkText>{row.stream_name || `Stream ${row.stream_id}`}</NetworkText></td>
         <td className="max-w-48 [overflow-wrap:anywhere]"><NetworkText>{providerLabel(row)}</NetworkText></td>
+        <td><PlaybackStart seconds={row.started_at} /></td>
         <td>{Math.floor(row.observed_seconds / 60)} min</td><td>{Math.round(row.stalled_seconds)} s</td><td>{row.failovers}</td>
         <td>{row.eligible && typeof row.score === 'number' ? `${Math.round(row.score * 100)}%` : 'Not enough data'}</td>
       </tr>)}</tbody>
@@ -102,7 +113,13 @@ export function PlaybackStabilityHistory({ status, view = recent, onChange, pend
               disabled={pending || page >= pages} onClick={() => onChange({ ...view, page: page + 1 })}><ChevronRight /></Button>
           </div>}
         </div>
-        {streams.length > 0 && <HistoryTable streams={streams} view={view} onChange={onChange} />}
+        {streams.length > 0 && <>
+          <HistoryTable streams={streams} view={view} onChange={onChange} />
+          <p className="text-xs text-muted-foreground">
+            Last start shows when the most recently observed Dispatcharr session for each source began, in your local time.
+            A session can start before a source switch. Older records may lack a start time.
+          </p>
+        </>}
       </div>}
   </div>
 }

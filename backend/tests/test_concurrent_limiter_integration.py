@@ -278,7 +278,8 @@ def sport_preflight(monkeypatch, tmp_path):
     from apps.stream.teamarr_preflight_service import TeamarrPreflightService
 
     def run(*, minimum=1000, remove=False, limit=0, provider_limit=0, sort_mode='quality',
-            cached=False, tied_healthy=False, previous_reason=None):
+            cached=False, tied_healthy=False, previous_reason=None, watched_elsewhere=False,
+            retained_failure=False, reverse_probes=False):
         samples = {81: ('1920x1080', 30, 192), 64: ('1280x720', 25, 2900)}
         if tied_healthy:
             samples[32] = samples[64]
@@ -335,6 +336,15 @@ def sport_preflight(monkeypatch, tmp_path):
         service._check_channel_limits = Mock(return_value=None)
         service._get_active_viewer_protected_stream_ids = Mock(return_value=set())
         scheduler = Mock()
+        if retained_failure:
+            profile['stream_checking'].update(allow_revive=False, blank_check_enabled=True)
+            service.dead_streams_tracker.is_dead.side_effect = lambda url: url.endswith('/64')
+            results[0].update(blank_detected=True, freeze_detected=True, blank_probe_ran=True)
+        if reverse_probes:
+            results.reverse()
+        if watched_elsewhere:
+            results[0].update(provider_limit_skipped=True, reason_detail='stream_in_use',
+                              status='SKIPPED_PROVIDER_LIMIT', cached=True)
         scheduler.check_streams_with_limits.return_value = results
         monkeypatch.setattr('apps.stream.concurrent_stream_limiter.get_smart_scheduler', lambda **kw: scheduler)
 
@@ -381,6 +391,29 @@ def test_sport_preflight_favors_playable_feed_before_applying_limits(
     assert rows[81]['action'] == ('retained' if 81 in expected else 'not_retained')
     if 81 in expected:
         assert rows[81]['score'] == 0
+
+
+def test_preflight_keeps_shared_live_source_in_place_despite_cached_low_bitrate(sport_preflight):
+    assigned, rows = sport_preflight(remove=True, watched_elsewhere=True)
+    assert assigned == [81, 64]
+    assert rows[81]['reason'] == 'active_viewer_protected'
+    assert rows[64]['status'] == 'alive'
+
+
+@pytest.mark.parametrize('reverse_probes', [False, True])
+def test_score_only_rescores_retained_stream_after_successful_check(sport_preflight, reverse_probes):
+    assigned, rows = sport_preflight(minimum=2500, limit=15, provider_limit=3, tied_healthy=True,
+                                    retained_failure=True, reverse_probes=reverse_probes)
+    assert assigned == [64, 32, 81]
+    assert rows[64]['score'] == rows[32]['score'] > 0
+    assert rows[64]['status'] != 'dead'
+    assert rows[81]['status'] == 'dead' and rows[81]['score'] == 0
+
+
+def test_equal_healthy_scores_keep_assignment_order_when_probes_finish_in_reverse(sport_preflight):
+    assigned, rows = sport_preflight(tied_healthy=True, reverse_probes=True)
+    assert rows[64]['score'] == rows[32]['score']
+    assert assigned == [64, 32, 81]
 
 
 def test_sport_preflight_fills_soft_provider_cap_with_healthy_streams(sport_preflight):
@@ -2154,7 +2187,7 @@ def test_cached_incomplete_bitrate_is_na_current_but_uses_history_for_scoring():
         ) as mock_update_channel,
         patch(
             'apps.stream.stream_checker_service.batch_update_stream_stats',
-            return_value=(2, 0),
+            return_value=(1, 0),
         ) as mock_batch_update,
         patch(
             'apps.stream.stream_checker_service._get_base_url',
@@ -2215,17 +2248,11 @@ def test_cached_incomplete_bitrate_is_na_current_but_uses_history_for_scoring():
     assert cached_report_row['bitrate_recheck_attempted'] is True
     assert cached_report_row['bitrate_recheck_outcome'] == 'unavailable'
 
-    cached_persist_payload = next(
-        item['stream_stats']
-        for item in mock_batch_update.call_args.args[0]
-        if item['stream_id'] == cached_stream['id']
-    )
-    assert 'ffmpeg_output_bitrate' not in cached_persist_payload
-    assert cached_persist_payload['measurement_incomplete'] is True
-    assert cached_persist_payload['measurement_incomplete_reason'] == 'missing_bitrate_after_recheck'
-    assert cached_persist_payload['bitrate_recheck_required'] is True
-    assert cached_persist_payload['bitrate_recheck_attempted'] is True
-    assert cached_persist_payload['bitrate_recheck_outcome'] == 'unavailable'
+    # Retain the cached evidence in the report without replaying it over
+    # a newer measurement in Dispatcharr.
+    writes = mock_batch_update.call_args.args[0]
+    assert [row['stream_id'] for row in writes] == [new_stream['id']]
+    assert writes[0]['stream_stats']['ffmpeg_output_bitrate'] == measured_new_result['bitrate_kbps']
 
 
 if __name__ == '__main__':

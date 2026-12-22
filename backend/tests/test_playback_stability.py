@@ -15,9 +15,9 @@ from apps.stream.checker.classification import CheckerClassificationMixin
 from apps.api.playback_stability_handlers import playback_stability_config_response, playback_stability_status_response
 
 
-def snapshot(stream_id=1, session='one', clients=('viewer',), total_bytes=100, channel_id=10, fingerprint='source'):
+def snapshot(stream_id=1, started_at=900, clients=('viewer',), total_bytes=100, channel_id=10, fingerprint='source'):
     return {'channel_uuid': 'uuid', 'channel_id': channel_id, 'stream_id': stream_id,
-            'source_fingerprint': fingerprint, 'session': session, 'clients': frozenset(clients), 'total_bytes': total_bytes}
+            'source_fingerprint': fingerprint, 'started_at': started_at, 'clients': frozenset(clients), 'total_bytes': total_bytes}
 
 
 def observe(tracker, seconds, **kwargs):
@@ -47,7 +47,7 @@ def test_normal_ends_resets_retunes_and_gaps_are_not_failures(kind):
         assert tracker.consume([], now, 10) == []
         assert not tracker.legs
         return
-    if kind == 'new_session': next_item.update(session='two', stream_id=2)
+    if kind == 'new_session': next_item.update(started_at=1065, stream_id=2)
     if kind == 'viewer_changed': next_item.update(clients=frozenset({'new'}), stream_id=2)
     if kind == 'gap': now = 1200; next_item['stream_id'] = 2
     if kind == 'counter_reset': next_item['total_bytes'] = 0
@@ -66,7 +66,9 @@ def test_continuous_source_switch_is_a_single_failover_after_initial_tuning():
     assert len(changed) == 1
     assert changed[0]['stream_id'] == 1
     assert changed[0]['failovers'] == 1
-    assert tracker.consume([snapshot(stream_id=2, total_bytes=300)], 1080, 10)[0]['failovers'] == 0
+    after_switch = tracker.consume([snapshot(stream_id=2, total_bytes=300)], 1080, 10)[0]
+    assert after_switch['failovers'] == 0
+    assert after_switch['started_at'] == changed[0]['started_at'] == 900
     tracker = PlaybackTracker()
     observe(tracker, 10)
     assert tracker.consume([snapshot(stream_id=2)], 1020, 10) == []
@@ -93,6 +95,7 @@ def test_long_watch_rotates_checkpoints_without_breaking_continuity():
     rows = observe(tracker, 1250)
     final = {row['id']: row for row in rows}
     assert len(final) == 3
+    assert {row['started_at'] for row in final.values()} == {900}
     assert sum(r['observed_seconds'] for r in final.values()) == 1250
     assert max(r['observed_seconds'] for r in final.values()) <= 600
     assert sum(r['samples'] for r in final.values()) == 125
@@ -136,7 +139,9 @@ def test_defaults_and_disabled_upgrades_do_no_polling_or_writes():
     {'clients': [{'client_id': 'probe', 'user_agent': 'StreamFlow/1.0'}]},
     {'clients': [{'client_id': 'unknown'}]}, {'clients': None, 'client_count': 1},
     {'total_bytes': None}, {'total_bytes': -1}, {'total_bytes': float('nan')},
-    {'started_at': None}, {'started_at': float('inf')}, {'stream_id': None},
+    {'started_at': None}, {'started_at': float('inf')}, {'started_at': float('nan')},
+    {'started_at': False}, {'started_at': '900'}, {'started_at': -1}, {'started_at': 1700000000000},
+    {'stream_id': None},
 ])
 def test_technical_unknown_or_malformed_playbacks_are_not_evidence(override):
     s, udi, _ = service()
@@ -155,9 +160,47 @@ def test_teamarr_and_regular_streams_follow_identical_opt_in_rules():
     udi._get_proxy_status.assert_called_with(require_authoritative=True)
     status = s.get_status()
     assert status['streams'][0]['observed_seconds'] == 610
+    assert status['streams'][0]['started_at'] == 900
     assert status['streams'][0]['eligible'] is True
     assert 'source_fingerprint' not in status['streams'][0]
     assert 'clients' not in str(status['streams']) and 'provider.invalid' not in str(status)
+
+
+def test_history_reports_proxy_start_after_restart_and_later_session():
+    s, udi, clock = service()
+    playback = udi._get_proxy_status.return_value['uuid']
+    for now, started_at in [(1000, 900), (1010, 900), (1020, 1019.5), (1030, 1019.5)]:
+        playback.update(started_at=started_at, total_bytes=now)
+        clock.return_value = now
+        assert s.run_once()
+    restarted, _, later = service()
+    later.return_value = 1100
+    row = restarted.get_status(history=HistoryQuery())['streams'][0]
+    assert row['started_at'] == 1019.5
+    assert row['last_seen'] == 1030
+    assert row['observed_seconds'] == 20
+    assert row['failovers'] == 0
+
+
+def test_source_start_follows_latest_observation_across_overlapping_sessions_and_retention():
+    repo = PlaybackStabilityRepository()
+    base = dict(stream_id=1, source_fingerprint='url-hash', observed_seconds=30, samples=3)
+    repo.save([dict(base, id='a', channel_id=1, last_seen=240, started_at=100),
+               dict(base, id='b', channel_id=2, last_seen=230, started_at=190),
+               dict(base, id='c', channel_id=3, last_seen=240, started_at=200, source_fingerprint='old')])
+
+    def summary(cutoff):
+        return next(r for r in repo.summaries(cutoff, aggregate_streams=True)
+                    if r['source_fingerprint'] == 'url-hash')
+
+    assert summary(229)['started_at'] == 100
+    assert summary(231)['started_at'] == 100
+    assert summary(231)['observed_seconds'] == 30
+    repo.save([dict(base, id='b', channel_id=2, last_seen=240, started_at=190)])
+    assert summary(231)['started_at'] == 190
+    assert summary(231)['observed_seconds'] == 60
+    repo.save([dict(base, id='legacy', channel_id=4, last_seen=250)])
+    assert summary(231)['started_at'] is None
 
 
 def test_status_identifies_same_named_sources_by_current_provider_without_exposing_account_data():
@@ -316,6 +359,7 @@ def test_history_filters_and_sorts_displayed_sources_without_changing_their_evid
     udi.get_m3u_account_by_id.side_effect = accounts.get
     s.repository.save([
         dict(id=str(sid), channel_id=1, stream_id=sid, last_seen=1000 - sid,
+             started_at={2: 300, 3: 700, 4: 600}.get(sid),
              source_fingerprint=source_fingerprint(sources[sid]), observed_seconds=observed,
              samples=observed // 10, stalled_seconds=stalled, stalls=0, failovers=failovers)
         for sid, observed, stalled, failovers in [(1, 60, 0, 0), (2, 600, 600, 10),
@@ -342,6 +386,8 @@ def test_history_filters_and_sorts_displayed_sources_without_changing_their_evid
     assert ids(search='aLpHa', sort='provider', order='asc') == [3, 2]
     assert ids(search='private') == ids(search='.*') == []
     assert ids(sort='stream_name', order='asc') == [2, 3, 4, 1]
+    assert ids(sort='started_at') == [3, 4, 2, 1]
+    assert ids(sort='started_at', order='asc') == [2, 4, 3, 1]
     assert ids(sort='observed_seconds') == [3, 4, 2, 1]
     assert ids(sort='stalled_seconds', order='asc') == [1, 4, 3, 2]
     assert ids(sort='failovers') == [2, 3, 1, 4]
