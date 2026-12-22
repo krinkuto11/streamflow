@@ -1179,6 +1179,7 @@ class AutomationRunStatusTests(unittest.TestCase):
             "details": [{
                 "channel_id": 10,
                 "channel_name": "Channel 10",
+                "original_ids": [1, 2],
                 "kept_ids": [1],
                 "removed_streams": [{"id": 2}],
                 "validate_enabled": True,
