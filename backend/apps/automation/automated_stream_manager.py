@@ -3887,9 +3887,16 @@ class AutomatedStreamManager:
             validate_enabled = settings.get("validate_enabled", False)
             preserve_custom = settings.get("preserve_custom_streams", False)
             
-            # Get streams for this channel
-            channel_streams = udi.get_channel_streams(channel_id)
-            if not channel_streams:
+            # Validate the same ordered assignment we will check before writing.
+            # get_channel_streams omits IDs whose metadata is missing from UDI.
+            if 'streams' in channel:
+                original_ids = list(channel['streams'] or [])
+            else:
+                original_ids = [
+                    stream['id'] for stream in udi.get_channel_streams(channel_id)
+                    if isinstance(stream, dict) and 'id' in stream
+                ]
+            if not original_ids:
                 continue
             
             streams_to_keep = []
@@ -3902,13 +3909,7 @@ class AutomatedStreamManager:
                 )
             protected_custom_ids = []
             
-            for stream in channel_streams:
-                if not isinstance(stream, dict) or 'id' not in stream:
-                    continue
-                
-                stream_id = stream['id']
-                stream_name_in_channel = stream.get('name', '')
-                
+            for stream_id in original_ids:
                 # Look up full stream data to get m3u_account and up-to-date name
                 full_stream = stream_lookup.get(stream_id)
                 if not full_stream:
@@ -3924,7 +3925,7 @@ class AutomatedStreamManager:
                     protected_custom_ids.append(stream_id)
                     continue
                 
-                stream_name = full_stream.get('name', stream_name_in_channel)
+                stream_name = full_stream.get('name', '')
                 stream_m3u_account = full_stream.get('m3u_account')
                 
                 # Check Regex/TVG-ID Validity
@@ -3955,6 +3956,7 @@ class AutomatedStreamManager:
                     "channel_name": channel_name,
                     "removed_count": len(streams_to_remove),
                     "removed_streams": streams_to_remove,
+                    "original_ids": original_ids,
                     "kept_ids": streams_to_keep,
                     "protected_ids": protected_custom_ids,
                     "validate_enabled": validate_enabled
@@ -5054,10 +5056,12 @@ class AutomatedStreamManager:
                             channel_validate_enabled = detail.get("validate_enabled", False)
                             if channel_validate_enabled:
                                 try:
-                                    # Update channel with kept streams
+                                    # Keep the write precondition out of the public validation report.
+                                    original_ids = detail.pop("original_ids")
                                     success = update_channel_streams(
                                         channel_id,
                                         kept_ids,
+                                        expected_current_stream_ids=original_ids,
                                         allow_dead_streams=(not dead_stream_removal_enabled),
                                         # Preserved custom streams must survive the writer's
                                         # dead-stream filter, not just this keep list.

@@ -14,8 +14,14 @@ These notes cover changes since 2.10.0. Check the [published releases](https://g
 - Check the Dispatcharr connection and channel count. StreamFlow verifies inventory changes before publishing them. An incomplete refresh retains the last valid data for another attempt.
 - Allow the automatic database migrations to finish. They add playback start times and a channel lookup index for dead-stream history. Older playback rows can lack a start time. The index migration preserves existing tracker entries.
 - Run a Quality Check on a small selection of channels. Under **Changelog**, open the run and expand **Quality check timings**. Review measured and skipped streams, waits by provider and interruptions for viewers. Waits can overlap across streams, so their sum can exceed the duration of the run.
+- For sports feeds that show a blank screen before kickoff, open **Settings → Profiles → Edit profile → Stream Checking** and turn off **Remove Dead Streams From Channel** to keep failed feeds. Run another Quality Check once the event starts. A retained feed that passes a fresh check regains its score and rank even with **Allow Automatic Revive** off. Matching a removed feed again still requires that option. Stream limits, viewer protection and the separate removal rule for confirmed silence still apply.
+- Expand a channel in **Changelog** to see the recorded order. Exact ties keep their channel order. Reload Dispatcharr before comparing the current assignment with the run. Viewer protection, stream limits and later changes can affect the live list.
 - During ordinary playback, verify that a check leaves the active source alone. Provider capacity still comes from M3U accounts and profiles. Dispatcharr's advertised HDHR tuner count only describes the client-facing device.
 - Keep your existing video acceleration settings. Visual probes can use hardware decoding. Bitrate measurement copies compressed packets and skips a redundant software retry. A source that yields no reliable bitrate still receives the configured follow-up checks.
+
+## Image security
+
+The container excludes the unused native Pillow ImageMath extension affected by [CVE-2026-137940](https://github.com/python-pillow/Pillow/security/advisories/GHSA-rr9w-vmjp-9cg9). Package scanners can still report Pillow 13.0.0. Standalone installations need a [separate mitigation](dependency-management.md#pillow-1300-runtime-mitigation) until a patched release is available.
 
 ## New controls and maintenance
 

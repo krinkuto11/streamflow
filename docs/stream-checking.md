@@ -174,9 +174,9 @@ result with the currently selected profile. Teamarr preflight requires
 positive evidence of audio before reusing a successful check for this profile.
 
 To keep flagged streams at the end of the channel, turn off **Remove Dead
-Streams From Channel**. With **Allow Automatic Revive** enabled, a fresh
-check can restore their rank once audio returns. If removal is enabled,
-flagged streams follow the same removal policy as other failed streams.
+Streams From Channel**. A retained stream can regain its rank when a fresh
+check confirms audio has returned, even with **Allow Automatic Revive** off.
+If removal is enabled, flagged streams follow the normal removal policy.
 
 Blank and freeze detection use a separate visual probe. They can run
 independently of the audio checks.
@@ -332,7 +332,12 @@ Streams that fail the active profile's checks receive a score of zero. For examp
 
 With **Remove Dead Streams From Channel** off, failed streams can fill spare slots after the passing streams. The provider cap still prefers a mix of providers among passing streams. Turning removal on drops failed streams from the channel. Active-viewer protection continues to reserve streams that are in use.
 
-If `allow_revive: true` is set in the profile, dead streams are re-checked on each run and restored to the channel if they pass.
+Under **Settings → Profiles → Edit profile → Stream Checking**, use the two controls independently.
+
+- With **Remove Dead Streams From Channel** off, a stream still assigned to the channel regains normal scoring and ranking as soon as it passes a fresh, complete check. This works with **Allow Automatic Revive** on or off. A cached result or a skipped check cannot clear its previous failure.
+- **Allow Automatic Revive** lets Stream Matching reconsider a previously failed source. When removal is on, this option also lets a new successful check clear a tracked failure. A source removed for confirmed silence needs a conclusive check with sound under the silence policy.
+
+For a sports feed that shows a blank picture before kickoff, keep the stream assigned and run another check after the broadcast starts. A check before kickoff cannot predict when the signal will return.
 
 ---
 

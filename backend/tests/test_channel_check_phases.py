@@ -74,6 +74,67 @@ def test_shared_rows_preserve_dead_reason_and_current_evidence(reason):
     checker._get_m3u_account_name.assert_called_once_with(1, None)
 
 
+@pytest.mark.integration
+@pytest.mark.parametrize("revive", [False, True])
+@pytest.mark.parametrize("bitrate", [7000, 191])
+def test_retained_stream_uses_current_measurement_with_either_revive_setting(
+    cached_channel, bitrate, revive,
+):
+    checker, streams, scheduler, write, stats_write = cached_channel
+    profile = checker._checker_get_automation_config_manager().get_profile("tv")
+    profile["stream_checking"].update(
+        allow_revive=revive, remove_dead_streams=False, min_bitrate=2500, m3u_priority_mode="quality",
+    )
+    checker.dead_streams_tracker.is_dead.side_effect = lambda url: url == streams[0]["url"]
+    scheduler.check_streams_with_limits.return_value = [
+        dict(stream_id=s["id"], stream_name=s["name"], stream_url=s["url"],
+             resolution="1920x1080", fps=50, bitrate_kbps=bitrate if s["id"] == 1 else 6000,
+             video_codec="h264", audio_codec="aac", audio_stream_present=True)
+        for s in streams
+    ]
+    result = checker._check_channel_concurrent(
+        77, forced_profile_id="tv", force_check_override=True, run_mode="teamarr_preflight",
+    )
+    assert not result.get("error"), result
+    current = next(row for row in result["analyzed_streams"] if row["stream_id"] == 1)
+    batch = next(row for row in result["checked_streams"] if row["stream_id"] == 1)
+    single = single_stream_row(checker, streams[0], current, None, profile=profile, udi=None)
+    inspection = next(row for row in result["preflight_inspection"]["streams"] if row["stream_id"] == 1)
+    stored = next(item["stream_stats"] for item in stats_write.call_args.args[0] if item["stream_id"] == 1)
+    assert inspection["action"] == "retained"
+    if bitrate == 7000:
+        assert write.call_args.args[1] == [1, 2]
+        assert result["good_streams_count"] == 2 and result["dead_streams_count"] == 0
+        checker.dead_streams_tracker.mark_as_alive.assert_called_once_with(streams[0]["url"])
+        assert batch["status"] == "revived" and single["status"] == "completed"
+        assert single["score"] > 0 and batch["score"] == inspection["score"] > 0
+        assert stored["quality_score"] > 0 and stored["quality_reason_detail"] == "none"
+    else:
+        assert write.call_args.args[1] == [2, 1]
+        assert result["good_streams_count"] == result["dead_streams_count"] == 1
+        checker.dead_streams_tracker.mark_as_alive.assert_not_called()
+        assert single["score"] == stored["quality_score"] == 0
+        for row in (batch, single):
+            assert row["status"] == "low_quality"
+            assert row["quality_reason_detail"] == "bitrate_below_threshold"
+        assert "bitrate_below_threshold" in inspection["reason"]
+
+
+@pytest.mark.parametrize("changes", [
+    {"measurement_incomplete": True}, {"bitrate_kbps": None, "scoring_bitrate_kbps": 7000},
+    {"preempted": True}, {"failed_quality_check": True}, {"bitrate_recheck_required": True},
+    {"visual_probe_ran": True, "visual_probe_completed": False},
+])
+def test_retained_recovery_needs_new_complete_evidence(changes):
+    from apps.stream.checker.channel_selection import retained_check_passed
+
+    fresh = {"stream_id": 1, "bitrate_kbps": 7000}
+    assert retained_check_passed(fresh, assigned_ids={1}, checked_ids={1})
+    assert not retained_check_passed(fresh, assigned_ids={2}, checked_ids={1})
+    assert not retained_check_passed(fresh, assigned_ids={1}, checked_ids={2})
+    assert not retained_check_passed({**fresh, **changes}, assigned_ids={1}, checked_ids={1})
+
+
 @pytest.mark.parametrize("sample", [
     None, {"status": "cached"}, {"cached": True, "provider_limit_skipped": True},
 ])

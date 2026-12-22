@@ -519,10 +519,17 @@ export default function AutomationProfileEditor() {
                                             <div className="flex items-center space-x-3 bg-muted/50 p-3 rounded-md">
                                                 <Switch
                                                     id="revive"
+                                                    aria-describedby="revive-help"
                                                     checked={profile.stream_checking.allow_revive}
                                                     onCheckedChange={(checked) => updateProfile('stream_checking.allow_revive', checked)}
                                                 />
-                                                <Label htmlFor="revive" className="cursor-pointer font-medium">Allow Automatic Revive (Dead &rarr; Alive)</Label>
+                                                <div className="space-y-0.5">
+                                                    <Label htmlFor="revive" className="cursor-pointer font-medium">Allow Automatic Revive (Dead &rarr; Alive)</Label>
+                                                    <p id="revive-help" className="text-[10px] text-muted-foreground">
+                                                        Lets Stream Matching reassign failed streams and allows recovery when removal is on.
+                                                        Streams removed for confirmed silence also need a fresh check that detects sound.
+                                                    </p>
+                                                </div>
                                             </div>
                                             <div className="flex items-center space-x-3 bg-muted/50 p-3 rounded-md">
                                                 <Switch
@@ -549,12 +556,17 @@ export default function AutomationProfileEditor() {
                                             <div className="flex items-center space-x-3 bg-muted/50 p-3 rounded-md">
                                                 <Switch
                                                     id="remove_dead_streams"
+                                                    aria-describedby="remove-dead-streams-help"
                                                     checked={profile.stream_checking.remove_dead_streams ?? true}
                                                     onCheckedChange={(checked) => updateProfile('stream_checking.remove_dead_streams', checked)}
                                                 />
                                                 <div className="space-y-0.5">
                                                     <Label htmlFor="remove_dead_streams" className="cursor-pointer font-medium">Remove Dead Streams From Channel</Label>
-                                                    <p className="text-[10px] text-muted-foreground">When disabled, dead streams are kept in channel ordering during this profile&apos;s checks.</p>
+                                                    <p id="remove-dead-streams-help" className="text-[10px] text-muted-foreground">
+                                                        Turn off to keep failed streams at the end of the channel. A retained stream that passes a fresh check
+                                                        regains normal scoring and ranking even when Allow Automatic Revive is off.
+                                                        Stream limits and the separate silence policy still apply.
+                                                    </p>
                                                 </div>
                                             </div>
                                             <div className="flex items-center space-x-3 bg-muted/50 p-3 rounded-md">

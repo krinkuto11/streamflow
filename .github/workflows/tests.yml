@@ -25,11 +25,19 @@ jobs:
           cache: "pip"
           cache-dependency-path: backend/requirements-test.lock
 
-      - name: Install backend dependencies
-        run: python -m pip install --require-hashes -r backend/requirements-test.lock
+      - name: Install backend dependencies in an isolated environment
+        run: |
+          python -m venv "$RUNNER_TEMP/streamflow"
+          echo "$RUNNER_TEMP/streamflow/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/streamflow/bin/python" -m pip install --require-hashes -r backend/requirements-test.lock
+
+      - name: Match the runtime Pillow installation
+        run: |
+          python -I -B backend/scripts/pillow_runtime.py remove
+          python -I -B backend/scripts/pillow_runtime.py verify
 
       - name: Audit production Python dependencies
-        run: pip-audit -r backend/requirements.lock
+        run: python -I -B backend/scripts/audit_runtime.py
 
       - name: Compile backend
         run: python -m compileall backend/apps
@@ -51,8 +59,16 @@ jobs:
           cache: "pip"
           cache-dependency-path: backend/requirements-test.lock
 
-      - name: Install backend dependencies
-        run: python -m pip install --require-hashes -r backend/requirements-test.lock
+      - name: Install backend dependencies in an isolated environment
+        run: |
+          python -m venv "$RUNNER_TEMP/streamflow"
+          echo "$RUNNER_TEMP/streamflow/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/streamflow/bin/python" -m pip install --require-hashes -r backend/requirements-test.lock
+
+      - name: Match the runtime Pillow installation
+        run: |
+          python -I -B backend/scripts/pillow_runtime.py remove
+          python -I -B backend/scripts/pillow_runtime.py verify
 
       - name: Run isolated integration contracts
         run: python -m pytest backend/tests -m "integration and not live" -q

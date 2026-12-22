@@ -99,7 +99,10 @@ def test_preflight_changelog_preserves_bounded_public_probe_and_reuse_evidence()
     from apps.stream.stream_checker_service import StreamCheckerService
 
     profile = _make_profile(checking_enabled=True)
-    streams = [{'id': 11, 'name': 'Retained feed', 'url': 'http://provider.invalid/11', 'stream_stats': {}}]
+    streams = [
+        {'id': 11, 'name': 'Retained feed', 'url': 'http://provider.invalid/11', 'stream_stats': {'quality_score': .1}},
+        {'id': 13, 'name': 'Fallback', 'url': 'http://provider.invalid/13', 'stream_stats': {'quality_score': .99}},
+    ]
     inspection = {'streams': [
         {'stream_id': 11, 'stream_name': 'Retained feed', 'measurement_source': 'previous_measurement',
          'reason': 'known_good_reused', 'measurement_checked_at': '2026-11-04T10:00:00Z',
@@ -117,7 +120,8 @@ def test_preflight_changelog_preserves_bounded_public_probe_and_reuse_evidence()
         service = StreamCheckerService()
         service._require_quality_check_connectivity = Mock(return_value=None)
         service._check_channel = Mock(return_value={
-            'dead_streams_count': 1, 'analyzed_streams': [], 'preflight_inspection': inspection,
+            'dead_streams_count': 1, 'preflight_inspection': inspection,
+            'analyzed_streams': [{'stream_id': 11, 'score': .9}, {'stream_id': 13, 'score': 0}],
         })
         service.dead_streams_tracker = Mock()
         service.dead_streams_tracker.get_dead_streams_for_channel.return_value = {}
@@ -126,7 +130,9 @@ def test_preflight_changelog_preserves_bounded_public_probe_and_reuse_evidence()
         result = service.check_single_channel(channel_id=52, run_mode='teamarr_preflight', force_check=True)
 
     assert result['success'] is True
-    recorded = service.changelog.add_single_channel_check_entry.call_args.kwargs['check_stats']['preflight_inspection']
+    stats = service.changelog.add_single_channel_check_entry.call_args.kwargs['check_stats']
+    assert [(row['stream_id'], row['score']) for row in stats['stream_details']] == [(11, .9), (13, 0)]
+    recorded = stats['preflight_inspection']
     assert [row['stream_id'] for row in recorded['streams']] == [11, 12]
     assert recorded['streams'][0]['reason'] == 'known_good_reused'
     assert recorded['streams'][0]['measurement_checked_at'] == '2026-11-04T10:00:00Z'

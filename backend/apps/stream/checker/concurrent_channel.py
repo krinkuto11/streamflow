@@ -12,7 +12,7 @@ from apps.core.operation_timing import STREAM_OPERATION_TIMINGS
 from apps.core.logging_config import log_function_call, log_function_return, log_state_change
 
 from .channel_assignment import cached_candidate, plan_assignment
-from .channel_selection import partition_streams, removes_dead_streams
+from .channel_selection import partition_streams, removes_dead_streams, retained_check_passed
 from .probe_batch import ChannelProbeBatch
 from .stream_reports import checked_stream_row
 from .heartbeat import create_status_heartbeat
@@ -416,9 +416,8 @@ class CheckerConcurrentChannelMixin:
             else:
                 force_check = bool(force_check_override)
                 owned_force_generation = force_check_generation
-            # NOTE: force_check controls immunity bypass ONLY (all streams are re-analyzed).
-            # It no longer overrides allow_revive — the profile flag is the sole authority
-            # for whether a previously-dead stream can be promoted back to active (Bug 5 fix).
+            # Force only bypasses the grace period. Recovery follows the
+            # profile's removal policy for both manual and scheduled checks.
 
             # Get list of already checked streams to avoid re-analyzing
             checked_stream_info = self.update_tracker.updates.get('channels', {}).get(str(channel_id), {})
@@ -506,6 +505,7 @@ class CheckerConcurrentChannelMixin:
             # be added to dead_stream_ids. Unchecked streams retain their tracker
             # state unchanged until a future run evaluates them directly.
             checked_stream_id_set = {s['id'] for s in streams_to_check}
+            positions = {sid: index for index, sid in enumerate(assigned_stream_ids)}
             if reuse_check is not None and force_check and (
                 force_check_override is None or owned_force_generation is not None
             ):
@@ -752,7 +752,15 @@ class CheckerConcurrentChannelMixin:
                         else:
                             logger.error(f"Failed to mark stream {stream_id} as dead in tracker")
                     elif not is_dead and was_dead:
-                        if allow_revive:
+                        # A source kept on the channel needs no rematching. The
+                        # separate remove-on-silence policy still owns its exclusions.
+                        if allow_revive or (
+                            not dead_stream_removal_enabled
+                            and retained_check_passed(
+                                analyzed, assigned_ids=positions, checked_ids=checked_stream_id_set,
+                            )
+                            and self.dead_streams_tracker.get_dead_reason(stream_url) != 'silent_audio'
+                        ):
                             if self.dead_streams_tracker.mark_as_alive(stream_url):
                                 revived_stream_ids.append(stream_id)
                                 logger.info(
@@ -762,6 +770,11 @@ class CheckerConcurrentChannelMixin:
                         else:
                             # Not allowed to revive, treat as still dead
                             dead_stream_ids.add(stream_id)
+                            # Keep this profile decision out of the stored probe
+                            # diagnostics and preserve any current failure detail.
+                            if (not analyzed.get('failed_quality_check')
+                                    and analyzed.get('quality_reason') in (None, '', 'none')):
+                                analyzed.update(dead_reason='revival_disabled', dead_reason_detail='revival_disabled')
                             analyzed['failed_quality_check'] = True
                             inspection_reasons[stream_id] = 'revival_disabled'
                             logger.info(
@@ -913,10 +926,12 @@ class CheckerConcurrentChannelMixin:
                 analyzed['sort_key'] = self._generate_stream_sort_key(analyzed, priority_m3u_ids, priority_mode)
 
             fallback_ids = {row.get('stream_id') for row in analyzed_streams if row.get('failed_quality_check')}
+            # Never let probe completion order break exact profile ties.
             analyzed_streams.sort(key=lambda row: (
                 row.get('quality_reason_detail') == 'silent_audio',
                 bool(row.get('failed_quality_check')),
                 row['sort_key'],
+                positions.get(row.get('stream_id'), len(positions)),
             ))
 
             reuse_candidates = list(analyzed_streams) if reuse_check is not None else []

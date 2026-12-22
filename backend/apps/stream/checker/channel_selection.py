@@ -2,12 +2,31 @@
 
 import logging
 
+from apps.core.stream_stats_utils import parse_bitrate_value
+
 logger = logging.getLogger("apps.stream.stream_checker_service")
 
 
 def removes_dead_streams(checking):
     """Only explicit opt-in permits removal at matching and checking time."""
     return checking.get("remove_dead_streams") is True
+
+
+def retained_check_passed(sample, *, assigned_ids, checked_ids):
+    """Only a successful new measurement can clear a retained source's failure."""
+    sid = sample.get('stream_id')
+    return (
+        sid in assigned_ids and sid in checked_ids
+        and (parse_bitrate_value(sample.get('bitrate_kbps')) or 0) > 0
+        and not sample.get('failed_quality_check')
+        and not sample.get('error')
+        and sample.get('quality_reason') in (None, '', 'none')
+        and not sample.get('measurement_incomplete')
+        and not sample.get('bitrate_recheck_required')
+        and not sample.get('bitrate_preserved_from_previous_measurement')
+        and not sample.get('preempted')
+        and not (sample.get('visual_probe_ran') and sample.get('visual_probe_completed') is False)
+    )
 
 
 def resolve_single_profile(automation_config, channel_id, channel_name, channel_group_id,

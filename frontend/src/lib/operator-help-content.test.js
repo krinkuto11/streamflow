@@ -155,11 +155,19 @@ describe('operatorHelpSections', () => {
     }
 
     const setup = getOperatorHelpDetailTopic('setup')
-    const silence = getOperatorHelpDetailTopic('automation-periods').settings.find(setting => setting.name === 'Detect silent audio')
+    const checking = getOperatorHelpDetailTopic('automation-periods').settings
+    const silence = checking.find(setting => setting.name === 'Detect silent audio')
     expect(silence.location).toContain('Settings -> Profiles -> Edit profile -> Stream Checking')
     expect(silence.defaultValue).toContain('Report Only')
     expect(silence.useWhen).toContain('Changelog')
     expect(silence.risk).toContain('Allow Automatic Revive')
+    expect(silence.risk).toContain('a fresh check that detects sound')
+    const removal = checking.find(setting => setting.name === 'Remove Dead Streams From Channel')
+    const revive = checking.find(setting => setting.name === 'Allow Automatic Revive')
+    expect(removal.effect).toMatch(/retained stream passes a fresh check.*normal scoring and ranking even when Allow Automatic Revive is off/)
+    expect(revive.effect).toContain('Stream Matching reassign')
+    expect(revive.effect).toContain('When Remove Dead Streams From Channel is on')
+    expect(revive.risk).toContain('removed for confirmed silence')
     expect(setup.settings.find(setting => setting.name === 'API_HOST').controlType).toBe('Container setting')
     expect(setup.settings.find(setting => setting.name === 'Startup cache readiness').controlType).toBe('Status/API')
 

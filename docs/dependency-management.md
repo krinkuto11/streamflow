@@ -136,11 +136,33 @@ python -m piptools compile backend/requirements.txt backend/requirements-dev.txt
 container replaces vulnerable vendored build tooling inherited from the Python
 base image, and both lock files must retain that reviewed version and its hashes.
 
-Verify a regenerated lock before committing it:
+### Pillow 13.0.0 runtime mitigation
+
+[Pillow's advisory](https://github.com/python-pillow/Pillow/security/advisories/GHSA-rr9w-vmjp-9cg9)
+covers integer arithmetic in the optional native ImageMath extension. StreamFlow uses
+image decoding and frame hashes. Production and development images omit the affected
+extension from the copied virtual environment. Both images and both backend test jobs
+verify that it is absent and exercise JPEG, PNG and all four frame hashes.
+
+The lock and package metadata still identify Pillow 13.0.0. Version scanners may
+report CVE-2026-137940. The CI audit keeps that finding visible and accepts it only
+for this version with the component absent and no fix version in the audit report.
+Any other finding or a published fix reported by the audit fails the build.
+
+When [Pillow 13.1.0](https://github.com/python-pillow/Pillow/security/advisories/GHSA-rr9w-vmjp-9cg9)
+or a patched release is available, update both locks, retire this build step and
+the temporary audit handling, and rerun the image and frame tests.
+
+A regular pip installation retains the extension. To match the image, start with a
+fresh virtual environment dedicated to StreamFlow. After installing Pillow 13.0.0,
+run the removal step once and verify it after any dependency changes. From the
+repository root, verify a regenerated test lock with these commands.
 
 ```bash
 python -m pip install --require-hashes -r backend/requirements-test.lock
-pip-audit -r backend/requirements.lock
+python -I -B backend/scripts/pillow_runtime.py remove
+python -I -B backend/scripts/pillow_runtime.py verify
+python -I -B backend/scripts/audit_runtime.py
 python -m pytest backend/tests -m "not integration and not live" -q
 python -m pytest backend/tests -m "integration and not live" -q
 ```

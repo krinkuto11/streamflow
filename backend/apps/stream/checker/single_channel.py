@@ -904,16 +904,9 @@ class CheckerSingleChannelMixin:
                 if inspection is not None:
                     check_stats['preflight_inspection'] = inspection
 
-            # Sort streams by persisted quality_score descending so the
-            # highest-ranked streams (including any that were loop-probed)
-            # appear first. No arbitrary cap — all streams are included so
-            # loop results are never hidden by a slice.
-            streams_sorted = sorted(
-                streams,
-                key=lambda s: (s.get('stream_stats') or {}).get('quality_score') or 0,
-                reverse=True
-            )
-            for stream in streams_sorted:
+            # The post-check assignment includes profile priorities and pinned
+            # viewers. Persisted scores may still belong to an earlier check.
+            for stream in streams:
                 sid = stream.get("id")
                 check_stats["stream_details"].append(single_stream_row(
                     self, stream, analyzed_lookup.get(sid), dead_stream_lookup.get(sid),

@@ -278,7 +278,8 @@ def sport_preflight(monkeypatch, tmp_path):
     from apps.stream.teamarr_preflight_service import TeamarrPreflightService
 
     def run(*, minimum=1000, remove=False, limit=0, provider_limit=0, sort_mode='quality',
-            cached=False, tied_healthy=False, previous_reason=None, watched_elsewhere=False):
+            cached=False, tied_healthy=False, previous_reason=None, watched_elsewhere=False,
+            retained_failure=False, reverse_probes=False):
         samples = {81: ('1920x1080', 30, 192), 64: ('1280x720', 25, 2900)}
         if tied_healthy:
             samples[32] = samples[64]
@@ -335,6 +336,12 @@ def sport_preflight(monkeypatch, tmp_path):
         service._check_channel_limits = Mock(return_value=None)
         service._get_active_viewer_protected_stream_ids = Mock(return_value=set())
         scheduler = Mock()
+        if retained_failure:
+            profile['stream_checking'].update(allow_revive=False, blank_check_enabled=True)
+            service.dead_streams_tracker.is_dead.side_effect = lambda url: url.endswith('/64')
+            results[0].update(blank_detected=True, freeze_detected=True, blank_probe_ran=True)
+        if reverse_probes:
+            results.reverse()
         if watched_elsewhere:
             results[0].update(provider_limit_skipped=True, reason_detail='stream_in_use',
                               status='SKIPPED_PROVIDER_LIMIT', cached=True)
@@ -391,6 +398,22 @@ def test_preflight_keeps_shared_live_source_in_place_despite_cached_low_bitrate(
     assert assigned == [81, 64]
     assert rows[81]['reason'] == 'active_viewer_protected'
     assert rows[64]['status'] == 'alive'
+
+
+@pytest.mark.parametrize('reverse_probes', [False, True])
+def test_score_only_rescores_retained_stream_after_successful_check(sport_preflight, reverse_probes):
+    assigned, rows = sport_preflight(minimum=2500, limit=15, provider_limit=3, tied_healthy=True,
+                                    retained_failure=True, reverse_probes=reverse_probes)
+    assert assigned == [64, 32, 81]
+    assert rows[64]['score'] == rows[32]['score'] > 0
+    assert rows[64]['status'] != 'dead'
+    assert rows[81]['status'] == 'dead' and rows[81]['score'] == 0
+
+
+def test_equal_healthy_scores_keep_assignment_order_when_probes_finish_in_reverse(sport_preflight):
+    assigned, rows = sport_preflight(tied_healthy=True, reverse_probes=True)
+    assert rows[64]['score'] == rows[32]['score']
+    assert assigned == [64, 32, 81]
 
 
 def test_sport_preflight_fills_soft_provider_cap_with_healthy_streams(sport_preflight):
