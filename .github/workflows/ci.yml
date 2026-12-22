@@ -144,7 +144,7 @@ jobs:
         outputs: type=image,name=ghcr.io/${{ github.repository_owner }}/streamflow,push-by-digest=true,name-canonical=true,push=true
 
     - name: Record packages with known advisories in the final image
-      uses: anchore/scan-action@e1165082ffb1fe366ebaf02d8526e7c4989ea9d2 # v7
+      uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
       with:
         image: registry:ghcr.io/${{ github.repository_owner }}/streamflow@${{ steps.build.outputs.digest }}
         fail-build: false
