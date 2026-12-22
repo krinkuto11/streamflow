@@ -68,6 +68,8 @@ def checked_stream_row(service, analyzed, *, dead_ids, revived_ids, udi):
         row["from_cache"] = True
     if stream_id in dead_ids:
         row["status"] = _failure_status(analyzed.get("dead_reason"))
+        if analyzed.get("dead_reason") == "revival_disabled":
+            row.update(quality_reason="revival_disabled", quality_reason_detail="revival_disabled")
     elif stream_id in revived_ids:
         row["status"] = "revived"
         row["score"] = round(analyzed.get("score", 0), 2)

@@ -762,6 +762,11 @@ class CheckerConcurrentChannelMixin:
                         else:
                             # Not allowed to revive, treat as still dead
                             dead_stream_ids.add(stream_id)
+                            # Keep this profile decision out of the stored probe
+                            # diagnostics and preserve any current failure detail.
+                            if (not analyzed.get('failed_quality_check')
+                                    and analyzed.get('quality_reason') in (None, '', 'none')):
+                                analyzed.update(dead_reason='revival_disabled', dead_reason_detail='revival_disabled')
                             analyzed['failed_quality_check'] = True
                             inspection_reasons[stream_id] = 'revival_disabled'
                             logger.info(
@@ -913,10 +918,15 @@ class CheckerConcurrentChannelMixin:
                 analyzed['sort_key'] = self._generate_stream_sort_key(analyzed, priority_m3u_ids, priority_mode)
 
             fallback_ids = {row.get('stream_id') for row in analyzed_streams if row.get('failed_quality_check')}
+            # For exact profile ties, prefer a recovered (still blocked) feed
+            # to a current failure. Never let probe completion order break ties.
+            positions = {sid: index for index, sid in enumerate(assigned_stream_ids)}
             analyzed_streams.sort(key=lambda row: (
                 row.get('quality_reason_detail') == 'silent_audio',
                 bool(row.get('failed_quality_check')),
                 row['sort_key'],
+                row.get('dead_reason') != 'revival_disabled',
+                positions.get(row.get('stream_id'), len(positions)),
             ))
 
             reuse_candidates = list(analyzed_streams) if reuse_check is not None else []

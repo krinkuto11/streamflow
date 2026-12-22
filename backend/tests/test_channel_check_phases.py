@@ -74,6 +74,46 @@ def test_shared_rows_preserve_dead_reason_and_current_evidence(reason):
     checker._get_m3u_account_name.assert_called_once_with(1, None)
 
 
+@pytest.mark.integration
+@pytest.mark.parametrize(("bitrate", "status", "reason"), [
+    (7000, "dead", "revival_disabled"),
+    (191, "low_quality", "bitrate_below_threshold"),
+])
+def test_retained_dead_stream_reports_profile_decision_or_current_failure(
+    cached_channel, bitrate, status, reason,
+):
+    checker, streams, scheduler, write, stats_write = cached_channel
+    profile = checker._checker_get_automation_config_manager().get_profile("tv")
+    profile["stream_checking"].update(
+        allow_revive=False, remove_dead_streams=False, min_bitrate=2500, m3u_priority_mode="quality",
+    )
+    checker.dead_streams_tracker.is_dead.side_effect = lambda url: url == streams[0]["url"]
+    scheduler.check_streams_with_limits.return_value = [
+        dict(stream_id=s["id"], stream_name=s["name"], stream_url=s["url"],
+             resolution="1920x1080", fps=50, bitrate_kbps=bitrate if s["id"] == 1 else 6000,
+             video_codec="h264", audio_codec="aac", audio_stream_present=True)
+        for s in streams
+    ]
+    result = checker._check_channel_concurrent(
+        77, forced_profile_id="tv", force_check_override=True, run_mode="teamarr_preflight",
+    )
+    assert not result.get("error"), result
+    assert write.call_args.args[1] == [2, 1]
+    assert result["good_streams_count"] == result["dead_streams_count"] == 1
+    checker.dead_streams_tracker.mark_as_alive.assert_not_called()
+    current = next(row for row in result["analyzed_streams"] if row["stream_id"] == 1)
+    batch = next(row for row in result["checked_streams"] if row["stream_id"] == 1)
+    single = single_stream_row(checker, streams[0], current, {"id": 1}, profile=profile, udi=None)
+    assert single["score"] == 0
+    for row in (batch, single):
+        assert row["status"] == status
+        assert row["quality_reason_detail"] == reason
+    inspection = next(row for row in result["preflight_inspection"]["streams"] if row["stream_id"] == 1)
+    assert inspection["action"] == "retained" and reason in inspection["reason"]
+    stored = next(item["stream_stats"] for item in stats_write.call_args.args[0] if item["stream_id"] == 1)
+    assert stored["quality_reason_detail"] == ("none" if reason == "revival_disabled" else reason)
+
+
 @pytest.mark.parametrize("sample", [
     None, {"status": "cached"}, {"cached": True, "provider_limit_skipped": True},
 ])

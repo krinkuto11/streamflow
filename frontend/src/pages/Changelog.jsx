@@ -205,12 +205,8 @@ function ChannelItem({ item, groupType, groupIndex, itemIndex, summaryLabel }) {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {[...streamDetails]
-                    .sort((a, b) => {
-                      const scoreA = a.score !== undefined && a.score !== null ? a.score : -Infinity
-                      const scoreB = b.score !== undefined && b.score !== null ? b.score : -Infinity
-                      return scoreB - scoreA
-                    })
+                  {/* Keep the recorded order, including profile priorities and unscored rows. */}
+                  {streamDetails
                     .map((streamDetail, idx) => (
                       <TableRow key={streamDetail.stream_id || `detail-${idx}`}>
                         <TableCell className="font-medium"><NetworkText>{streamDetail.stream_name || 'Unknown'}</NetworkText></TableCell>
