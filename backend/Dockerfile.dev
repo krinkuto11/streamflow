@@ -28,6 +28,10 @@ RUN pip install --no-cache-dir --require-hashes -r requirements.lock
 COPY scripts/build_image_opencv.sh /tmp/
 RUN sed -i 's/\r$//' /tmp/build_image_opencv.sh && sh /tmp/build_image_opencv.sh
 
+# Exclude the unused native Pillow ImageMath extension before copying the venv.
+COPY scripts/pillow_runtime.py /tmp/pillow_runtime.py
+RUN python3 -I -B /tmp/pillow_runtime.py remove
+
 FROM python AS runtime
 # Ubuntu ships a standalone Pebble binary. Both entrypoints run Python directly.
 ENTRYPOINT []
@@ -45,6 +49,8 @@ RUN --mount=type=bind,from=media,source=/out,target=/tmp/cli \
     && test -s /usr/share/doc/streamflow-cjson/series \
     && ldconfig
 COPY --from=vision /opt/streamflow-venv /opt/streamflow-venv
+RUN --mount=type=bind,from=vision,source=/tmp/pillow_runtime.py,target=/tmp/pillow_runtime.py \
+    python3 -I -B /tmp/pillow_runtime.py verify
 WORKDIR /app
 
 # Test the final shared libraries without requiring a GPU on the builder.
@@ -67,6 +73,8 @@ RUN --mount=type=bind,from=vision,source=/tmp/build_image_opencv.sh,target=/tmp/
 
 COPY requirements-dev.txt .
 RUN pip install --no-cache-dir -r requirements-dev.txt
+RUN --mount=type=bind,from=vision,source=/tmp/pillow_runtime.py,target=/tmp/pillow_runtime.py \
+    python3 -I -B /tmp/pillow_runtime.py verify
 
 # Create necessary directories
 RUN mkdir -p csv logs data

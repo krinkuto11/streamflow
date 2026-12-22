@@ -23,6 +23,7 @@ Back up `/app/data` and keep your volume and device mappings. Normal startup req
 
 - Delete selected shared patterns across channels. Concurrent edits are reported and skipped. Unselected rules retain their order.
 - Incremental inventory refreshes validate additions and removals. An index speeds up dead-stream history lookups.
+- Container images omit the optional Pillow ImageMath extension affected by CVE-2026-137940. See the [standalone instructions](https://github.com/krinkuto11/streamflow/blob/dev/docs/dependency-management.md#pillow-1300-runtime-mitigation) for pip installations.
 - The runtime includes FFmpeg 9.1 with verified maintenance patches, SRT 1.5.7 and libass 0.17.5. Image builds publish package reports for AMD64 and ARM64.
 
 ## [2.10.0] - 2026-12-19

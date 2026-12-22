@@ -75,8 +75,17 @@ def test_test_workflow_installs_locks_and_audits_dependencies():
     content = (REPO_ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
 
     assert content.count("pip install --require-hashes -r backend/requirements-test.lock") == 2
-    assert "pip-audit -r backend/requirements.lock" in content
+    assert "python -I -B backend/scripts/audit_runtime.py" in content
+    assert content.count("pillow_runtime.py remove") == content.count("pillow_runtime.py verify") == 2
     assert "npm audit --audit-level=high" in content
+
+
+def test_runtime_excludes_pillow_extension_before_copy_and_verifies_final_install():
+    for path in (REPO_ROOT / "Dockerfile", BACKEND_DIR / "Dockerfile.dev"):
+        text = path.read_text(encoding="utf-8")
+        assert text.index("pillow_runtime.py remove") < text.index("COPY --from=vision /opt/streamflow-venv")
+        assert text.rindex("pillow_runtime.py verify") > text.rindex("pip install")
+        assert text.index("pillow_runtime.py verify") > text.index("COPY --from=vision /opt/streamflow-venv")
 
 
 def test_compose_does_not_restore_removed_sidecar_services():

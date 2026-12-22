@@ -18,6 +18,10 @@ These notes cover changes since 2.10.0. Check the [published releases](https://g
 - During ordinary playback, verify that a check leaves the active source alone. Provider capacity still comes from M3U accounts and profiles. Dispatcharr's advertised HDHR tuner count only describes the client-facing device.
 - Keep your existing video acceleration settings. Visual probes can use hardware decoding. Bitrate measurement copies compressed packets and skips a redundant software retry. A source that yields no reliable bitrate still receives the configured follow-up checks.
 
+## Image security
+
+The container excludes the unused native Pillow ImageMath extension affected by [CVE-2026-137940](https://github.com/python-pillow/Pillow/security/advisories/GHSA-rr9w-vmjp-9cg9). Package scanners can still report Pillow 13.0.0. Standalone installations need a [separate mitigation](dependency-management.md#pillow-1300-runtime-mitigation) until a patched release is available.
+
 ## New controls and maintenance
 
 Playback history supports sorting by **Last start**. In the shared channel patterns dialog, **Delete Selected** removes only the chosen rules. Review any skipped channels if another edit changed those rules in the meantime.
