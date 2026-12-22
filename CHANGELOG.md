@@ -15,7 +15,8 @@ Back up `/app/data` and keep your volume and device mappings. Normal startup req
 
 - Checks protect active viewer sources across channels, prefer idle logins and account for provider profile limits. Teamarr preflight uses the same safeguards.
 - Changelog entries separate measured and skipped streams and show queue, capacity and analysis timings. Playback history can be sorted by the actual session start.
-- Quality checks keep the previous channel order for tied scores and explain why a recovered stream can remain marked dead. The Changelog preserves the recorded order. Validation skips stale assignment changes.
+- When **Remove Dead Streams From Channel** is off, a retained stream that passes a fresh check regains its score even with **Allow Automatic Revive** off. This helps sports feeds that start with a blank picture.
+- Quality checks keep the previous channel order for exact ranking ties. The Changelog preserves the recorded order. Validation skips stale assignment changes.
 - Bitrate measurement avoids a second identical video copy after a timeout. Visual checks retain hardware decoding and CPU fallback.
 - Statistics updates read the current Dispatcharr values in batches to preserve external measurements, including the new join buffer in Dispatcharr 0.35.0.
 
