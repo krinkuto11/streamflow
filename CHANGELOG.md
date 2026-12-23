@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.11.1] - 2026-12-23
+
+This patch updates the frontend dependency `es-toolkit` from 1.52.0 to 1.54.0 through [Dependabot PR #614](https://github.com/krinkuto11/streamflow/pull/614). The update addresses [CVE-2026-144776](https://github.com/advisories/GHSA-mc5p-3gj7-h877) in the library's template utility.
+
+### Updating from 2.11.0
+
+Let any active checks finish, then pull `ghcr.io/krinkuto11/streamflow:latest` or pin `ghcr.io/krinkuto11/streamflow:2.11.1` and recreate the container. Keep your existing data volume and settings. This patch requires no configuration changes or database migrations.
+
+[Full comparison with 2.11.0](https://github.com/krinkuto11/streamflow/compare/2.11.0...2.11.1)
+
 ## [2.11.0] - 2026-12-22
 
 This release improves playback protection during Quality Checks and supports Dispatcharr 0.35.0. Feeds that start with a blank picture can recover their score once the broadcast begins.
