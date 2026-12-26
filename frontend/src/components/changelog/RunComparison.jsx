@@ -2,9 +2,12 @@ import { useCallback } from 'react'
 import { ArrowLeft, RefreshCw } from 'lucide-react'
 import { ChannelDetailsLink } from '@/components/channel-details/ChannelDetailsLink.jsx'
 import { NetworkText, useNetworkText } from '@/components/NetworkPrivacy.jsx'
+import { ResultCard } from '@/components/ResultCard.jsx'
 import { Badge } from '@/components/ui/badge.jsx'
 import { Button } from '@/components/ui/button.jsx'
 import { useTelemetryRequest } from '@/hooks/use-telemetry-request.js'
+import { useCompactView } from '@/hooks/use-compact-view.js'
+import { getQualityReasonDisplay } from '@/lib/quality-reason-display.js'
 import { comparisonParams, pinnedComparisonChanges } from '@/lib/changelog-filters.js'
 import { changelogAPI } from '@/services/api.js'
 
@@ -20,7 +23,7 @@ const changes = {
   top_changed: 'Top source changed', last_working_lost: 'Last working source lost',
 }
 const types = { automation_run: 'Full Check', batch_stream_check: 'Queue check', single_channel_check: 'Single channel' }
-const fieldClass = 'mt-1 min-h-11 w-full min-w-0 rounded-md border bg-background px-2 text-sm text-foreground'
+const fieldClass = 'mt-1 min-h-11 w-full min-w-0 rounded-md border bg-background px-2 text-base text-foreground focus-visible:outline-2 focus-visible:outline-ring md:text-sm'
 const labelClass = 'block min-w-0 text-xs font-medium text-muted-foreground'
 
 function runLabel(run) {
@@ -109,7 +112,7 @@ function Measurement({ row, label }) {
     <div className="flex flex-wrap gap-1">
       {row.outcomes.map(tag => <Badge key={tag} variant="outline">{categories[tag]}</Badge>)}
     </div>
-    {row.reason && <p>{row.reason.replaceAll('_', ' ')}</p>}
+    {row.reason && <p><NetworkText>{row.reason.replaceAll('_', ' ')}</NetworkText></p>}
     <p className="text-xs text-muted-foreground">
       <NetworkText>{row.provider || 'Provider'}</NetworkText> #{row.provider_id ?? '?'} · {' '}
       <NetworkText>{row.profile || 'Profile'}</NetworkText> #{row.profile_id ?? '?'}
@@ -122,31 +125,48 @@ function Measurement({ row, label }) {
   </div>
 }
 
-function Result({ item, range, update }) {
+function currentReason(row) {
+  if (!row) return 'No recorded assignment in the current check'
+  return getQualityReasonDisplay({ reason_detail: row.reason })?.text ||
+    row.outcomes.map(tag => categories[tag]).filter(Boolean).join(' · ') ||
+    (row.measured ? 'Measured' : 'No recorded measurement')
+}
+
+function Result({ item, range, update, compact }) {
   const source = item.current || item.previous
-  return <li className="grid min-w-0 gap-3 py-4 md:grid-cols-[1.2fr_1fr_1fr]">
-    <div className="min-w-0 space-y-1.5 wrap-anywhere">
-      <ChannelDetailsLink channelId={item.channel_id} runId={source.run_id} className="font-semibold">
-        <NetworkText interactive={false}>{source.channel || 'Channel'}</NetworkText> #{item.channel_id ?? '?'}
-      </ChannelDetailsLink>
-      <p className="text-sm"><NetworkText>{source.stream || 'Stream'}</NetworkText> #{item.stream_id ?? '?'}</p>
-      <div className="flex flex-wrap gap-1">
-        <Badge variant={item.change === 'new' ? 'destructive' : 'secondary'}>{changes[item.change]}</Badge>
-        {item.profile_changed && item.change !== 'profile_changed' && <Badge variant="outline">Profile changed</Badge>}
-        {item.top_changed && <Badge variant="outline">Top source #{item.previous_top_id} → #{item.stream_id}</Badge>}
-        {item.last_working_lost && <Badge variant="destructive">Last working source lost</Badge>}
-      </div>
-      {range && <Button variant="outline" className="min-h-11" onClick={() => update({ run_id: item.run_id })}>
-        Open check #{item.run_id}
-      </Button>}
-    </div>
+  const channel = <ChannelDetailsLink channelId={item.channel_id} runId={source.run_id}
+    className="min-h-11 font-semibold md:min-h-0">
+    <NetworkText interactive={false}>{source.channel || 'Channel'}</NetworkText> #{item.channel_id ?? '?'}
+  </ChannelDetailsLink>
+  const stream = <p className="text-sm"><NetworkText>{source.stream || 'Stream'}</NetworkText> #{item.stream_id ?? '?'}</p>
+  const badges = <div className="flex flex-wrap gap-1">
+    <Badge variant={item.change === 'new' ? 'destructive' : 'secondary'}>{changes[item.change]}</Badge>
+    {item.profile_changed && item.change !== 'profile_changed' && <Badge variant="outline">Profile changed</Badge>}
+    {item.top_changed && <Badge variant="outline">Top source #{item.previous_top_id} → #{item.stream_id}</Badge>}
+    {item.last_working_lost && <Badge variant="destructive">Last working source lost</Badge>}
+  </div>
+  const action = range && <Button variant="outline" className="min-h-11" onClick={() => update({ run_id: item.run_id })}>
+    Open check #{item.run_id}
+  </Button>
+  const measurements = <>
     <Measurement row={item.previous} label={item.baseline_id ? 'Earlier #' + item.baseline_id : 'No baseline'} />
     <Measurement row={item.current} label={'Current #' + item.run_id} />
+  </>
+  if (compact) return <li>
+    <ResultCard title={channel} status={badges} actions={action} summary="Compare measurements"
+      reason={<>{stream}<p><NetworkText>{currentReason(item.current)}</NetworkText></p></>}>
+      {measurements}
+    </ResultCard>
+  </li>
+  return <li className="grid min-w-0 gap-3 py-4 md:grid-cols-[1.2fr_1fr_1fr]">
+    <div className="min-w-0 space-y-1.5 wrap-anywhere">{channel}{stream}{badges}{action}</div>
+    {measurements}
   </li>
 }
 
 export function ComparisonResults({ data, query, update }) {
   const range = query.scope === 'range'
+  const compact = useCompactView()
   const pages = Math.ceil(data.matches / data.page_size)
   return <div className="min-w-0 space-y-4">
     <div className="space-y-1">
@@ -156,7 +176,7 @@ export function ComparisonResults({ data, query, update }) {
         ? data.compared + ' with an earlier comparable check'
         : data.baseline ? 'Compared with ' + runLabel(data.baseline) : 'No comparable baseline for this check.'}</p>
       <details className="text-sm text-muted-foreground">
-        <summary className="cursor-pointer">How comparisons work</summary>
+        <summary className="min-h-11 cursor-pointer py-3 focus-visible:outline-2 focus-visible:outline-ring md:min-h-0 md:py-0">How comparisons work</summary>
         <p className="max-w-prose py-2">We compare completed Full Checks for the same periods with measured channels in common.
           Older reports without period IDs need the same measured channels. Channel and stream IDs identify each assignment.
           A changed profile, a skipped check or a missing measurement cannot prove recovery.
@@ -176,16 +196,16 @@ export function ComparisonResults({ data, query, update }) {
     <div className="flex flex-wrap items-center justify-between gap-3">
       <p role="status" className="font-medium">{data.matches} matching {data.matches === 1 ? 'assignment' : 'assignments'}
         {query.category && ' · ' + categories[query.category]}{query.change && ' · ' + changes[query.change]}</p>
-      {query.change && <Button variant="outline" size="sm" onClick={() => update({ change: null })}>All changes</Button>}
+      {query.change && <Button variant="outline" className="min-h-11" onClick={() => update({ change: null })}>All changes</Button>}
     </div>
-    {data.items.length ? <ul className="divide-y border-y">
+    {data.items.length ? <ul className={compact ? 'space-y-3' : 'divide-y border-y'}>
       {data.items.map((row, i) => <Result key={[row.run_id, row.channel_id, row.stream_id, i].join('-')}
-        item={row} range={range} update={update} />)}
+        item={row} range={range} update={update} compact={compact} />)}
     </ul> : <p className="text-sm text-muted-foreground">No assignments match these filters.</p>}
     {(pages > 1 || data.page > 1) && <div className="flex flex-wrap items-center justify-end gap-2">
       <span className="text-sm tabular-nums">Page {data.page} of {Math.max(pages, 1)}</span>
-      <Button variant="outline" disabled={data.page <= 1} onClick={() => update({ result_page: data.page - 1 })}>Previous</Button>
-      <Button variant="outline" disabled={data.page >= pages} onClick={() => update({ result_page: data.page + 1 })}>Next</Button>
+      <Button variant="outline" className="min-h-11" disabled={data.page <= 1} onClick={() => update({ result_page: data.page - 1 })}>Previous</Button>
+      <Button variant="outline" className="min-h-11" disabled={data.page >= pages} onClick={() => update({ result_page: data.page + 1 })}>Next</Button>
     </div>}
   </div>
 }
@@ -216,8 +236,8 @@ export function RunComparison({ params, update, close }) {
     <Filters data={data?.error ? null : data} query={query} update={change} />
     {loading ? <p role="status">Loading saved checks…</p> : failed || data?.error ?
       <div className="flex flex-wrap items-center gap-3" role="alert">
-        {data?.error || 'Could not load saved checks.'}
-        <Button variant="outline" onClick={retry}><RefreshCw className="mr-2 size-4" />Try again</Button>
+        <span className="wrap-anywhere"><NetworkText>{data?.error || 'Could not load saved checks.'}</NetworkText></span>
+        <Button variant="outline" className="min-h-11" onClick={retry}><RefreshCw aria-hidden="true" className="mr-2 size-4" />Try again</Button>
       </div> : data && <ComparisonResults data={data} query={query} update={change} />}
   </div>
 }

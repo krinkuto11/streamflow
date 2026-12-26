@@ -1,3 +1,6 @@
+import { ResultCard } from '@/components/ResultCard.jsx'
+import { useCompactView } from '@/hooks/use-compact-view.js'
+
 const phases = {
   queue_s: 'Queued before worker start',
   wait_s: 'Waiting for capacity',
@@ -22,7 +25,19 @@ function seconds(value) {
 }
 
 function DistributionTable({ rows }) {
+  const compact = useCompactView()
   if (!rows.length) return null
+  if (compact) return <ul className="space-y-3">
+    {rows.map(([label, stats]) => <li key={label}>
+      <ResultCard title={label} status={stats.count + (stats.count === 1 ? ' sample' : ' samples')}
+        reason={'P95 ' + seconds(stats.p95)} summary="Timing details">
+        <dl className="grid grid-cols-2 gap-2 tabular-nums">
+          <div><dt className="text-muted-foreground">Median</dt><dd>{seconds(stats.median)}</dd></div>
+          <div><dt className="text-muted-foreground">Max</dt><dd>{seconds(stats.max)}</dd></div>
+        </dl>
+      </ResultCard>
+    </li>)}
+  </ul>
   return (
     <div className="overflow-x-auto">
       <table className="w-full text-right tabular-nums text-xs">
@@ -56,8 +71,8 @@ export function RunCheckTimings({ timings }) {
   const rows = Object.entries(phases).filter(([key]) => timings.phases[key])
     .map(([key, label]) => [label, timings.phases[key]])
   return (
-    <details className="mx-5 mb-4 min-w-0 rounded-lg border p-3 text-sm">
-      <summary className="cursor-pointer font-medium">
+    <details className="mb-4 min-w-0 rounded-lg border p-2 text-sm wrap-anywhere md:mx-5 md:p-3">
+      <summary className="min-h-11 cursor-pointer font-medium focus-visible:outline-2 focus-visible:outline-ring md:min-h-0">
         Quality check timings · {counts.measured ?? 0} measured · {counts.skipped ?? 0} skipped
         {timings.phases.wait_s && ` · P95 wait ${seconds(timings.phases.wait_s.p95)}`}
       </summary>

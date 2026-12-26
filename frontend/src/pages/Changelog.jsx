@@ -7,9 +7,12 @@ import { hasSilentAudioResult } from '@/lib/silent-audio.js'
 import { NetworkText, useNetworkText } from '@/components/NetworkPrivacy.jsx'
 import { ChannelDetailsLink } from '@/components/channel-details/ChannelDetailsLink.jsx'
 import { RunComparison } from '@/components/changelog/RunComparison.jsx'
+import { StreamResultCards } from '@/components/changelog/StreamResultCards.jsx'
+import { ResultCard } from '@/components/ResultCard.jsx'
 import { activityQuery, compareQuery, isComparison, updateQuery } from '@/lib/changelog-filters.js'
 import { useInRouterContext, useSearchParams } from 'react-router-dom'
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useId } from 'react'
+import { useCompactView } from '@/hooks/use-compact-view.js'
 import { useTelemetryRequest } from '@/hooks/use-telemetry-request.js'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
 import { Button } from '@/components/ui/button.jsx'
@@ -118,7 +121,7 @@ function QualityReasonValue({ stream }) {
   )
 }
 
-function ChannelItem({ item, groupType, groupIndex, itemIndex, summaryLabel, runId }) {
+function ChannelItem({ item, groupType, groupIndex, itemIndex, summaryLabel, runId, compact }) {
   const [logoError, setLogoError] = useState(false)
   const channelLabel = item.channel_name
   const channelStats = groupType === 'check' && item.stats ?
@@ -135,12 +138,12 @@ function ChannelItem({ item, groupType, groupIndex, itemIndex, summaryLabel, run
 
   return (
     <AccordionItem key={itemIndex} value={`channel-${groupIndex}-${itemIndex}`}>
-      <AccordionTrigger className="hover:no-underline py-2">
-        <div className="flex items-center gap-2">
+      <AccordionTrigger className="min-h-11 hover:no-underline py-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2 wrap-anywhere">
           {item.logo_url && !logoError && (
             <img
               src={item.logo_url}
-              alt={channelLabel}
+              alt=""
               className="w-6 h-6 object-contain"
               onError={() => setLogoError(true)}
             />
@@ -152,7 +155,7 @@ function ChannelItem({ item, groupType, groupIndex, itemIndex, summaryLabel, run
         </div>
       </AccordionTrigger>
       <AccordionContent>
-        <div className="space-y-1 pl-4">
+        <div className="min-w-0 space-y-1 wrap-anywhere md:pl-4">
           {!summaryLabel && item.channel_id && <ChannelDetailsLink channelId={item.channel_id} runId={runId} className="min-h-11 text-sm">Channel details</ChannelDetailsLink>}
           {groupType === 'update_match' && item.streams && (
             <ul className="list-none text-sm space-y-1">
@@ -164,7 +167,8 @@ function ChannelItem({ item, groupType, groupIndex, itemIndex, summaryLabel, run
             </ul>
           )}
 
-          {groupType === 'check' && streamDetails.length > 0 && (
+          {groupType === 'check' && streamDetails.length > 0 && (compact
+            ? <StreamResultCards streams={streamDetails} /> :
             <div className="rounded-md border mt-2">
               <Table>
                 <TableHeader>
@@ -331,30 +335,34 @@ function hasStepDetails(name, details) {
     (name === 'Quality Check' && (details.dead_streams_count > 0 || details.revived_streams_count > 0 || details.skipped_streams_count > 0 || details.checked_streams?.length > 0))
 }
 
-function StepHeader({ step, isExpanded, onToggle }) {
+function StepHeader({ step, isExpanded, onToggle, panelId }) {
   const { step: name, status, details } = step
   const hasDetails = hasStepDetails(name, details)
 
+  const Container = hasDetails ? 'button' : 'div'
   return (
-    <div
-      className={`rounded-lg border transition-all ${getStepColor(status, name)} flex items-center justify-between cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 transition-colors p-3 ${isExpanded ? 'ring-1 ring-current/30 shadow-inner' : ''}`}
-      onClick={() => hasDetails && onToggle()}
+    <Container
+      className={`flex min-h-11 min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border p-3 text-left transition-colors ${getStepColor(status, name)}
+        ${hasDetails ? 'cursor-pointer hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring' : ''}
+        ${isExpanded ? 'ring-1 ring-current/30 shadow-inner' : ''}`}
+      {...(hasDetails ? { type: 'button', onClick: onToggle, 'aria-expanded': isExpanded,
+        'aria-controls': isExpanded ? panelId : undefined } : {})}
     >
-      <div className="flex items-center gap-3 font-medium">
-        <div className={`p-1.5 rounded-md ${status === 'success' ? 'bg-current/10 text-current' : 'bg-muted text-muted-foreground'} border border-current/20`}>
+      <span className="flex min-w-0 items-center gap-3 font-medium">
+        <span aria-hidden="true" className={`p-1.5 rounded-md ${status === 'success' ? 'bg-current/10 text-current' : 'bg-muted text-muted-foreground'} border border-current/20`}>
           {getStepIcon(name)}
-        </div>
-        <span className="text-sm">{name}</span>
-      </div>
-      <div className="flex items-center gap-2">
-        <Badge variant="outline" className={`${getStepColor(status, name)} border-current font-bold uppercase text-[9px] px-1.5 py-0 h-4`}>
+        </span>
+        <span className="text-sm text-foreground wrap-anywhere">{name}</span>
+      </span>
+      <span className="flex min-w-0 items-center gap-2 text-foreground">
+        <span className="rounded-full border border-current/50 px-2 py-0.5 text-xs font-medium uppercase wrap-anywhere">
           {status}
-        </Badge>
+        </span>
         {hasDetails && (
-          <ChevronDown className={`h-3 w-3 transition-transform duration-200 ${isExpanded ? 'rotate-180' : ''}`} />
+          <ChevronDown aria-hidden="true" className={`size-4 shrink-0 transition-transform duration-200 ${isExpanded ? 'rotate-180' : ''}`} />
         )}
-      </div>
-    </div>
+      </span>
+    </Container>
   )
 }
 
@@ -375,8 +383,8 @@ function SkippedStreams({ details }) {
             const reason = stream.skip_reason || stream.reason_detail
             return (
               <li key={index}>
-                <div className="flex items-center gap-2">
-                  <span className="truncate text-muted-foreground">
+                <div className="flex min-w-0 flex-wrap items-center gap-2 wrap-anywhere">
+                  <span className="text-muted-foreground md:truncate">
                     <NetworkText>{stream.name || stream.stream_name || `Stream ${stream.id ?? stream.stream_id}`}</NetworkText>
                   </span>
                   {reason && <QualityReasonValue stream={{ reason_detail: reason }} />}
@@ -395,12 +403,13 @@ function SkippedStreams({ details }) {
 
 export function StepContent({ step }) {
   const privateText = useNetworkText()
+  const compact = useCompactView()
   const { step: name, details } = step
   const hasSilentAudio = Array.isArray(details.checked_streams) && details.checked_streams.some(hasSilentAudioResult)
   const hasAudioHealth = Array.isArray(details.checked_streams) && details.checked_streams.some(s => s.audio_health)
 
   return (
-    <div className={`mt-2 p-3 rounded-lg border border-current/10 bg-black/5 dark:bg-white/5 animate-in slide-in-from-top-1 duration-200 overflow-hidden ${getStepColor(step.status, name)}`}>
+    <div className="mt-2 min-w-0 rounded-lg border bg-muted/30 p-2 text-foreground motion-safe:animate-in motion-safe:slide-in-from-top-1 md:p-3">
       {name === 'Playlist Refresh' && details.accounts && (
         <div className="text-xs space-y-1 mt-1 opacity-90">
           <p className="font-semibold text-muted-foreground">Updated accounts:</p>
@@ -408,7 +417,7 @@ export function StepContent({ step }) {
             {details.accounts.map((acc, idx) => (
               <li key={idx} className="flex items-center gap-2">
                 <div className="w-1 h-1 rounded-full bg-current opacity-40" />
-                <span className="truncate"><NetworkText>{acc.name}</NetworkText></span>
+                <span className="min-w-0 wrap-anywhere md:truncate"><NetworkText>{acc.name}</NetworkText></span>
               </li>
             ))}
           </ul>
@@ -423,7 +432,7 @@ export function StepContent({ step }) {
               {details.streams.map((s, idx) => (
                 <li key={idx} className="flex items-center gap-2">
                   <div className="w-1 h-1 rounded-full bg-destructive/40" />
-                  <span className="truncate"><NetworkText>{s.name || `Stream ${s.id}`}</NetworkText></span>
+                  <span className="min-w-0 wrap-anywhere md:truncate"><NetworkText>{s.name || `Stream ${s.id}`}</NetworkText></span>
                 </li>
               ))}
             </ul>
@@ -439,7 +448,7 @@ export function StepContent({ step }) {
               {details.streams.map((s, idx) => (
                 <li key={idx} className="flex items-center gap-2 animate-in fade-in duration-300">
                   <div className="w-1 h-1 rounded-full bg-green-500/40" />
-                  <span className="truncate"><NetworkText>{s.stream_name || s.name || `Stream ${s.stream_id || s.id}`}</NetworkText></span>
+                  <span className="min-w-0 wrap-anywhere md:truncate"><NetworkText>{s.stream_name || s.name || `Stream ${s.stream_id || s.id}`}</NetworkText></span>
                 </li>
               ))}
             </ul>
@@ -458,7 +467,7 @@ export function StepContent({ step }) {
             >
               {details.action === 'hidden' ? 'Hidden' : 'Restored'}
             </Badge>
-            <Badge variant="secondary" className="max-w-full truncate text-xs">
+            <Badge variant="secondary" className="max-w-full wrap-anywhere text-xs md:truncate">
               <NetworkText>{formatVisibilityReason(details.reason)}</NetworkText>
             </Badge>
           </div>
@@ -480,7 +489,7 @@ export function StepContent({ step }) {
                   {details.dead_streams.map((s, idx) => (
                     <li key={idx} className="flex items-center gap-2">
                       <div className="w-1 h-1 rounded-full bg-destructive" />
-                      <span className="truncate text-destructive"><NetworkText>{s.name || `Stream ${s.id}`}</NetworkText></span>
+                      <span className="min-w-0 wrap-anywhere text-destructive md:truncate"><NetworkText>{s.name || `Stream ${s.id}`}</NetworkText></span>
                     </li>
                   ))}
                 </ul>
@@ -496,7 +505,7 @@ export function StepContent({ step }) {
                   {details.revived_streams.map((s, idx) => (
                     <li key={idx} className="flex items-center gap-2">
                       <div className="w-1 h-1 rounded-full bg-green-500" />
-                      <span className="truncate text-green-500"><NetworkText>{s.name || `Stream ${s.id}`}</NetworkText></span>
+                      <span className="min-w-0 wrap-anywhere text-green-700 dark:text-green-300 md:truncate"><NetworkText>{s.name || `Stream ${s.id}`}</NetworkText></span>
                     </li>
                   ))}
                 </ul>
@@ -507,11 +516,12 @@ export function StepContent({ step }) {
           <SkippedStreams details={details} />
 
           {details.checked_streams && details.checked_streams.length > 0 && (
-            <div className="text-xs space-y-1 opacity-90 pt-1">
+            <div className="space-y-2 pt-1 text-xs">
               <p className="font-semibold text-muted-foreground">
                 {details.checked_streams.some(s => s.from_cache || s.provider_limit_skipped)
                   ? 'Stream results' : 'Analyzed Streams'} ({details.checked_streams.length})
               </p>
+              {compact ? <StreamResultCards streams={details.checked_streams} /> :
               <div className="rounded-md border bg-card/50 overflow-hidden">
                 <Table>
                   <TableHeader>
@@ -631,7 +641,7 @@ export function StepContent({ step }) {
                     ))}
                   </TableBody>
                 </Table>
-              </div>
+              </div>}
             </div>
           )}
         </div>
@@ -642,27 +652,27 @@ export function StepContent({ step }) {
 
 function AutomationChannel({ channel, cIdx, runId }) {
   const [expandedStepIdx, setExpandedStepIdx] = useState(null)
+  const panelId = useId()
 
   return (
-    <div className="space-y-4 animate-in fade-in slide-in-from-left-2 duration-300" style={{ animationDelay: `${cIdx * 50}ms` }}>
+    <div className="min-w-0 space-y-4 motion-safe:animate-in motion-safe:fade-in" style={{ animationDelay: `${Math.min(cIdx, 5) * 50}ms` }}>
       <div className="flex items-center gap-4">
         <div className="relative group">
           {channel.logo_url ? (
-            <img src={channel.logo_url} alt={channel.channel_name} className="w-10 h-10 object-contain rounded-lg bg-white dark:bg-card p-1 border shadow-xs group-hover:scale-110 transition-transform" />
+            <img src={channel.logo_url} alt="" className="w-10 h-10 object-contain rounded-lg bg-white dark:bg-card p-1 border shadow-xs group-hover:scale-110 transition-transform" />
           ) : (
             <div className="w-10 h-10 rounded-lg bg-muted flex items-center justify-center text-xs font-bold border group-hover:scale-110 transition-transform">
-              {channel.channel_name.substring(0, 2).toUpperCase()}
+              <span aria-hidden="true">{(channel.channel_name || 'CH').substring(0, 2).toUpperCase()}</span>
             </div>
           )}
-          <div className="absolute -bottom-1 -right-1 w-3 h-3 bg-green-500 border-2 border-background rounded-full" />
         </div>
-        <div className="flex flex-col gap-0.5">
-          <ChannelDetailsLink channelId={channel.channel_id} runId={runId} className="font-bold text-base tracking-tight">
-            <NetworkText interactive={false}>{channel.channel_name}</NetworkText>
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <ChannelDetailsLink channelId={channel.channel_id} runId={runId} className="min-h-11 font-bold text-base tracking-tight md:min-h-0">
+            <NetworkText interactive={false}>{channel.channel_name || 'Channel #' + channel.channel_id}</NetworkText>
           </ChannelDetailsLink>
           <div className="flex items-center gap-2">
-            <Badge variant="outline" className="text-[9px] uppercase font-bold tracking-wider px-1.5 py-0 h-4 bg-primary/5 border-primary/20 text-primary/80">
-              {channel.profile_name} Profile
+            <Badge variant="outline" className="max-w-full flex-wrap gap-1 text-xs wrap-anywhere">
+              <NetworkText>{channel.profile_name}</NetworkText> Profile
             </Badge>
           </div>
         </div>
@@ -674,6 +684,7 @@ function AutomationChannel({ channel, cIdx, runId }) {
             <StepHeader
               key={sIdx}
               step={step}
+              panelId={panelId}
               isExpanded={expandedStepIdx === sIdx}
               onToggle={() => setExpandedStepIdx(expandedStepIdx === sIdx ? null : sIdx)}
             />
@@ -681,7 +692,7 @@ function AutomationChannel({ channel, cIdx, runId }) {
         </div>
 
         {expandedStepIdx !== null && (
-          <div className="w-full animate-in zoom-in-95 duration-200">
+          <div id={panelId} className="w-full motion-safe:animate-in motion-safe:zoom-in-95">
             <StepContent step={channel.steps[expandedStepIdx]} />
           </div>
         )}
@@ -701,7 +712,7 @@ function ChannelVisibilityChanges({ events }) {
   if (!events.length) return null
 
   return (
-    <CardContent className="border-t bg-muted/5 pt-4">
+    <CardContent className="border-t bg-muted/5 px-0 pt-4 md:px-6">
       <div className="space-y-3 rounded-lg border border-border/70 bg-background/60 p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -722,16 +733,16 @@ function ChannelVisibilityChanges({ events }) {
               <div key={event.key} className="flex min-w-0 flex-col gap-2 rounded-md border border-border/60 p-3 sm:flex-row sm:items-center sm:justify-between">
                 <div className="flex min-w-0 items-center gap-3">
                   {event.logo_url ? (
-                    <img src={event.logo_url} alt={event.channel_name} className="h-8 w-8 shrink-0 rounded bg-white object-contain p-1 dark:bg-card" />
+                    <img src={event.logo_url} alt="" className="h-8 w-8 shrink-0 rounded bg-white object-contain p-1 dark:bg-card" />
                   ) : (
                     <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded bg-muted text-xs font-bold">
                       {String(event.channel_name || 'CH').slice(0, 2).toUpperCase()}
                     </div>
                   )}
                   <div className="min-w-0">
-                    <div className="truncate text-sm font-semibold"><NetworkText>{event.channel_name}</NetworkText></div>
+                    <div className="text-sm font-semibold wrap-anywhere md:truncate"><NetworkText>{event.channel_name}</NetworkText></div>
                     <div className="text-xs text-muted-foreground">
-                      ID {event.channel_id || event.channel_ref || 'unknown'}
+                      ID <NetworkText>{event.channel_id || event.channel_ref || 'unknown'}</NetworkText>
                     </div>
                   </div>
                 </div>
@@ -739,7 +750,7 @@ function ChannelVisibilityChanges({ events }) {
                   <Badge variant="outline" className={badgeClass}>
                     {isHidden ? 'Hidden' : 'Restored'}
                   </Badge>
-                  <Badge variant="secondary" className="max-w-full truncate text-xs">
+                  <Badge variant="secondary" className="max-w-full wrap-anywhere text-xs md:truncate">
                     <NetworkText>{formatVisibilityReason(event.reason)}</NetworkText>
                   </Badge>
                   <span className="text-xs text-muted-foreground">
@@ -755,8 +766,108 @@ function ChannelVisibilityChanges({ events }) {
   )
 }
 
+const outcomes = {
+  completed: 'Completed', completed_degraded: 'Completed with issues', failed: 'Failed',
+  skipped: 'Skipped', aborted: 'Aborted', cancelled: 'Cancelled', partial: 'Partial',
+}
+
+function RunActions({ entry, onCompare, onExport, exportingScope }) {
+  if (!entry.id) return null
+  const comparable = ['automation_run', 'single_channel_check', 'batch_stream_check'].includes(entry.action)
+  const compareLabel = entry.action === 'automation_run' ? 'Compare check' : 'Filter results'
+  return <>
+    {onCompare && comparable && <Button variant="outline" size="sm"
+      aria-label={compareLabel + ' for run #' + entry.id} onClick={() => onCompare(entry.id)}>
+      {compareLabel}
+    </Button>}
+    {onExport && [
+      ['all', 'Run', 'Export full run'],
+      ['dead', 'Dead', 'Export dead, blank, freeze, and failed streams'],
+    ].map(([scope, label, title]) => (
+      <Button key={scope} type="button" variant="outline" size="sm" className="h-8 gap-1 px-2"
+        title={title} aria-label={scope === 'dead' ? `${title} for run #${entry.id}` : `Export run #${entry.id}`}
+        aria-busy={exportingScope === scope}
+        disabled={Boolean(exportingScope)} onClick={() => onExport(entry, scope)}>
+        {exportingScope === scope
+          ? <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+          : <Download aria-hidden="true" className="size-4" />}
+        <span className="text-xs"><span className="md:hidden">Export </span>{label}</span>
+      </Button>
+    ))}
+    {exportingScope && <span className="sr-only" role="status">Exporting run #{entry.id}</span>}
+  </>
+}
+
+function RunSummary({ entry, warnings }) {
+  const { details, job_outcome: outcome } = entry
+  const measured = details.check_timings?.counts?.measured
+  const summary = [
+    details.failed_checks > 0 && `${details.failed_checks} failed check${details.failed_checks === 1 ? '' : 's'}`,
+    details.dead_streams > 0 && `${details.dead_streams} dead stream${details.dead_streams === 1 ? '' : 's'}`,
+    warnings.length > 0 && warnings[0].label,
+    Number.isFinite(measured) ? `${measured} measured`
+      : Number.isFinite(details.streams_analyzed) && `${details.streams_analyzed} analyzed`,
+    details.check_timings?.counts?.skipped > 0 && `${details.check_timings.counts.skipped} skipped`,
+    details.total_channels > 0 && `${details.total_channels} channel${details.total_channels === 1 ? '' : 's'}`,
+    details.duration && formatDuration(details.duration),
+  ].filter(Boolean)
+  const reason = details.skip_reason || details.reason_detail
+  const explanation = typeof reason === 'string' && getQualityReasonDisplay({ reason_detail: reason })?.text
+  if (explanation) summary.unshift(explanation)
+  if (!summary.length && ['failed', 'skipped', 'aborted', 'completed_degraded'].includes(outcome)) {
+    summary.push('No reason recorded')
+  }
+  return <>
+    <p>{entry.id && '#' + entry.id + ' · '}<time dateTime={entry.timestamp}>{formatTimestamp(entry.timestamp)}</time></p>
+    {summary.length > 0 && <p><NetworkText>{summary.join(' · ')}</NetworkText></p>}
+  </>
+}
+
+function RunFrame({ entry, actions, channelName, channelId, warnings, metrics, compact, children }) {
+  const { action, details, job_outcome: outcome } = entry
+  const title = <NetworkText>{getActionLabel(action)}</NetworkText>
+  const program = details.program_name && <CardDescription className="wrap-anywhere"><NetworkText>{details.program_name}</NetworkText></CardDescription>
+  if (compact) return <ResultCard
+    title={channelName ? <>
+      <div className="text-xs font-normal text-muted-foreground">{title}</div>
+      <ChannelDetailsLink channelId={channelId} runId={entry.id} className="min-h-11">
+        <NetworkText interactive={false}>{channelName}</NetworkText>
+      </ChannelDetailsLink>
+      {program}
+    </> : title}
+    status={<Badge variant={outcome === 'failed' ? 'destructive' : 'secondary'}>
+      {Object.hasOwn(outcomes, outcome) ? outcomes[outcome] : 'Outcome unknown'}
+    </Badge>}
+    reason={<RunSummary entry={entry} warnings={warnings} />} actions={actions} summary="Run details">
+    {metrics}{children}
+  </ResultCard>
+  return <Card className={`min-w-0 max-w-full overflow-hidden shadow-md transition-shadow hover:shadow-lg dark:bg-card/40 ${action === 'automation_run' ? 'border-2 border-blue-500 dark:border-green-500' : 'border-muted/60'}`}>
+    <CardHeader className="min-w-0 pb-3 bg-muted/10">
+      <div className="flex min-w-0 items-start justify-between gap-3">
+        <Badge variant="outline" className={`${getActionColor(action)} min-w-0 max-w-full whitespace-normal border-current px-2 py-0.5 font-bold leading-snug`}>
+          <div aria-hidden="true" className="mr-2 inline-flex shrink-0 rounded-sm bg-current/10 p-1">{getActionIcon(action)}</div>
+          <span className="min-w-0 wrap-anywhere text-[11px] uppercase tracking-wider">{title}</span>
+        </Badge>
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          {entry.id && <span className="text-xs text-muted-foreground">#{entry.id}</span>}
+          {actions}
+          <time dateTime={entry.timestamp} className="rounded-md bg-muted/30 px-2 py-1 text-[11px] font-medium text-muted-foreground">{formatTimestamp(entry.timestamp)}</time>
+        </div>
+      </div>
+      {channelName && <div className="min-w-0 space-y-1 pt-2">
+        <CardTitle className="wrap-break-word text-lg leading-snug"><NetworkText>{channelName}</NetworkText></CardTitle>
+        {entry.id && <ChannelDetailsLink channelId={channelId} runId={entry.id} className="min-h-11 text-sm">Channel details</ChannelDetailsLink>}
+        {program}
+      </div>}
+      {metrics}
+    </CardHeader>
+    {children}
+  </Card>
+}
+
 export function ChangelogEntry({ entry, onExport, exportingScope, onCompare }) {
-  const { timestamp, action, details, subentries } = entry
+  const compact = useCompactView()
+  const { action, details, subentries } = entry
   const hasSubentries = subentries && subentries.length > 0
   const runContextBadges = getChangelogRunContextBadges(details)
   const staleWarnings = getChangelogStaleWarnings(details)
@@ -771,195 +882,133 @@ export function ChangelogEntry({ entry, onExport, exportingScope, onCompare }) {
     || (details.channel_id != null ? `Channel ${details.channel_id}` : 'Channel unavailable')
   )
 
+  const metrics = <>
+    {runContextBadges.length > 0 && (
+      <div className="mt-3 flex min-w-0 flex-wrap gap-2 border-t pt-3">
+        {runContextBadges.map(item => (
+          <Badge
+            key={item.key}
+            variant="secondary"
+            className="min-w-0 max-w-full justify-start gap-1 whitespace-normal text-left leading-snug"
+          >
+            <span className="shrink-0 text-[10px] uppercase tracking-tight text-muted-foreground">{item.label}</span>
+            <span className="min-w-0 wrap-break-word font-semibold"><NetworkText>{item.value}</NetworkText></span>
+          </Badge>
+        ))}
+      </div>
+    )}
+
+    <ChangelogPreflightSummary summary={preflightSummary} showIdentity={!singleChannelItems} />
+
+    {staleWarnings.length > 0 && (
+      <div className="mt-3 flex min-w-0 flex-wrap gap-2 border-t pt-3">
+        {staleWarnings.map(item => (
+          <Badge
+            key={item.key}
+            variant="outline"
+            className="min-w-0 max-w-full justify-start gap-1 whitespace-normal border-amber-500/70 bg-amber-500/10 text-left leading-snug text-amber-700 dark:text-amber-300"
+          >
+            <span className="shrink-0 text-[10px] uppercase text-amber-800/80 dark:text-amber-200/80">{item.label}</span>
+            <span className="min-w-0 wrap-break-word font-semibold"><NetworkText>{item.value}</NetworkText></span>
+          </Badge>
+        ))}
+      </div>
+    )}
+
+    <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mt-3 pt-3 border-t">
+      {details.total_channels !== undefined && (
+        <div>
+          <p className="text-[10px] text-muted-foreground uppercase tracking-tight font-bold">Total Channels</p>
+          <p className="text-lg font-bold">{details.total_channels}</p>
+        </div>
+      )}
+      {details.successful_checks !== undefined && (
+        <div>
+          <p className="text-[10px] text-muted-foreground uppercase tracking-tight font-bold">Successful</p>
+          <p className="text-lg font-bold text-green-500">{details.successful_checks}</p>
+        </div>
+      )}
+      {details.failed_checks !== undefined && details.failed_checks > 0 && (
+        <div>
+          <p className="text-[10px] text-muted-foreground uppercase tracking-tight font-bold">Failed</p>
+          <p className="text-lg font-bold text-destructive">{details.failed_checks}</p>
+        </div>
+      )}
+      {details.total_streams !== undefined && (
+        <div>
+          <p className="text-[10px] text-muted-foreground uppercase tracking-tight font-bold">Total Streams</p>
+          <p className="text-lg font-bold">{details.total_streams}</p>
+        </div>
+      )}
+      {details.num_streams !== undefined && (
+        <div>
+          <p className="text-[10px] text-muted-foreground uppercase tracking-tight font-bold">Total Streams</p>
+          <p className="text-lg font-bold">{details.num_streams}</p>
+        </div>
+      )}
+      {details.streams_analyzed !== undefined && (
+        <div>
+          <p className="text-[10px] text-muted-foreground uppercase tracking-tight font-bold">
+            {details.check_timings?.counts ? 'Streams Measured' : 'Streams Analyzed'}
+          </p>
+          <p className="text-lg font-bold">{details.check_timings?.counts?.measured ?? details.streams_analyzed}</p>
+        </div>
+      )}
+      {details.dead_streams !== undefined && (
+        <div>
+          <p className="text-[10px] text-muted-foreground uppercase tracking-tight font-bold">Dead Streams</p>
+          <p className="text-lg font-bold text-destructive">{details.dead_streams}</p>
+        </div>
+      )}
+      {details.streams_revived !== undefined && details.streams_revived > 0 && (
+        <div>
+          <p className="text-[10px] text-muted-foreground uppercase tracking-tight font-bold">Revived Streams</p>
+          <p className="text-lg font-bold text-green-500">{details.streams_revived}</p>
+        </div>
+      )}
+      {visibilityMetrics.map(metric => (
+        <div key={metric.key}>
+          <p className="text-[10px] text-muted-foreground uppercase tracking-tight font-bold">{metric.label}</p>
+          <p className={`text-lg font-bold ${metric.className}`}>{metric.value}</p>
+        </div>
+      ))}
+      {details.duration && (
+        <div>
+          <p className="text-[10px] text-muted-foreground uppercase tracking-tight font-bold">Duration</p>
+          <p className="text-lg font-bold">{formatDuration(details.duration)}</p>
+        </div>
+      )}
+      {details.avg_bitrate && details.avg_bitrate !== 'N/A' && (
+        <div>
+          <p className="text-[10px] text-muted-foreground uppercase tracking-tight font-bold">Avg Bitrate</p>
+          <p className="text-lg font-bold text-blue-500">{details.avg_bitrate}</p>
+        </div>
+      )}
+      {details.avg_resolution && details.avg_resolution !== 'N/A' && (
+        <div>
+          <p className="text-[10px] text-muted-foreground uppercase tracking-tight font-bold">Avg Res</p>
+          <p className="text-lg font-bold">{details.avg_resolution}</p>
+        </div>
+      )}
+      {details.avg_fps && details.avg_fps !== 'N/A' && (
+        <div>
+          <p className="text-[10px] text-muted-foreground uppercase tracking-tight font-bold">Avg FPS</p>
+          <p className="text-lg font-bold">{details.avg_fps}</p>
+        </div>
+      )}
+    </div>
+  </>
+
   return (
-    <Card className={`min-w-0 max-w-full overflow-hidden shadow-md transition-shadow hover:shadow-lg dark:bg-card/40 ${action === 'automation_run' ? 'border-2 border-blue-500 dark:border-green-500' : 'border-muted/60'}`}>
-      <CardHeader className="min-w-0 pb-3 bg-muted/10">
-        <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <div className="flex min-w-0 items-center gap-2">
-            <Badge variant="outline" className={`${getActionColor(action)} min-w-0 max-w-full whitespace-normal border-current px-2 py-0.5 font-bold leading-snug`}>
-              <div className="mr-2 inline-flex shrink-0 rounded-sm bg-current/10 p-1">
-                {getActionIcon(action)}
-              </div>
-              <span className="min-w-0 wrap-break-word text-[11px] uppercase tracking-wider">{getActionLabel(action)}</span>
-            </Badge>
-          </div>
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            {entry.id !== undefined && (
-              <>
-                <span className="text-xs text-muted-foreground">#{entry.id}</span>
-                {onCompare && ['automation_run', 'single_channel_check', 'batch_stream_check'].includes(action) && (
-                  <Button variant="outline" size="sm" onClick={() => onCompare(entry.id)}>
-                    {action === 'automation_run' ? 'Compare check' : 'Filter results'}
-                  </Button>
-                )}
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="h-8 px-2 gap-1"
-                  onClick={() => onExport?.(entry, 'all')}
-                  disabled={Boolean(exportingScope)}
-                  title="Export full run"
-                >
-                  {exportingScope === 'all' ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Download className="h-4 w-4" />
-                  )}
-                  <span className="text-xs">Run</span>
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="h-8 px-2 gap-1"
-                  onClick={() => onExport?.(entry, 'dead')}
-                  disabled={Boolean(exportingScope)}
-                  title="Export dead, blank, freeze, and failed streams"
-                >
-                  {exportingScope === 'dead' ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Download className="h-4 w-4" />
-                  )}
-                  <span className="text-xs">Dead</span>
-                </Button>
-              </>
-            )}
-            <span className="rounded-md bg-muted/30 px-2 py-1 text-[11px] font-medium text-muted-foreground">{formatTimestamp(timestamp)}</span>
-          </div>
-        </div>
-
-        {singleChannelItems && (
-          <div className="min-w-0 space-y-1 pt-2">
-            <CardTitle className="wrap-break-word text-lg leading-snug"><NetworkText>{singleChannelName}</NetworkText></CardTitle>
-            {entry.id && <ChannelDetailsLink channelId={details.channel_id ?? singleChannelItems[0]?.channel_id}
-              runId={entry.id} className="min-h-11 text-sm">Channel details</ChannelDetailsLink>}
-            {details.program_name && <CardDescription className="wrap-break-word">{details.program_name}</CardDescription>}
-          </div>
-        )}
-
-        {runContextBadges.length > 0 && (
-          <div className="mt-3 flex min-w-0 flex-wrap gap-2 border-t pt-3">
-            {runContextBadges.map(item => (
-              <Badge
-                key={item.key}
-                variant="secondary"
-                className="min-w-0 max-w-full justify-start gap-1 whitespace-normal text-left leading-snug"
-              >
-                <span className="shrink-0 text-[10px] uppercase tracking-tight text-muted-foreground">{item.label}</span>
-                <span className="min-w-0 wrap-break-word font-semibold"><NetworkText>{item.value}</NetworkText></span>
-              </Badge>
-            ))}
-          </div>
-        )}
-
-        <ChangelogPreflightSummary summary={preflightSummary} showIdentity={!singleChannelItems} />
-
-        {staleWarnings.length > 0 && (
-          <div className="mt-3 flex min-w-0 flex-wrap gap-2 border-t pt-3">
-            {staleWarnings.map(item => (
-              <Badge
-                key={item.key}
-                variant="outline"
-                className="min-w-0 max-w-full justify-start gap-1 whitespace-normal border-amber-500/70 bg-amber-500/10 text-left leading-snug text-amber-700 dark:text-amber-300"
-              >
-                <span className="shrink-0 text-[10px] uppercase text-amber-800/80 dark:text-amber-200/80">{item.label}</span>
-                <span className="min-w-0 wrap-break-word font-semibold"><NetworkText>{item.value}</NetworkText></span>
-              </Badge>
-            ))}
-          </div>
-        )}
-
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mt-3 pt-3 border-t">
-          {details.total_channels !== undefined && (
-            <div>
-              <p className="text-[10px] text-muted-foreground uppercase tracking-tight font-bold">Total Channels</p>
-              <p className="text-lg font-bold">{details.total_channels}</p>
-            </div>
-          )}
-          {details.successful_checks !== undefined && (
-            <div>
-              <p className="text-[10px] text-muted-foreground uppercase tracking-tight font-bold">Successful</p>
-              <p className="text-lg font-bold text-green-500">{details.successful_checks}</p>
-            </div>
-          )}
-          {details.failed_checks !== undefined && details.failed_checks > 0 && (
-            <div>
-              <p className="text-[10px] text-muted-foreground uppercase tracking-tight font-bold">Failed</p>
-              <p className="text-lg font-bold text-destructive">{details.failed_checks}</p>
-            </div>
-          )}
-          {details.total_streams !== undefined && (
-            <div>
-              <p className="text-[10px] text-muted-foreground uppercase tracking-tight font-bold">Total Streams</p>
-              <p className="text-lg font-bold">{details.total_streams}</p>
-            </div>
-          )}
-          {details.num_streams !== undefined && (
-            <div>
-              <p className="text-[10px] text-muted-foreground uppercase tracking-tight font-bold">Total Streams</p>
-              <p className="text-lg font-bold">{details.num_streams}</p>
-            </div>
-          )}
-          {details.streams_analyzed !== undefined && (
-            <div>
-              <p className="text-[10px] text-muted-foreground uppercase tracking-tight font-bold">
-                {details.check_timings?.counts ? 'Streams Measured' : 'Streams Analyzed'}
-              </p>
-              <p className="text-lg font-bold">{details.check_timings?.counts?.measured ?? details.streams_analyzed}</p>
-            </div>
-          )}
-          {details.dead_streams !== undefined && (
-            <div>
-              <p className="text-[10px] text-muted-foreground uppercase tracking-tight font-bold">Dead Streams</p>
-              <p className="text-lg font-bold text-destructive">{details.dead_streams}</p>
-            </div>
-          )}
-          {details.streams_revived !== undefined && details.streams_revived > 0 && (
-            <div>
-              <p className="text-[10px] text-muted-foreground uppercase tracking-tight font-bold">Revived Streams</p>
-              <p className="text-lg font-bold text-green-500">{details.streams_revived}</p>
-            </div>
-          )}
-          {visibilityMetrics.map(metric => (
-            <div key={metric.key}>
-              <p className="text-[10px] text-muted-foreground uppercase tracking-tight font-bold">{metric.label}</p>
-              <p className={`text-lg font-bold ${metric.className}`}>{metric.value}</p>
-            </div>
-          ))}
-          {details.duration && (
-            <div>
-              <p className="text-[10px] text-muted-foreground uppercase tracking-tight font-bold">Duration</p>
-              <p className="text-lg font-bold">{formatDuration(details.duration)}</p>
-            </div>
-          )}
-          {details.avg_bitrate && details.avg_bitrate !== 'N/A' && (
-            <div>
-              <p className="text-[10px] text-muted-foreground uppercase tracking-tight font-bold">Avg Bitrate</p>
-              <p className="text-lg font-bold text-blue-500">{details.avg_bitrate}</p>
-            </div>
-          )}
-          {details.avg_resolution && details.avg_resolution !== 'N/A' && (
-            <div>
-              <p className="text-[10px] text-muted-foreground uppercase tracking-tight font-bold">Avg Res</p>
-              <p className="text-lg font-bold">{details.avg_resolution}</p>
-            </div>
-          )}
-          {details.avg_fps && details.avg_fps !== 'N/A' && (
-            <div>
-              <p className="text-[10px] text-muted-foreground uppercase tracking-tight font-bold">Avg FPS</p>
-              <p className="text-lg font-bold">{details.avg_fps}</p>
-            </div>
-          )}
-        </div>
-      </CardHeader>
+    <RunFrame entry={entry} metrics={metrics} warnings={staleWarnings} compact={compact}
+      channelName={singleChannelName} channelId={details.channel_id ?? singleChannelItems?.[0]?.channel_id}
+      actions={<RunActions entry={entry} onCompare={onCompare} onExport={onExport} exportingScope={exportingScope} />}>
 
       <RunCheckTimings timings={details.check_timings} />
       <ChannelVisibilityChanges events={visibilityEvents} />
 
       {action === 'automation_run' && details.periods && (
-        <CardContent className="pt-0 space-y-6 bg-muted/5">
+        <CardContent className="px-0 pt-0 md:px-6 space-y-6 bg-muted/5">
           <div className="pt-4 px-1">
             <Accordion type="multiple" className="w-full space-y-3">
               {details.periods.map((period, pIdx) => (
@@ -971,7 +1020,7 @@ export function ChangelogEntry({ entry, onExport, exportingScope, onCompare }) {
                           {pIdx + 1}
                         </div>
                         <div className="flex min-w-0 flex-col items-start gap-0.5">
-                          <span className="min-w-0 wrap-break-word text-lg font-bold tracking-tight">{period.period_name}</span>
+                          <span className="min-w-0 wrap-anywhere text-lg font-bold tracking-tight"><NetworkText interactive={false}>{period.period_name}</NetworkText></span>
                           <span className="text-[10px] font-bold uppercase text-muted-foreground tracking-widest opacity-70">Automation Period</span>
                         </div>
                       </div>
@@ -981,11 +1030,11 @@ export function ChangelogEntry({ entry, onExport, exportingScope, onCompare }) {
                     </div>
                   </AccordionTrigger>
                   <AccordionContent className="pt-2 px-1 pb-5">
-                    <div className="space-y-6 px-4 pt-4 border-t bg-muted/10">
+                    <div className="min-w-0 space-y-6 border-t bg-muted/10 px-1 pt-4 md:px-4">
                       {period.channels.map((channel, cIdx) => (
                         <div key={cIdx} className="space-y-6">
                           <AutomationChannel channel={channel} cIdx={cIdx} runId={entry.id} />
-                          {cIdx < period.channels.length - 1 && <div className="h-px bg-muted/40 w-full mt-6 ml-0 md:ml-14" />}
+                          {cIdx < period.channels.length - 1 && <div className="h-px bg-muted/40 mt-6 md:ml-14" />}
                         </div>
                       ))}
                     </div>
@@ -998,7 +1047,7 @@ export function ChangelogEntry({ entry, onExport, exportingScope, onCompare }) {
       )}
 
       {action === 'streams_assigned' && details.assignments && details.assignments.length > 0 && (
-        <CardContent className="pt-0">
+        <CardContent className="px-0 pt-0 md:px-6">
           <Accordion type="multiple" className="w-full">
             <AccordionItem value="streams-assigned-details">
               <AccordionTrigger className="hover:no-underline font-semibold">
@@ -1008,27 +1057,27 @@ export function ChangelogEntry({ entry, onExport, exportingScope, onCompare }) {
                 </div>
               </AccordionTrigger>
               <AccordionContent>
-                <Accordion type="multiple" className="w-full pl-4">
+                <Accordion type="multiple" className="w-full md:pl-4">
                   {details.assignments.map((assignment, idx) => (
                     <AccordionItem key={idx} value={`assignment-${idx}`}>
-                      <AccordionTrigger className="hover:no-underline py-2">
+                      <AccordionTrigger className="min-h-11 hover:no-underline py-2">
                         <div className="flex items-center gap-2">
                           {assignment.logo_url && (
                             <img
                               src={assignment.logo_url}
-                              alt={assignment.channel_name}
+                              alt=""
                               className="w-6 h-6 object-contain"
                               onError={(e) => e.target.style.display = 'none'}
                             />
                           )}
-                          <span className="text-sm font-medium"><NetworkText>{assignment.channel_name}</NetworkText></span>
+                          <span className="text-sm font-medium wrap-anywhere"><NetworkText interactive={false}>{assignment.channel_name}</NetworkText></span>
                           <span className="text-xs text-muted-foreground ml-2">
                             ({assignment.stream_count} {assignment.stream_count === 1 ? 'stream' : 'streams'})
                           </span>
                         </div>
                       </AccordionTrigger>
                       <AccordionContent>
-                        <div className="space-y-1 pl-4">
+                        <div className="space-y-1 wrap-anywhere md:pl-4">
                           {assignment.streams && assignment.streams.length > 0 && (
                             <ul className="list-none text-sm space-y-1">
                               {assignment.streams.map((stream, streamIdx) => (
@@ -1060,11 +1109,12 @@ export function ChangelogEntry({ entry, onExport, exportingScope, onCompare }) {
       )}
 
       {singleChannelItems && (
-        <CardContent className="pt-0">
+        <CardContent className="px-0 pt-0 md:px-6">
           <Accordion type="multiple" className="w-full">
             {singleChannelItems.map((item, itemIndex) => (
               <ChannelItem
                 key={item.channel_id ?? itemIndex}
+                compact={compact}
                 item={item}
                 runId={entry.id}
                 groupType="check"
@@ -1079,7 +1129,7 @@ export function ChangelogEntry({ entry, onExport, exportingScope, onCompare }) {
       )}
 
       {hasSubentries && !singleChannelItems && (
-        <CardContent className="pt-0">
+        <CardContent className="px-0 pt-0 md:px-6">
           <Accordion type="multiple" className="w-full">
             <AccordionItem value="main-reason">
               <AccordionTrigger className="hover:no-underline font-semibold">
@@ -1089,7 +1139,7 @@ export function ChangelogEntry({ entry, onExport, exportingScope, onCompare }) {
                 </div>
               </AccordionTrigger>
               <AccordionContent>
-                <Accordion type="multiple" className="w-full pl-4">
+                <Accordion type="multiple" className="w-full md:pl-4">
                   {subentries.map((group, groupIndex) => {
                     const groupType = group.group
                     const items = group.items || []
@@ -1112,10 +1162,11 @@ export function ChangelogEntry({ entry, onExport, exportingScope, onCompare }) {
                           </div>
                         </AccordionTrigger>
                         <AccordionContent>
-                          <Accordion type="multiple" className="w-full pl-4">
+                          <Accordion type="multiple" className="w-full md:pl-4">
                             {items.map((item, itemIndex) => (
                               <ChannelItem
                                 key={itemIndex}
+                                compact={compact}
                                 item={item}
                                 runId={groupType === 'check' && ['batch_stream_check', 'single_channel_check'].includes(action) ? entry.id : undefined}
                                 groupType={groupType}
@@ -1134,7 +1185,7 @@ export function ChangelogEntry({ entry, onExport, exportingScope, onCompare }) {
           </Accordion>
         </CardContent>
       )}
-    </Card>
+    </RunFrame>
   )
 }
 
@@ -1207,11 +1258,10 @@ function ActivityHistory({ params, setParams }) {
         title: "Export ready",
         description: `Downloaded ${filename}`
       })
-    } catch (err) {
-      console.error('Failed to export changelog run:', err)
+    } catch {
       toast({
-        title: "Error",
-        description: err.response?.data?.error || "Failed to export changelog run",
+        title: "Export failed",
+        description: `Could not download run #${entry.id}. Please try again.`,
         variant: "destructive"
       })
     } finally {
@@ -1220,7 +1270,7 @@ function ActivityHistory({ params, setParams }) {
   }
 
   return (
-    <div className="min-w-0 space-y-6 overflow-hidden">
+    <div className="min-w-0 space-y-6">
       <div className="flex min-w-0 flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
         <div className="min-w-0">
           <h1 className="text-3xl font-bold tracking-tight">Changelog</h1>
@@ -1232,7 +1282,7 @@ function ActivityHistory({ params, setParams }) {
 
         <div className="grid w-full min-w-0 grid-cols-1 gap-3 sm:grid-cols-3 lg:flex lg:w-auto">
           <Select value={sourceFilter} onValueChange={source => updateFilters({ source })}>
-            <SelectTrigger aria-label="Filter by source" className="w-full lg:w-[190px]">
+            <SelectTrigger aria-label="Filter by source" className="min-h-11 w-full lg:w-[190px]">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -1246,7 +1296,7 @@ function ActivityHistory({ params, setParams }) {
           </Select>
 
           <Select value={actionFilter} onValueChange={action => updateFilters({ action })}>
-            <SelectTrigger aria-label="Filter by action" className="w-full lg:w-[200px]">
+            <SelectTrigger aria-label="Filter by action" className="min-h-11 w-full lg:w-[200px]">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -1263,7 +1313,7 @@ function ActivityHistory({ params, setParams }) {
           </Select>
 
           <Select value={days.toString()} onValueChange={value => updateFilters({ days: Number(value) })}>
-            <SelectTrigger aria-label="Date range" className="w-full lg:w-[150px]">
+            <SelectTrigger aria-label="Date range" className="min-h-11 w-full lg:w-[150px]">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -1275,16 +1325,16 @@ function ActivityHistory({ params, setParams }) {
         </div>
       </div>
 
-      <div className="flex items-center justify-between gap-2 text-sm text-muted-foreground">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
         <span role="status">{loading ? 'Loading activity…' : !failed && `${total} ${total === 1 ? 'entry' : 'entries'}`}</span>
-        <Button size="sm" variant="outline" onClick={() => updateFilters(initialChangelogFilters)}>
+        <Button size="sm" variant="outline" className="min-h-11" onClick={() => updateFilters(initialChangelogFilters)}>
           Reset filters
         </Button>
       </div>
       {failed ? (
-        <div role="alert" className="flex items-center justify-center gap-3 py-8">
+        <div role="alert" className="flex flex-wrap items-center justify-center gap-3 py-8">
           Could not load the changelog.
-          <Button variant="outline" onClick={retry}>Try again</Button>
+          <Button variant="outline" className="min-h-11" onClick={retry}>Try again</Button>
         </div>
       ) : loading ? (
         <Card>
@@ -1299,7 +1349,7 @@ function ActivityHistory({ params, setParams }) {
             <p className="text-muted-foreground">
               {page > 1 ? 'This page is no longer available.' : 'No entries match the selected filters.'}
             </p>
-            {page > 1 && <Button variant="outline" onClick={() => setPage(1)}>First page</Button>}
+            {page > 1 && <Button variant="outline" className="min-h-11" onClick={() => setPage(1)}>First page</Button>}
           </CardContent>
         </Card>
       ) : (
@@ -1320,25 +1370,25 @@ function ActivityHistory({ params, setParams }) {
 
           {/* Pagination Controls */}
           {totalPages > 1 && (
-            <div className="flex items-center justify-between pt-4 border-t border-muted">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-4 border-t border-muted">
               <span className="text-sm text-muted-foreground">
                 Page {page} of {totalPages}
               </span>
               <div className="flex gap-2">
-                <button
+                <Button
                   onClick={() => setPage(p => Math.max(1, p - 1))}
                   disabled={page === 1 || loading}
-                  className="px-4 py-2 text-sm font-medium rounded-md border text-muted-foreground bg-background hover:bg-muted disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                  variant="outline" className="min-h-11"
                 >
                   Previous
-                </button>
-                <button
+                </Button>
+                <Button
                   onClick={() => setPage(p => Math.min(totalPages, p + 1))}
                   disabled={page >= totalPages || loading}
-                  className="px-4 py-2 text-sm font-medium rounded-md border text-muted-foreground bg-background hover:bg-muted disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                  variant="outline" className="min-h-11"
                 >
                   Next
-                </button>
+                </Button>
               </div>
             </div>
           )}
