@@ -38,6 +38,12 @@ waits and channels without a working backup use the latest eligible Full Check.
 These two checks need a readable report of at most 32 MiB. Overlapping waits
 cannot be added together to predict time saved.
 
+If other checks occupied the account slots, review **Settings → Automation →
+Periods** for competing checks. A longer provider timeout cannot add capacity.
+Viewer and shadow monitor waits do not count toward this threshold. The live
+summary can include reused stream results. Use the measured and skipped
+counts in the saved check to see how many probes actually ran.
+
 New checks convert container-local times to UTC before storing the report and
 its daily counters. Older reports without an offset can appear on a neighboring
 day or enter the recent history late. Existing timestamps are left unchanged.

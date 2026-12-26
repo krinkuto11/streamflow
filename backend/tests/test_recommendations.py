@@ -157,6 +157,21 @@ def test_capacity_needs_attributed_waits(waits, reasons, expected):
         assert result["examples"] == [dict(limit="global")]
 
 
+@pytest.mark.parametrize("reasons,expected", [
+    ({"checking_capacity": 100}, "checker"),
+    ({"checking_capacity": 60, "global_worker_limit": 40}, "checker"),
+    ({"checking_capacity": 25, "provider_capacity": 75}, "provider"),
+    ({"checking_capacity": 25, "global_worker_limit": 75}, "global"),
+    ({"checking_capacity": 99, "active_viewers": 400, "shadow_watchers": 300}, None),
+])
+def test_internal_account_waits_count_without_treating_them_as_external(reasons, expected):
+    timing = dict(phases={"wait_s": dict(count=10, max=50)}, wait_reasons_s=reasons)
+    result = capacity(1, {"check_timings": timing})
+    assert result["examples"] == ([dict(limit=expected)] if expected else [])
+    assert result["status"] == ("review" if expected else "clear")
+    assert "Account slots in use by checks" in result["sample"]
+
+
 def test_missing_or_unreadable_timing_does_not_invent_zero_waits():
     for timing in (None, [], {"phases": {"wait_s": "unknown"}}):
         assert capacity(3, {"check_timings": timing})["status"] == "insufficient"

@@ -24,6 +24,16 @@ const render = report => renderToStaticMarkup(<MemoryRouter><RecommendationList 
 afterEach(() => vi.restoreAllMocks())
 
 describe('Recommendations', () => {
+  it('distinguishes a busy checker account from external usage and global workers', () => {
+    const updated = data.items.map(item => item.kind === 'capacity'
+      ? { ...item, examples: [{ limit: 'checker' }] } : item)
+    const card = render({ ...data, items: updated }).split('</article>')[0]
+    expect(card).toContain('Capacity waits')
+    expect(card).toContain('Other checks were using the available account slots')
+    expect(card).toContain('/settings#periods')
+    expect(card).not.toContain('provider_wait_timeout')
+  })
+
   it('only mounts the review on its own tab and does not present unrelated date filters', () => {
     const current = new URLSearchParams('tab=providers&provider_id=7&days=30&issue=failed&page=2')
     const query = changeFilters(current, { tab: 'recommendations' })

@@ -10,6 +10,11 @@ const queue = {
 }
 
 describe('shared checker and automation state', () => {
+  it('does not present a legacy result total that includes reused streams as fresh probes', () => {
+    const run = { state: 'running', stage: 'reporting', counts: { streams_analyzed: 5 } }
+    expect(liveRun({ run_status: run }, {}, now).streams).toBe('5 stream results')
+  })
+
   it('uses the queue immediately during quality checking, including failed channels', () => {
     const automation = { run_status: { state: 'running', stage: 'quality_checking', progress: { percent: 100 } } }
     const start = liveRun(automation, { queue: { in_progress: 1, queue_size: 9 } }, now)

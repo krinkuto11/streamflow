@@ -43,6 +43,16 @@ const outcomes = {
   insufficient: { label: 'Insufficient data', style: 'border-dashed text-muted-foreground' },
   clear: { label: 'Below threshold', style: 'border-emerald-500/50 bg-emerald-500/10' },
 }
+const capacityTopics = {
+  global: {
+    to: '/stream-checker#global_limit', label: 'Global Concurrent Limit',
+    review: 'Review the global concurrent limit against available CPU and provider capacity before changing it.',
+  },
+  checker: {
+    to: '/settings#periods', label: 'Automation periods',
+    review: 'Other checks were using the available account slots. Review competing schedules and spread out checks where possible. Raising the provider timeout does not add slots.',
+  },
+}
 const backupReasons = {
   single: 'One source selected', failed_alternatives: 'All alternatives failed', no_working: 'All selected sources failed',
 }
@@ -91,24 +101,23 @@ function Examples({ item }) {
 }
 
 function Recommendation({ item }) {
-  const topic = topics[item.kind]
+  const limit = item.examples[0]?.limit
+  const topic = item.kind === 'capacity' && Object.hasOwn(capacityTopics, limit)
+    ? capacityTopics[limit] : topics[item.kind]
   const state = outcomes[item.status]
-  const global = item.kind === 'capacity' && item.examples[0]?.limit === 'global'
   return <article className="flex min-w-0 flex-col gap-3 rounded-xl border bg-card p-4 text-sm wrap-anywhere">
     <header className="flex flex-wrap items-center justify-between gap-2">
-      <h3 className="text-base font-semibold">{topic.title}</h3>
+      <h3 className="text-base font-semibold">{topics[item.kind].title}</h3>
       <span className={'rounded-md border px-2 py-1 text-xs font-medium ' + state.style}>{state.label}</span>
     </header>
     <p>{item.sample}</p>
     <p className="text-muted-foreground"><strong>Threshold</strong> · {item.threshold}</p>
-    {item.status === 'review' && <p className="rounded-md bg-muted p-3">{global
-      ? 'Review the global concurrent limit against available CPU and provider capacity before changing it.'
-      : topic.review}</p>}
+    {item.status === 'review' && <p className="rounded-md bg-muted p-3">{topic.review}</p>}
     {item.status === 'insufficient' && <p className="text-muted-foreground">{topic.missing}</p>}
     <Examples item={item} />
     <footer className="mt-auto flex flex-wrap items-center justify-between gap-x-3 border-t pt-1">
-      <Link className={linkClass} to={global ? '/stream-checker#global_limit' : topic.to}>
-        {global ? 'Global Concurrent Limit' : topic.label}<ArrowUpRight aria-hidden="true" className="size-4 shrink-0" />
+      <Link className={linkClass} to={topic.to}>
+        {topic.label}<ArrowUpRight aria-hidden="true" className="size-4 shrink-0" />
       </Link>
       {item.run_id && <Link className={linkClass} to={runLocation(item.run_id)}>Run #{item.run_id}</Link>}
     </footer>

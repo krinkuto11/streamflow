@@ -86,14 +86,21 @@ def capacity(run_id, report):
             or any(_number(value) is None for value in reasons.values())):
         return _result("capacity", threshold, "No usable wait breakdown in the latest measured Full Check.",
                        False, [], run_id=run_id)
-    provider = reasons.get("provider_capacity", 0)
-    workers = reasons.get("global_worker_limit", 0)
-    seconds = provider + workers
+    waits_by_limit = {
+        "provider": reasons.get("provider_capacity", 0),
+        "checker": reasons.get("checking_capacity", 0),
+        "global": reasons.get("global_worker_limit", 0),
+    }
+    seconds = sum(waits_by_limit.values())
     enough = count >= MIN_SAMPLES
     sample = (f"{count} waits in the latest measured Full Check. "
-              f"Provider capacity {provider:g} s and global worker limit {workers:g} s combined "
-              f"average {seconds / count:.2f} s per sample. Viewer waits are excluded.")
-    hits = [{"limit": "global" if workers > provider else "provider"}] if enough and seconds >= WAIT_SECONDS * count else []
+              f"Account slots in use by checks {waits_by_limit['checker']:g} s, "
+              f"provider capacity {waits_by_limit['provider']:g} s, "
+              f"global worker limit {waits_by_limit['global']:g} s. "
+              f"Combined average {seconds / count:.2f} s per sample. Viewer waits are excluded.")
+    hits = []
+    if enough and seconds >= WAIT_SECONDS * count:
+        hits.append({"limit": max(waits_by_limit, key=waits_by_limit.get)})
     return _result("capacity", threshold, sample, enough, hits, run_id=run_id)
 
 
