@@ -3,6 +3,7 @@
 from apps.core.stream_stats_utils import extract_stream_stats, format_stream_stats_for_display
 from apps.stream.quality_report_fields import VISUAL_PROBE_REPORT_FIELDS
 from apps.stream.silence_policy import SILENT_AUDIO_REPORT_FIELDS
+from .provider_reports import account_fields
 
 
 _FAILED = {"blank", "freeze", "low_quality", "offline", "error", "failed", "timeout"}
@@ -35,6 +36,9 @@ def probe_fields(analyzed, stored=None):
     fallback = stored or {}
     visual = current if stored is None or "visual_probe_ran" in current else fallback
     fields = {key: visual[key] for key in VISUAL_PROBE_REPORT_FIELDS if key in visual}
+    if (current.get("_probe_checked_at") and not current.get("cached")
+            and not current.get("provider_limit_skipped") and current.get("status") != "cached"):
+        fields["checked_at"] = current["_probe_checked_at"]
     for key in (*SILENT_AUDIO_REPORT_FIELDS, "audio_health", "provider_check"):
         if key in current:
             fields[key] = current[key]
@@ -163,6 +167,7 @@ def single_stream_row(service, stream, analyzed, dead_entry, *, profile, udi):
         "score": score,
         "score_breakdown": breakdown,
         "m3u_account": account,
+        **account_fields(stream),
         **probe_fields(analyzed, stored),
     }
     # Viewer-protected sources can remain assigned without a probe result.

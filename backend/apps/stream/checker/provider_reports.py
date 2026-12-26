@@ -1,6 +1,27 @@
 """Preserve one admission record per scheduled source, independently of rank."""
 
 
+def account_fields(source):
+    """Capture only the numeric account from this run's inventory, never a display name."""
+    value = source.get("m3u_account_id") or source.get("m3u_account")
+    if isinstance(value, str) and value.isascii() and value.isdecimal() and len(value) <= 19:
+        value = int(value)
+    if type(value) is int and 0 < value < 2**63:
+        return {"m3u_account_id": value}
+    return {}
+
+
+def bind_report_accounts(streams, *collections):
+    """Cached and skipped rows may not have an admission record at all."""
+    sources = {str(item["id"]): item for item in streams}
+    for rows in collections:
+        for row in rows:
+            if (row.get("provider_check") or {}).get("account_id") or row.get("m3u_account_id"):
+                continue
+            sid = row.get("stream_id", row.get("id"))
+            row.update(account_fields(sources.get(str(sid), {})))
+
+
 def collect_provider_reports(results, stream_stats, active_skips, plans):
     """Keep cached scores in the ranked report and account for omitted probes.
 

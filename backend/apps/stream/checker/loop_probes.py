@@ -79,8 +79,7 @@ class CheckerLoopProbesMixin:
             SmartStreamScheduler,
         )
 
-        LOOP_PROBE_SCORE_THRESHOLD = 0.5
-        LOOP_PROBE_TOP_PERCENTILE  = 0.25   # top 25%
+        from .ranking import loop_candidates, penalize_loop
 
         # Initialise loop fields on every stream so callers can always read them
         for s in analyzed_streams:
@@ -88,28 +87,15 @@ class CheckerLoopProbesMixin:
             s.setdefault('loop_duration_secs', None)
             s.setdefault('loop_probe_ran', False)
 
-        # Build candidate pool: alive, scored at or above threshold, not cached
-        candidates = [
-            s for s in analyzed_streams
-            if s.get('score', 0) >= LOOP_PROBE_SCORE_THRESHOLD
-            and s.get('status') != 'cached'
-            and not s.get('cached') and not s.get('provider_limit_skipped')
-        ]
-
-        if not candidates:
+        eligible = loop_candidates(analyzed_streams)
+        if not eligible:
             logger.info("[loop-probe] No streams meet eligibility criteria — skipping all probes")
             return
-
-        # Rank by score descending, take top percentile (minimum 1)
-        candidates_sorted = sorted(candidates, key=lambda s: s.get('score', 0), reverse=True)
-        cutoff  = max(1, int(len(candidates_sorted) * LOOP_PROBE_TOP_PERCENTILE))
-        eligible = candidates_sorted[:cutoff]
 
         total = len(eligible)
         logger.info(
             f"[loop-probe] {total} stream(s) eligible for loop probe "
-            f"(top {int(LOOP_PROBE_TOP_PERCENTILE * 100)}% of {len(candidates_sorted)} "
-            f"scoring >= {LOOP_PROBE_SCORE_THRESHOLD}) — running in parallel"
+            "(top 25% scoring >= 0.5) — running in parallel"
         )
 
         account_limiter = get_account_limiter()
@@ -463,7 +449,7 @@ class CheckerLoopProbesMixin:
             for stream in analyzed_streams:
                 if stream.get('loop_detected') is True:
                     original = stream.get('score', 0.0)
-                    stream['score'] = round(max(0.0, original + loop_penalty), 2)
+                    stream['score'] = penalize_loop(original, loop_penalty)
                     stream['loop_score_penalty'] = loop_penalty
                     penalty_ref = stream_ref(stream.get('stream_id'), stream.get('stream_url'))
                     logger.info(

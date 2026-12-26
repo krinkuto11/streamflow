@@ -1,6 +1,6 @@
 from flask import Blueprint, jsonify, request
 from sqlalchemy import func, case
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import logging
 
 from apps.telemetry.telemetry_db import (
@@ -10,6 +10,8 @@ from apps.telemetry.telemetry_db import (
     StreamTelemetry,
     get_session,
 )
+from apps.database.models import SystemSetting
+from apps.telemetry.provider_totals import PREFIX
 
 logger = logging.getLogger(__name__)
 
@@ -32,13 +34,16 @@ def get_global_telemetry():
     
     session = get_session()
     try:
-        runs = session.query(Run).filter(Run.timestamp >= cutoff).order_by(Run.timestamp.asc()).all()
+        runs = session.query(
+            Run.id, Run.timestamp, Run.duration_seconds, Run.total_channels, Run.total_streams,
+            Run.global_dead_count, Run.global_revived_count, Run.run_type,
+        ).filter(Run.timestamp >= cutoff).order_by(Run.timestamp.asc()).all()
         
         data = []
         for r in runs:
             data.append({
                 "id": r.id,
-                "timestamp": r.timestamp.isoformat(),
+                "timestamp": r.timestamp.replace(tzinfo=timezone.utc).isoformat(),
                 "duration_seconds": r.duration_seconds,
                 "total_channels": r.total_channels,
                 "total_streams": r.total_streams,
@@ -134,7 +139,10 @@ def list_channels_for_telemetry():
     """Get a distinct list of channels that have telemetry data."""
     session = get_session()
     try:
-        results = session.query(ChannelHealth.channel_id, ChannelHealth.channel_name).distinct().all()
+        latest = session.query(func.max(ChannelHealth.id)).group_by(ChannelHealth.channel_id)
+        results = session.query(ChannelHealth.channel_id, ChannelHealth.channel_name).filter(
+            ChannelHealth.id.in_(latest)
+        ).order_by(ChannelHealth.channel_name, ChannelHealth.channel_id).all()
         data = [{"id": r.channel_id, "name": r.channel_name or f"Channel {r.channel_id}"} for r in results]
         return jsonify({"success": True, "data": data})
     except Exception as e:
@@ -151,20 +159,30 @@ def get_channel_telemetry(channel_id):
     
     session = get_session()
     try:
-        history = session.query(ChannelHealth, Run.timestamp).join(Run).filter(
+        history = session.query(
+            ChannelHealth.run_id, Run.timestamp,
+            func.max(ChannelHealth.channel_name), func.max(ChannelHealth.offline),
+            func.sum(ChannelHealth.available_streams), func.sum(ChannelHealth.dead_streams),
+        ).join(Run).filter(
             ChannelHealth.channel_id == channel_id,
             Run.timestamp >= cutoff
-        ).order_by(Run.timestamp.asc()).all()
+        ).group_by(ChannelHealth.run_id, Run.timestamp).order_by(Run.timestamp.asc()).all()
+        # Older reports included failed and cached streams in the working count.
+        # Keep their history available without labelling it as verified.
+        key = SystemSetting.key
+        current = {name[len(PREFIX):] for name, in session.query(key).filter(
+            key >= PREFIX + cutoff.date().isoformat(), key < PREFIX + "9")}
         
         data = []
-        for h, ts in history:
+        for rid, ts, name, offline, working, failed in history:
             data.append({
-                "run_id": h.run_id,
-                "timestamp": ts.isoformat(),
-                "channel_name": h.channel_name,
-                "offline": h.offline,
-                "available_streams": h.available_streams,
-                "dead_streams": h.dead_streams
+                "run_id": rid,
+                "timestamp": ts.replace(tzinfo=timezone.utc).isoformat(),
+                "channel_name": name,
+                "offline": bool(offline),
+                "available_streams": working,
+                "dead_streams": failed,
+                "classified": f"{ts.date().isoformat()}:{rid:019d}" in current,
             })
             
         return jsonify({"success": True, "data": data})

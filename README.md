@@ -13,7 +13,7 @@ profiles for individual channels and groups.
 
 - **Profiles and schedules:** independently control playlist refresh, stream matching and quality checks; assign interval, cron or EPG-based schedules.
 - **Stream matching:** regex and TVG-ID matching, provider filters and priorities, previews, validation and bulk pattern assignment.
-- **Quality checks:** FFmpeg/ffprobe measurements for bitrate, resolution, frame rate, codec and HDR; configurable scoring, reordering and optional blank/freeze detection.
+- **Quality checks** use FFmpeg/ffprobe to measure bitrate, resolution, frame rate, codec and HDR. Profiles control scoring, reordering and optional checks for black or frozen video and silent audio.
 - **Capacity and recovery:** provider/profile stream limits, active-viewer protection, queue progress, dead-stream tracking, quarantine and revival.
 - **Teamarr Event Preflight:** optional checks of streams already assigned to Teamarr-managed event channels, with configurable checks before and after an event starts. Teamarr remains responsible for event matching.
 - **Stream Monitoring:** monitoring sessions with source health, reliability, screenshots, speed history and a timeline. Supported AceStream sources can use optional OpenStream API monitoring.
@@ -99,15 +99,30 @@ Stability**. Sources without enough history retain their existing quality score.
 For setup, capacity, hardware and troubleshooting details, use the in-app
 **Help** page or the [operations guide](docs/operations-guide.md).
 
-## Documentation
+## Investigate a check on `dev`
 
-- [System Health, support reports and public IP privacy](docs/system-health.md)
+These steps describe the development branch. The stable image may have different controls.
+
+1. Open **Dashboard → Latest saved check** and select a count. Choose **Open these results in Changelog** to keep the run and result category. **Changelog → Compare checks** shows new, ongoing and recovered problems against the previous comparable Full Check.
+2. Select a channel name in **Channels**, the dashboard results or the comparison. Review current assignments, saved measurements, matching rules and logs. Open **Streams → Explain this ranking** to inspect a saved decision.
+3. Use **Analytics → Providers** to compare two accounts by ID over 7 or 30 days. Check sample sizes, skipped checks, waits, retries and audio or video issues. The 30-day counters build up from new checks after the update. Raw reports are kept for seven days. **Analytics → Channels** lets you search by name or ID.
+4. To try a scoring change offline, edit a profile under **Settings → Automation → Profiles**. Open **Stream Checking → Preview scores and stream order**, select up to 20 channels and choose **Compare scores**. The preview uses saved measurements without opening streams, saving the draft or changing Dispatcharr assignments.
+
+For eligible Full Checks, the **Dashboard** offers **Pause** and **Resume**.
+Stopping a check cancels pending work and cannot be undone. Use the search in
+**Settings** to find a profile or open **System Health** to preview a support report.
+
+## Documentation
 
 | Guide | Contents |
 | --- | --- |
+| [Check results](docs/CHECK_RESULTS.md) | Saved runs, channel details, provider comparisons and offline score previews on `dev` |
+| [System Health](docs/system-health.md) | Diagnostics, support report preview and download, and public IP privacy |
 | [Operations](docs/operations-guide.md) | Setup, authentication, capacity, hardware, Shadow Monitor, Teamarr Preflight and troubleshooting |
 | [Automation](docs/automation.md) | Profiles, periods, channel/group assignments and EPG schedules |
+| [Run Actions](docs/run-actions.md) | Experimental profile actions before and after Full Checks on `dev`, including simulation |
 | [Stream matching](docs/stream-matching.md) | Regex, TVG-ID, provider priorities, bulk assignment and validation |
+| [Regex transfers](docs/regex-transfers.md) | Export channel rules and review changes before importing |
 | [Stream checking](docs/stream-checking.md) | Measurements, scoring, dead streams and concurrency limits |
 | [Stream monitoring](docs/stream-monitoring.md) | Sessions, source reliability, timelines, screenshots and OpenStream |
 | [Playback stability](docs/dev-playback-stability-changelog-20261007.md) | Optional passive history, scoring, settings and measurement limits |

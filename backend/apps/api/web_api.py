@@ -908,6 +908,18 @@ def get_channels():
         get_channel_service=get_channel_service,
     )
 
+def _private_report(value):
+    response = app.make_response(value)
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
+@app.route('/api/channels/<int:channel_id>/details', methods=['GET'])
+def get_channel_details(channel_id):
+    from apps.telemetry.channel_details import channel_details_response
+    return _private_report(channel_details_response(channel_id, request.args, get_udi_manager, get_automation_config_manager))
+
+
 @app.route('/api/channels/<channel_id>/stats', methods=['GET'])
 @app.route('/api/v1/channels/<channel_id>/stats', methods=['GET'])
 def get_channel_stats(channel_id):
@@ -1287,6 +1299,18 @@ def test_regex_pattern_live():
 def get_changelog():
     """Get recent changelog entries from the new telemetry database."""
     return get_changelog_response(request_args=request.args)
+
+@app.route('/api/changelog/compare', methods=['GET'])
+def compare_changelog_runs():
+    from apps.telemetry.run_comparison import get_run_comparison_response
+    return _private_report(get_run_comparison_response(request_args=request.args))
+
+
+@app.route('/api/analytics/providers', methods=['GET'])
+def get_provider_analytics():
+    from apps.api.provider_analytics import provider_analytics_response
+    return _private_report(provider_analytics_response(args=request.args))
+
 
 @app.route('/api/dashboard/results', methods=['GET'])
 def get_dashboard_results():
@@ -2213,6 +2237,18 @@ def handle_automation_global_config():
         check_wizard_complete=check_wizard_complete,
         get_automation_manager=get_automation_manager,
     )
+
+
+@app.route('/api/automation/score-preview', methods=['POST'])
+def preview_automation_scores():
+    from apps.api.score_preview_handlers import score_preview_response
+    return _private_report(score_preview_response(request.get_json(silent=True), get_udi_manager()))
+
+
+@app.route('/api/automation/score-preview/channels', methods=['GET'])
+def score_preview_channels():
+    from apps.api.score_preview_handlers import score_channels_response
+    return _private_report(score_channels_response(get_udi_manager()))
 
 
 @app.route('/api/automation/run-actions', methods=['GET'])

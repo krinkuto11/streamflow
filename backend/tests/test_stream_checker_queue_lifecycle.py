@@ -2,7 +2,6 @@ from apps.core.provider_profile_access import ProfileAccess, ProfileAccessCache
 #!/usr/bin/env python3
 """Regression tests for stream-checker queue clear/abort lifecycle."""
 
-import inspect
 import json
 import os
 import sys
@@ -3661,16 +3660,18 @@ class TestStreamCheckQueueLifecycle(unittest.TestCase):
         self.assertEqual(StreamCheckerService._result_good_streams_count(result), 3)
 
     def test_channel_reporting_preserves_dead_stream_cause_details(self):
-        source = "\n".join(
-            inspect.getsource(method)
-            for method in (
-                StreamCheckerService._check_channel_concurrent,
-                StreamCheckerService._check_channel_sequential,
-            )
-        )
+        from apps.stream.checker.inventory import CheckerInventoryMixin
+        from apps.stream.checker.ranking import select_candidates
 
-        self.assertIn("report_analyzed_streams = list(analyzed_streams)", source)
-        self.assertIn("for analyzed in report_analyzed_streams:", source)
+        measured = [{'stream_id': 1}, {'stream_id': 2, 'dead_reason': 'blank'}]
+        for silence_policy in (True, False):
+            assigned, reported = select_candidates(
+                CheckerInventoryMixin(), measured, [], [1, 2], set(), 0, 0, {2},
+                silence_policy=silence_policy,
+            )
+            self.assertEqual(assigned, measured[:1])
+            self.assertEqual(reported, measured)
+            self.assertEqual(reported[1]['dead_reason'], 'blank')
 
         result = {
             'dead_streams_count': 2,

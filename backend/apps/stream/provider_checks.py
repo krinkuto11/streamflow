@@ -5,6 +5,7 @@ import json
 import re
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
 from apps.stream.audio_health import health_settings
 from apps.stream.silence_policy import SilencePolicy
@@ -111,6 +112,10 @@ class ProbePlan:
         started = time.monotonic()
         result = analyze(**kwargs)
         if isinstance(result, dict) and not result.get("cached"):
+            # Timestamp the original probe, independent of later bitrate-only retries.
+            if (not recheck and not result.get("provider_limit_skipped")
+                    and result.get("status") not in ("cached", "skipped", "viewer_preempted")):
+                result["_probe_checked_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
             report = dict(self.report, analysis_s=round(time.monotonic() - started, 3))
             for key, field in (
                 ("media_s", "probe_media_seconds"), ("probe_s", "elapsed_time"),
@@ -123,6 +128,11 @@ class ProbePlan:
             result["provider_check"] = report
             result["provider_check_fingerprint"] = self.fingerprint
         return result
+
+
+def provider_options(rule):
+    """Resolve the same per-account settings for a live probe and an offline replay."""
+    return _BASIC if rule.get("mode") == "basic" else rule
 
 
 def build_plans(streams, checking, profile_id, analysis, thresholds, recheck_enabled):
@@ -142,7 +152,7 @@ def build_plans(streams, checking, profile_id, analysis, thresholds, recheck_ena
         if key not in by_account:
             rule = rules.get(key, {})
             mode = rule.get("mode", "standard")
-            options = _BASIC if mode == "basic" else rule
+            options = provider_options(rule)
             effective = {**checking, **options}
             recheck = options.get("bitrate_recheck_enabled", recheck_enabled)
             params = {name: options[name] for name in _LIMITS if name in options}

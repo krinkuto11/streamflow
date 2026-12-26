@@ -5,6 +5,7 @@ live in the existing settings table. Nothing here changes the schedule or
 acts as a retry queue. A leftover manifest after a crash requires an explicit
 operator decision, including when final publication might already have run.
 """
+from datetime import datetime
 from functools import cached_property
 import hashlib
 import json
@@ -127,8 +128,19 @@ def project(data):
         return data if type(data) is int else None
     result = {}
     for key, value in data.items():
-        if key in _GROUPS and isinstance(value, (list, dict)):
+        if key == 'score_inputs':
+            from apps.stream.checker.score_inputs import project_inputs
+            inputs = project_inputs(value)
+            if inputs:
+                result[key] = inputs
+        elif key in _GROUPS and isinstance(value, (list, dict)):
             result[key] = project(value)
+        elif key == 'checked_at' and isinstance(value, str) and re.fullmatch(
+                r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\+00:00', value):
+            try:
+                result[key] = datetime.fromisoformat(value).isoformat()
+            except ValueError:
+                continue
         elif key in _NUMBERS and type(value) in (int, float) and math.isfinite(value):
             result[key] = value
         elif key in ('id', 'stream_id', 'channel_id') and isinstance(value, str) and re.fullmatch(r'[0-9]{1,18}', value):

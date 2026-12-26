@@ -80,7 +80,7 @@ def test_save_generic_telemetry_persists_v6_job_fields():
         session.close()
 
 
-def test_generic_telemetry_reuses_one_provider_snapshot_for_stream_rows():
+def test_generic_telemetry_uses_recorded_ids_without_looking_up_current_names():
     udi = Mock()
     udi.get_m3u_accounts.return_value = [
         {"id": 7, "name": "Provider Seven"},
@@ -96,10 +96,11 @@ def test_generic_telemetry_reuses_one_provider_snapshot_for_stream_rows():
                     "channel_id": 456,
                     "channel_name": "Provider snapshot fixture",
                     "stats": {
-                        "total_streams": 2,
+                        "total_streams": 3,
                         "dead_streams": 0,
                         "stream_details": [
-                            {"stream_id": 71, "m3u_account": "Provider Seven"},
+                            {"stream_id": 71, "m3u_account": "Former name", "m3u_account_id": 7},
+                            {"stream_id": 72, "m3u_account": "Provider Seven"},
                             {"stream_id": 81, "m3u_account": 8},
                         ],
                     },
@@ -107,14 +108,15 @@ def test_generic_telemetry_reuses_one_provider_snapshot_for_stream_rows():
             }],
         )
 
-    udi.get_m3u_accounts.assert_called_once_with()
+    udi.get_m3u_accounts.assert_not_called()
     session = get_session()
     try:
         run = session.query(Run).one()
         health = session.query(ChannelHealth).one()
         rows = session.query(StreamTelemetry).order_by(StreamTelemetry.stream_id).all()
         assert health.run_id == run.id
-        assert [(row.stream_id, row.provider_id) for row in rows] == [(71, 7), (81, 8)]
+        # A current display name alone cannot identify the account in a historical report.
+        assert [(row.stream_id, row.provider_id) for row in rows] == [(71, 7), (72, None), (81, 8)]
     finally:
         session.close()
 

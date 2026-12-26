@@ -43,6 +43,8 @@ api.interceptors.response.use(
 
 // API methods
 export const automationAPI = {
+  previewScores: (payload, options = {}) => api.post('/automation/score-preview', payload, options),
+  getScoreChannels: (options = {}) => api.get('/automation/score-preview/channels', options),
   // Status and Control
   getStatus: (options) => api.get('/automation/status', options),
   getRefreshAttempts: () => api.get('/m3u-refresh/attempts'),
@@ -127,6 +129,7 @@ export const jobArbiterAPI = {
 };
 
 export const channelsAPI = {
+  getDetails: (id, params, signal) => api.get(`/channels/${id}/details`, { params, signal }),
   /**
    * Fetch channels with optional filtering, sorting, and pagination.
    *
@@ -283,6 +286,7 @@ export const teamarrPreflightAPI = {
 };
 
 export const changelogAPI = {
+  compare: (params = {}, { signal } = {}) => api.get('/changelog/compare', { params, signal }),
   getChangelog: (days = 7, page = 1, limit = 10, filters = {}, signal) =>
     api.get('/changelog', { params: { days, page, limit, ...filters }, signal }),
   exportRun: (runId, options = {}) => api.get(`/changelog/${runId}/export`, {

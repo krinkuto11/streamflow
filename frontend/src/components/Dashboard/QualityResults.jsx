@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
+import { ChannelDetailsLink } from '@/components/channel-details/ChannelDetailsLink.jsx'
 import { ChevronRight, RefreshCw } from 'lucide-react'
 import { Button } from '@/components/ui/button.jsx'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog.jsx'
@@ -58,9 +60,8 @@ export function ResultButtons({ result, open }) {
   </div>
 }
 
-function ResultDialog({ selection, close }) {
-  const { runId, category, label } = selection
-  const [page, setPage] = useState(1)
+function ResultDialog({ selection, close, setPage }) {
+  const { runId, category, label, page } = selection
   const [response, retry] = useResults(runId, category, page)
   const data = response?.page === page ? response : null
   return <Dialog open onOpenChange={open => { if (!open) close() }}>
@@ -71,10 +72,14 @@ function ResultDialog({ selection, close }) {
       </DialogHeader>
       {response?.error ? <div role="alert">This run could not be loaded. <Button onClick={retry}>Retry</Button></div>
         : !data ? <p role="status">Loading results…</p> : <>
+          <Link className="inline-flex min-h-10 items-center text-sm font-medium underline underline-offset-4"
+            to={'/changelog?' + new URLSearchParams({ run_id: runId, category })}>Open these results in Changelog</Link>
           {!data.items.length && <p>No results in this category.</p>}
           <ul className="max-h-[52vh] divide-y overflow-auto text-sm">
             {data.items.map((row, i) => <li key={i} className="py-2 wrap-anywhere">
-              <strong><NetworkText>{row.channel || 'Channel'}</NetworkText> #{row.channel_id}</strong>
+              <ChannelDetailsLink channelId={row.channel_id} runId={runId} className="min-h-10 font-semibold">
+                <NetworkText interactive={false}>{row.channel || 'Channel'}</NetworkText> #{row.channel_id}
+              </ChannelDetailsLink>
               <p><NetworkText>{row.stream || 'Stream'}</NetworkText> #{row.stream_id ?? 'unknown'}</p>
               <p className="text-xs text-muted-foreground">{row.outcomes.map(tag => categories[tag]).join(' · ')}</p>
               {!!row.unverified.length && <p className="text-xs text-muted-foreground">
@@ -94,7 +99,26 @@ function ResultDialog({ selection, close }) {
 
 export default function QualityResults({ active }) {
   const [result, refresh] = useResults(null, null, null, active)
-  const [selection, setSelection] = useState(null)
+  const [params, setParams] = useSearchParams()
+  const runId = Number(params.get('result_run'))
+  const category = params.get('result_filter')
+  const page = Number(params.get('result_page')) || 1
+  const label = Object.hasOwn(categories, category) ? categories[category]
+    : ['unchecked_silence', 'unchecked_freeze', 'unchecked_blank'].includes(category)
+      ? categories[category.slice(10)] + ' unverified' : null
+  const selection = Number.isSafeInteger(runId) && runId > 0 && label && Number.isSafeInteger(page) && page > 0
+    ? { runId, category, label, page } : null
+  function show(id, filter, target = 1) {
+    const next = new URLSearchParams(params)
+    if (id) {
+      next.set('result_run', id)
+      next.set('result_filter', filter)
+      next.set('result_page', target)
+    } else {
+      for (const key of ['result_run', 'result_filter', 'result_page']) next.delete(key)
+    }
+    setParams(next, { replace: true, preventScrollReset: true })
+  }
   return <section className="space-y-3 rounded-xl border bg-card p-4" aria-label="Saved stream results">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div>
@@ -111,11 +135,12 @@ export default function QualityResults({ active }) {
     {!result ? <p role="status">Loading saved results…</p>
       : result.error ? <p role="alert">Could not load saved results. Refresh to retry.</p>
         : !result.total ? <p className="text-sm">No stream results recorded for this check.</p> : <>
-          <ResultButtons result={result} open={(category, label) => setSelection({ runId: result.run_id, category, label })} />
+          <ResultButtons result={result} open={category => show(result.run_id, category)} />
           <p className="text-xs text-muted-foreground">
             Each channel and stream pair counts once. Issues may overlap. Unverified includes cached and skipped results.
           </p>
         </>}
-    {selection && <ResultDialog selection={selection} close={() => setSelection(null)} />}
+    {selection && <ResultDialog key={runId + '/' + category} selection={selection} close={() => show()}
+      setPage={target => show(runId, category, target)} />}
   </section>
 }
