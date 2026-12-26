@@ -8,15 +8,16 @@ const ThemeContext = createContext({
 
 export function ThemeProvider({ children }) {
   const [theme, setTheme] = useState(() => {
-    // Load theme from localStorage or default to 'auto'
-    return localStorage.getItem('theme') || 'auto'
+    try {
+      const saved = localStorage.getItem('theme')
+      return ['light', 'dark', 'matrix'].includes(saved) ? saved : 'auto'
+    } catch { return 'auto' }
   })
   
   const [effectiveTheme, setEffectiveTheme] = useState('light')
 
   useEffect(() => {
-    // Save theme to localStorage
-    localStorage.setItem('theme', theme)
+    try { localStorage.setItem('theme', theme) } catch { /* session only */ }
 
     // Determine the effective theme
     let effective = theme === 'matrix' ? 'dark' : theme

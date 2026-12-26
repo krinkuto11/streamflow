@@ -5,6 +5,8 @@ import { ChannelDetailsLink } from '@/components/channel-details/ChannelDetailsL
 import { useNetworkText } from '@/components/NetworkPrivacy.jsx'
 import { Input } from '@/components/ui/input.jsx'
 import { Button } from '@/components/ui/button.jsx'
+import { ResultCard } from '@/components/ResultCard.jsx'
+import { useCompactView } from '@/hooks/use-compact-view.js'
 import { matchingChannels, runLocation } from '@/lib/analytics.js'
 
 const period = days => days === '1' ? '24 hours' : days + ' days'
@@ -32,6 +34,8 @@ export function channelPoints(history) {
 }
 
 function ChannelSeries({ rows, selected, days }) {
+  const compact = useCompactView()
+  const mask = useNetworkText()
   const navigate = useNavigate()
   const points = channelPoints(rows)
   const [limit, setLimit] = useState(20)
@@ -69,19 +73,32 @@ function ChannelSeries({ rows, selected, days }) {
         </ResponsiveContainer>
       </div>
     </div>}
-    <ul className="divide-y text-sm">
-      {points.filter(row => row.run_id).slice(-limit).reverse().map(row => <li key={row.run_id}
-        className="flex flex-wrap items-center justify-between gap-2 py-2">
-        <div>
-          <p>{row.timeLabel}</p>
-          <p className="text-muted-foreground">{row.verified ? row.working + ' working · ' + row.failed + ' failed'
-            : row.classified ? 'No working or failed sample' : 'Earlier or incomplete report'}</p>
-        </div>
-        <div className="flex flex-wrap items-center gap-4">
-          <ChannelDetailsLink channelId={selected} runId={row.run_id}>Channel details</ChannelDetailsLink>
-          <Link className="inline-flex min-h-10 items-center text-primary underline" to={href(row)}>Run #{row.run_id}</Link>
-        </div>
-      </li>)}
+    <ul className={compact ? 'space-y-3' : 'divide-y text-sm'}>
+      {points.filter(row => row.run_id).slice(-limit).reverse().map(row => {
+        const counts = row.verified ? row.working + ' working · ' + row.failed + ' failed'
+          : row.classified ? 'No working or failed sample' : 'Earlier or incomplete report'
+        const actions = <>
+          <ChannelDetailsLink channelId={selected} runId={row.run_id}>
+            Channel details<span className="sr-only"> for run #{row.run_id}</span>
+          </ChannelDetailsLink>
+          <Link className="inline-flex min-h-10 items-center text-primary underline focus-visible:outline-ring" to={href(row)}>Run #{row.run_id}</Link>
+        </>
+        return <li key={row.run_id}>
+          {compact ? <ResultCard title={row.timeLabel} status={row.verified ? 'Verified counts' : 'Incomplete'}
+            reason={counts} actions={actions} summary="Report details">
+            <p>{row.channel_name && mask(row.channel_name) + ' '}#{selected} · Run #{row.run_id}</p>
+            {!row.classified ? <p>Historical counts include unverified rows and cannot establish availability.</p>
+              : row.verified ? <p>{row.working + row.failed} streams with a working or failed result.</p>
+                : <p>Skipped and quality-only reports can lack working or failed counts.</p>}
+          </ResultCard> : <div className="flex flex-wrap items-center justify-between gap-2 py-2">
+            <div>
+              <p>{row.timeLabel}</p>
+              <p className="text-muted-foreground">{counts}</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-4">{actions}</div>
+          </div>}
+        </li>
+      })}
     </ul>
     {rows.length > limit && <Button variant="outline" onClick={() => setLimit(n => n + 20)}>Show older runs</Button>}
   </>
@@ -91,15 +108,15 @@ export function ChannelAnalytics({ channels, history, days, selected, onSelect }
   const [query, setQuery] = useState('')
   const mask = useNetworkText()
   const { visible, total } = matchingChannels(channels.data ?? [], query, selected)
-  return <section aria-label="Channel history" className="min-w-0 space-y-4 rounded-xl border bg-card p-4">
+  return <section aria-label="Channel history" className="min-w-0 space-y-4 rounded-xl border bg-card p-4 max-md:p-3 max-md:[&_button]:min-h-11">
     <h2 className="text-xl font-semibold">Channel history</h2>
     <div className="grid items-end gap-3 sm:grid-cols-2">
       <label className="min-w-0 space-y-1 text-sm font-medium">
         <span>Find a channel</span>
-        <Input type="search" placeholder="Channel name or ID" value={query} onChange={event => setQuery(event.target.value)} />
+        <Input type="search" className="max-md:min-h-11" placeholder="Channel name or ID" value={query} onChange={event => setQuery(event.target.value)} />
       </label>
       <label className="min-w-0 text-sm font-medium">Channel
-        <select className="mt-1 h-10 w-full rounded-md border bg-background px-2" aria-label="Channel history"
+        <select className="mt-1 h-11 w-full rounded-md border bg-background px-2 focus-visible:outline-ring md:h-10" aria-label="Channel history"
           value={selected} onChange={event => onSelect(event.target.value)} disabled={channels.loading || channels.failed}>
           <option value="">{channels.loading ? 'Loading channels…' : 'Select a channel'}</option>
           {selected && !visible.some(row => String(row.id) === selected) && <option value={selected}>Channel #{selected}</option>}

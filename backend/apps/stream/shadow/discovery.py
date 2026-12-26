@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
+from apps.core.notifications import warnings_history
 
 from apps.stream.shadow.common import CONFIG_REVISION_KEY, _coerce_int_set, _coerce_text_set, _ref
 from apps.stream.shadow.viewers import ShadowViewerMixin
@@ -32,6 +33,8 @@ class ShadowDiscoveryMixin(ShadowViewerMixin):
             for t in ordered[available:]
             if t.get("real_client_count") and not t.get("viewer_left_grace_active")
         ]
+        if self._watcher_limit_skipped:
+            warnings_history.record("watcher_limit")
         return ordered[:available]
 
     def discover_active_targets(

@@ -506,6 +506,10 @@ fallback.
 
 ## Dashboard, Changelog, And Logs
 
+On `dev`, open the **bell** to review recent reports and grouped warnings.
+See [Notifications and mobile views](CHECK_RESULTS.md#notifications-on-dev)
+for links, history limits and privacy behavior.
+
 The Dashboard separates a **Full Check** from work in the **Stream Checker
 queue**. The progress bar on other pages opens the same live check. Channel
 progress includes completed and failed channels. During a batch, processed

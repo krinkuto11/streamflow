@@ -5,6 +5,8 @@ import { analyticsTab, changeFilters, runLocation } from '@/lib/analytics.js'
 import ProviderAnalytics from '@/components/analytics/ProviderAnalytics.jsx'
 import Recommendations from '@/components/analytics/Recommendations.jsx'
 import { ChannelAnalytics } from '@/components/analytics/ChannelAnalytics.jsx'
+import { CheckCards, StreamCards } from '@/components/analytics/MeasurementCards.jsx'
+import { useCompactView } from '@/hooks/use-compact-view.js'
 import { Button } from '@/components/ui/button.jsx'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs.jsx'
@@ -36,7 +38,7 @@ function AnalyticsError({ subject, retry }) {
   return (
     <div role="alert" className="flex flex-wrap items-center justify-center gap-3 rounded-lg border p-6 text-sm">
       Could not load {subject}.
-      <Button variant="outline" onClick={retry}>Try again</Button>
+      <Button className="max-md:min-h-11" variant="outline" onClick={retry}>Try again</Button>
     </div>
   )
 }
@@ -61,6 +63,7 @@ function AnalyticsRoute() {
 }
 
 function Analytics({ params, setParams, openRun }) {
+  const compact = useCompactView()
   const tab = analyticsTab(params)
   const update = patch => setParams(changeFilters(params, patch))
   const ranges = tab === 'providers'
@@ -81,10 +84,10 @@ function Analytics({ params, setParams, openRun }) {
   }
 
   return (
-    <div className="space-y-6 animate-in fade-in duration-500">
+    <div className="min-w-0 space-y-6 motion-safe:animate-in motion-safe:fade-in motion-safe:duration-500">
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div>
-          <h1 className="text-3xl font-bold tracking-tight bg-linear-to-r from-primary to-primary/60 bg-clip-text text-transparent">
+          <h1 className="text-3xl font-bold tracking-tight text-foreground">
             System Analytics
           </h1>
           <p className="text-muted-foreground mt-1">Telemetry, health, and performance of automation jobs.</p>
@@ -92,7 +95,7 @@ function Analytics({ params, setParams, openRun }) {
 
         {tab !== 'recommendations' && <div className="flex items-center gap-4">
           <Select value={days} onValueChange={value => update({ days: value })}>
-            <SelectTrigger id="history-range" aria-label="Analytics date range" className="w-[180px]">
+            <SelectTrigger id="history-range" aria-label="Analytics date range" className="w-[180px] max-md:min-h-11">
               <SelectValue placeholder="Date Range" />
             </SelectTrigger>
             <SelectContent>
@@ -105,7 +108,7 @@ function Analytics({ params, setParams, openRun }) {
       </div>
 
       <Tabs value={tab} onValueChange={value => update({ tab: value })} className="w-full">
-        <TabsList className="grid h-auto w-full max-w-2xl grid-cols-2 bg-muted/50 p-1 sm:grid-cols-[1fr_1fr_1fr_1.5fr]">
+        <TabsList aria-label="Analytics views" className="grid h-auto w-full max-w-2xl grid-cols-2 bg-muted/50 p-1 sm:grid-cols-[1fr_1fr_1fr_1.5fr] max-md:[&_button]:min-h-11 max-md:[&_button]:whitespace-normal max-md:[&_button]:wrap-anywhere">
           <TabsTrigger value="overview" className="data-[state=active]:bg-background data-[state=active]:shadow-xs transition-all">Overview</TabsTrigger>
           <TabsTrigger value="providers" className="data-[state=active]:bg-background data-[state=active]:shadow-xs transition-all">Providers</TabsTrigger>
           <TabsTrigger value="channels" className="data-[state=active]:bg-background data-[state=active]:shadow-xs transition-all">Channels</TabsTrigger>
@@ -155,13 +158,14 @@ function Analytics({ params, setParams, openRun }) {
               </Card>
             </div>
             <label className="flex flex-wrap items-center gap-2 text-sm">Open a saved run
-              <select className="min-w-0 max-w-full rounded-md border bg-background p-2" value=""
+              <select className="min-w-0 max-w-full rounded-md border bg-background p-2 focus-visible:outline-ring max-md:min-h-11" value=""
                 onChange={event => event.target.value && openRun(event.target.value)}>
                 <option value="">Select a run</option>
                 {[...globalData].reverse().slice(0, 100).map(row =>
                   <option key={row.id} value={row.id}>{row.timeLabel} · #{row.id} · {row.global_dead_count} failed</option>)}
               </select>
             </label>
+            {compact && <CheckCards key={days} rows={globalData} openRun={openRun} />}
           </AnalyticsPanel>
         </TabsContent>
 
@@ -183,22 +187,24 @@ function Analytics({ params, setParams, openRun }) {
 }
 
 function StreamMeasurements({ update }) {
+  const compact = useCompactView()
   const [open, setOpen] = useState(false)
   const [providerMetric, setProviderMetric] = useState('quality')
   const mask = useNetworkText()
   const providers = useAnalyticsRows(open ? '/telemetry/providers?days=7' : null)
   const providerData = (providers.data ?? []).map(item => ({ ...item,
     provider_name: mask(item.provider_name) + (item.provider_id ? ' (#' + item.provider_id + ')' : '') }))
-  const pickProvider = event => {
-    const id = providerData[event?.activeTooltipIndex]?.provider_id
+  const selectProvider = id => {
     if (id) {
       update({ provider_id: id, compare_id: null, date: null, run_id: null })
       document.getElementById('history-range')?.focus()
     }
   }
+  const pickProvider = event => selectProvider(providerData[event?.activeTooltipIndex]?.provider_id)
   return <details className="space-y-4 rounded-xl border p-4" onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary className="cursor-pointer font-semibold">All accounts · Bitrate, resolution and score over seven days</summary>
+    <summary className="cursor-pointer font-semibold focus-visible:outline-ring max-md:min-h-11">All accounts · Bitrate, resolution and score over seven days</summary>
     {open && <AnalyticsPanel request={providers} subject="provider stream measurements over the last seven days">
+    {compact ? <StreamCards rows={providerData} select={selectProvider} /> : <>
     <Card className="border-none shadow-md bg-card/50 backdrop-blur-xs">
       <CardHeader>
         <CardTitle>Distinct streams</CardTitle>
@@ -277,6 +283,7 @@ function StreamMeasurements({ update }) {
         </CardContent>
       </Card>
     </div>
+    </>}
   </AnalyticsPanel>}
   </details>
 }

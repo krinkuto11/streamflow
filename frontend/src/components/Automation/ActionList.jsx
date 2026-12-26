@@ -92,8 +92,8 @@ function ActionRow({ step, index, length, catalog, profiles, profileId, phase, e
   const sharing = profiles.filter(profile => String(profile.id) !== String(profileId) &&
     profile.run_actions?.[phase]?.some(row => row.id === step.id))
   return <li ref={setNodeRef} style={{ transform: CSS.Transform.toString(transform), transition, zIndex: isDragging ? 2 : undefined }}
-    className="relative min-w-0 space-y-3 rounded-lg border bg-card p-3" aria-label={label}>
-    <div className="flex flex-wrap items-center justify-between gap-2">
+    className="relative min-w-0 space-y-3 rounded-lg border bg-card p-3 wrap-anywhere" aria-label={label}>
+    <div className="flex flex-wrap items-center justify-between gap-2 max-md:[&_button]:size-11">
       <div className="flex items-center gap-2">
         <Button type="button" variant="ghost" size="icon" className="touch-none cursor-grab active:cursor-grabbing"
           ref={setActivatorNodeRef} {...attributes} {...listeners} aria-label={'Reorder ' + label}>
@@ -102,12 +102,12 @@ function ActionRow({ step, index, length, catalog, profiles, profileId, phase, e
         <span className="font-medium">{index + 1}. {type?.label || 'Unknown action'}</span>
       </div>
       <div className="flex gap-1">
-        <Button type="button" variant="outline" size="icon" aria-label={'Move ' + label + ' up'}
+        <Button type="button" variant="outline" size="icon" title="Move up" aria-label={'Move ' + label + ' up'}
           disabled={!index} onClick={() => move(index, index - 1)}><ArrowUp aria-hidden="true" /></Button>
-        <Button type="button" variant="outline" size="icon" aria-label={'Move ' + label + ' down'}
+        <Button type="button" variant="outline" size="icon" title="Move down" aria-label={'Move ' + label + ' down'}
           disabled={index === length - 1} onClick={() => move(index, index + 1)}><ArrowDown aria-hidden="true" /></Button>
         <Button type="button" variant="ghost" size="icon" className="text-destructive"
-          aria-label={'Remove ' + label} onClick={remove}><Trash2 aria-hidden="true" /></Button>
+          title="Remove step" aria-label={'Remove ' + label} onClick={remove}><Trash2 aria-hidden="true" /></Button>
       </div>
     </div>
     <div className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
