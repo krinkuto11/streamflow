@@ -109,8 +109,7 @@ The default `recent` order still uses `last_seen`.
 | POST | `/api/v1/regex-patterns/bulk` | Versioned bulk alias |
 | GET | `/api/regex-patterns/global-settings` | Read global matching settings |
 | PUT | `/api/regex-patterns/global-settings` | Update global matching settings |
-| GET | `/api/regex-patterns/export` | Original channel rules and global settings |
-| GET | `/api/regex-patterns/export?inventory=1` | Include current channel UUIDs and provider identity information |
+| GET | `/api/regex-patterns/export` | Original channel rules and global settings. Add `?inventory=1` to include current channel UUIDs and provider identity information. |
 | POST | `/api/regex-patterns/import/preview` | Validate a file, check live identities and return changes |
 | POST | `/api/regex-patterns/import/apply` | Verify a preview again and commit the entire change |
 | POST | `/api/regex-patterns/import` | Legacy direct full replacement. See [regex transfers](regex-transfers.md) for stricter validation and migration |
