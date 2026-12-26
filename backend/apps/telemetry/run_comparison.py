@@ -37,7 +37,7 @@ _REASON_CODES = set("""
     completed revived dead low_quality failed error timeout offline probe_failed unstable
     blank freeze blank_detected freeze_detected loop_detected silent_audio missing_bitrate
     incomplete_bitrate missing_bitrate_after_recheck revival_disabled skipped cached
-    viewer_preempted active_viewer_protected grace_period provider_capacity max_streams_reached
+    viewer_preempted active_viewer_protected grace_period adaptive_interval provider_capacity max_streams_reached
     shadow_watcher_capacity provider_usage_unavailable provider_profile_not_allowed
     provider_permissions_unverified connection_failed no_streams all_failed quality_failed
     black_screen frozen_video insufficient_data missing_video missing_audio

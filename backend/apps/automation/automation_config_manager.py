@@ -499,7 +499,12 @@ class AutomationConfigManager:
             current_extra = dict(p.extra_settings or {})
             for k,v in profile_data.items():
                 if k not in ['name', 'description', 'enabled', 'parallel_checks', 'id']:
-                    current_extra[k] = v
+                    # Preserve fields omitted by a simplified or older profile editor.
+                    # Explicit provider override maps still replace the entire map.
+                    if k == 'stream_checking' and isinstance(v, dict) and isinstance(current_extra.get(k), dict):
+                        current_extra[k] = {**current_extra[k], **v}
+                    else:
+                        current_extra[k] = v
             p.extra_settings = self._normalize_profile_settings(current_extra)
             from sqlalchemy.orm.attributes import flag_modified
             flag_modified(p, "extra_settings")

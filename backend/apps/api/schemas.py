@@ -107,6 +107,26 @@ def _normalize_profile_payload(data: Dict[str, Any]) -> Dict[str, Any]:
     normalized = dict(data)
     normalized_stream_checking = dict(stream_checking)
 
+    if "adaptive_intervals" in stream_checking:
+        from apps.automation.adaptive_intervals import validate_adaptive_intervals
+        try:
+            normalized_stream_checking["adaptive_intervals"] = validate_adaptive_intervals(
+                stream_checking["adaptive_intervals"]
+            )
+        except ValueError:
+            raise ValidationError(
+                "Choose a stable interval of 3–72 hours and a full interval of 6–168 hours "
+                "at least as long as the stable interval."
+            ) from None
+    if any(field in stream_checking for field in ("reliability_enabled", "reliability_weight", "reliability_min_checks")):
+        from apps.stream.checker.reliability_config import reliability_options
+        try:
+            reliability_options(stream_checking, strict=True)
+        except ValueError:
+            raise ValidationError(
+                "Reliability requires a boolean switch, a weight from 0 to 0.25 and 5–30 observations."
+            ) from None
+
     for bool_field in (
         "remove_dead_streams",
         "blank_check_enabled",

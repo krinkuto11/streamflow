@@ -6739,6 +6739,21 @@ class AutomatedStreamManager(FullCheckControl):
                                 },
                             )
                             target_stream_ids = _target_stream_ids if _target_stream_ids else None
+                            if remaining and not forced and not forced_period_id:
+                                from apps.automation.adaptive_intervals import enabled as adaptive_enabled
+                                # A lower-priority period can still own pending work
+                                # even when a fresh profile wins quality settings.
+                                retry_channels = {
+                                    cid for (period_id, _), entry in active_periods.items()
+                                    if str(period_id) in retry_stages for cid in entry['channel_profile_ids']
+                                }
+                                adaptive_channels = {
+                                    cid: _assigned_by_int.get(cid) or [] for cid in remaining
+                                    if cid not in _target_stream_ids and cid not in retry_channels
+                                    and adaptive_enabled(profiles[quality_profile_ids[cid]].get('stream_checking'))
+                                }
+                                if adaptive_channels:
+                                    callbacks['adaptive_assignments'] = adaptive_channels
                             if self._is_manual_stop_requested():
                                 stream_checker.request_abort(
                                     "automation_manual_stop"

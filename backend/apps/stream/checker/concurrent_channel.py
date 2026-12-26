@@ -19,6 +19,9 @@ from .heartbeat import create_status_heartbeat
 from .provider_reports import account_fields, bind_report_accounts, collect_provider_reports
 from .ranking import select_candidates, sort_candidates
 from .score_inputs import capture_inputs
+from .reliability import adjust_scores
+from .reliability_config import reliability_options
+from .reliability_history import live_evidence
 
 logger = logging.getLogger("apps.stream.stream_checker_service")
 
@@ -42,6 +45,7 @@ class CheckerConcurrentChannelMixin:
         preflight_context: Optional[Dict] = None,
         require_selected_profile: bool = False,
         channel_pair=None,
+        adaptive_new_ids: Optional[List[int]] = None,
     ):
         """Check and reorder streams for a specific channel using parallel thread pool.
 
@@ -224,6 +228,7 @@ class CheckerConcurrentChannelMixin:
                 }
             _threshold_config = {}
         scoring_weights = self._prepare_playback_scoring(scoring_weights, channel_id)
+        reliability_enabled = reliability_options(profile_stream_checking)['reliability_enabled']
         profile_progress_context = self._automation_profile_progress_context(
             profile,
             forced_profile_id=forced_profile_id,
@@ -439,12 +444,15 @@ class CheckerConcurrentChannelMixin:
 
             # Check if immunity period (2 hours) has expired
             immunity_expired = False
+            grace_started = None
             if last_check_str and grace_period:
                 try:
                     last_check_time = datetime.fromisoformat(last_check_str)
                     if (datetime.now() - last_check_time).total_seconds() > 7200:
                         immunity_expired = True
                         logger.info(f"Immunity period (2 hours) expired for channel {channel_name} - will re-analyze all streams")
+                    elif adaptive_new_ids is not None:
+                        grace_started = int(last_check_time.timestamp())
                 except Exception as e:
                     logger.warning(f"Failed to parse last_check timestamp for channel {channel_id}: {e}")
 
@@ -495,10 +503,20 @@ class CheckerConcurrentChannelMixin:
                     decision_reasons=inspection_reasons,
                 )
 
+            adaptive = None
+            if (adaptive_new_ids is not None and require_selected_profile and run_mode == 'automation_quality_check'
+                    and not force_check and target_stream_ids is None and not is_single_channel_check):
+                from apps.automation.adaptive_intervals import prepare_adaptive
+                adaptive = prepare_adaptive(
+                    self, channel_id=channel_id, profile_id=forced_profile_id, checking=profile_stream_checking,
+                    streams=streams, plans=plans, assigned=assigned_stream_ids, protected=protected_active_stream_ids,
+                    grace_ids=checked_stream_ids if grace_started else set(), grace_started=grace_started,
+                    changed=set(metadata.get('changed_stream_ids') or []).union(adaptive_new_ids),
+                )
             streams_to_check, streams_already_checked, planned_streams_count = partition_streams(
                 streams, protected_ids=protected_active_stream_ids, target_ids=target_stream_ids,
-                check_all=force_check or not grace_period or immunity_expired,
-                checked_ids=checked_stream_ids,
+                check_all=adaptive is None and (force_check or not grace_period or immunity_expired),
+                checked_ids=adaptive.reuse if adaptive else checked_stream_ids,
             )
             logger.info(
                 "Channel %s planned %s streams, checking %s and reusing %s after viewer protection",
@@ -846,7 +864,7 @@ class CheckerConcurrentChannelMixin:
                     analyzed['channel_id'] = channel_id
                     analyzed['channel_name'] = channel_name
                     analyzed_streams.append(analyzed)
-                    if not batch_enabled and not self._update_stream_stats(analyzed):
+                    if not batch_enabled and not reliability_enabled and not self._update_stream_stats(analyzed):
                         stats_saved = False
 
 
@@ -907,8 +925,15 @@ class CheckerConcurrentChannelMixin:
             else:
                 logger.debug("[loop-probe] Loop checking disabled by profile — skipping")
 
-            # Batch stats write after probes so the persisted score and loop
-            # fields reflect the penalised score from this run.
+            # Keep eligibility unchanged. Check cancellation once more after any
+            # history reads and before publishing the adjusted scores.
+            if reliability_enabled:
+                evidence = live_evidence(
+                    channel_id, streams, run_mode, preflight_context is not None, scoring_weights,
+                    queue_window=self._queue_reliability_window(batch_changelog_generation),
+                )
+                adjust_scores(analyzed_streams, profile_stream_checking, scoring_weights, evidence)
+
             abort_result = self._abort_channel_check_if_requested(
                 channel_id,
                 channel_name,
@@ -916,6 +941,13 @@ class CheckerConcurrentChannelMixin:
             )
             if abort_result:
                 return abort_result
+
+            if reliability_enabled and not batch_enabled:
+                for row in analyzed_streams:
+                    if row.get('cached') or row.get('status') == 'cached' or row.get('provider_limit_skipped'):
+                        continue
+                    if not self._update_stream_stats(row):
+                        stats_saved = False
 
             if batch_enabled and batch_stats_list:
                 # Rebuild batch list with updated scores post-penalty
@@ -1133,6 +1165,10 @@ class CheckerConcurrentChannelMixin:
             skipped_for_report, filtered_provider_checks = collect_provider_reports(
                 scheduled_results, stream_stats, active_viewer_skipped_streams, plans,
             )
+            if adaptive:
+                for row in stream_stats:
+                    if row.get('stream_id') in adaptive.deferred:
+                        row['skip_reason'] = 'adaptive_interval'
             bind_report_accounts(streams, stream_stats, skipped_for_report)
             visibility_good_streams_count = (
                 self._count_good_checked_streams({'checked_streams': stream_stats})
@@ -1211,13 +1247,19 @@ class CheckerConcurrentChannelMixin:
                         )
                     )
                 ]
-            self._complete_channel_check(
-                channel_id,
-                lambda: self.update_tracker.mark_channel_checked(
+
+            def record_completion():
+                self.update_tracker.mark_channel_checked(
                     channel_id,
                     stream_count=len(streams),
                     checked_stream_ids=final_stream_ids
-                ),
+                )
+                if adaptive:
+                    adaptive.complete(results, dead_stream_ids | set(revived_stream_ids), stats_saved)
+
+            self._complete_channel_check(
+                channel_id,
+                record_completion,
                 queue_entry_token=queue_entry_token,
             )
 
@@ -1265,7 +1307,8 @@ class CheckerConcurrentChannelMixin:
                     'm3u_account': next((self._get_stream_m3u_account_id(st) for st in streams if st['id'] == s), None)
                 } for s in preempted_stream_ids],
                 'skipped_streams': (
-                    [{'id': s['id'], 'name': s.get('name', f"Stream {s['id']}"), **account_fields(s)}
+                    [{'id': s['id'], 'name': s.get('name', f"Stream {s['id']}"), **account_fields(s),
+                      **({'skip_reason': 'adaptive_interval'} if adaptive and s['id'] in adaptive.deferred else {})}
                      for s in streams_already_checked]
                     + skipped_for_report
                 ),

@@ -4,11 +4,23 @@ import logging
 from copy import deepcopy
 from datetime import datetime
 from typing import Any, Dict, List, Optional
+from .reliability_history import ReliabilityWindow
 
 logger = logging.getLogger("apps.stream.stream_checker_service")
 
 
 class CheckerChangelogMixin:
+    def _queue_reliability_window(self, generation):
+        """A queue batch can span several calls to the single-channel checker."""
+        if generation is None:
+            return None
+        with self.batch_lock:
+            if generation != self._active_batch_changelog_generation:
+                return None
+            if getattr(self, '_reliability_window', None) is None:
+                self._reliability_window = ReliabilityWindow()
+            return self._reliability_window
+
     def _start_batch_changelog(
         self,
         *,
@@ -48,6 +60,7 @@ class CheckerChangelogMixin:
             active_generation = self._batch_changelog_generation
             self._active_batch_changelog_generation = active_generation
             self.batch_start_time = datetime.now().isoformat()
+            self._reliability_window = None
             self.batch_changelog_entries = []
             logger.debug(
                 "Started changelog batch generation %s",
@@ -163,6 +176,7 @@ class CheckerChangelogMixin:
                     active_generation,
                 )
                 return False
+            self._reliability_window = None
             if self.batch_start_time is None or len(self.batch_changelog_entries) == 0:
                 logger.debug("No batch to finalize")
                 # A started batch can be left empty when its active queue entry

@@ -299,6 +299,22 @@ class PlaybackStabilityService:
         return {row['stream_id']: row['score'] for row in rows if row['eligible'] and
                 row['source_fingerprint'] == source_fingerprint(udi.get_stream_by_id(row['stream_id']))}
 
+    def reliability_snapshot(self):
+        """One local read per batch. Callers must also match the current source fingerprint."""
+        with self._lock:
+            now = self.clock()
+            if (not self._config['enabled'] or not self._ready or self._last_success is None
+                    or not 0 <= now - self._last_success <= self._config['poll_interval_seconds'] * 2.5):
+                return {}
+            cutoff = now - min(7, self._config['retention_days']) * 86400
+        rows = self.repository.summaries(cutoff, aggregate_streams=True)
+        return {
+            (row['stream_id'], row['source_fingerprint']): {
+                'playback_samples': row['samples'], 'playback_seconds': row['observed_seconds'],
+                'playback_score': row['score'] if row['eligible'] else None,
+            } for row in rows
+        }
+
     def get_status(self, *, history=None):
         with self._lock:
             enabled = self._config['enabled']

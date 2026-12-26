@@ -761,6 +761,7 @@ class CheckerQueueMixin:
                         self.batch_start_time = None
                         self.batch_changelog_entries = []
                         self._active_batch_changelog_generation = None
+                        self._reliability_window = None
             elif batch_was_started:
                 # Clear is a hard batch boundary even after the final channel
                 # became terminal but before the worker's idle finalizer ran.
@@ -775,6 +776,7 @@ class CheckerQueueMixin:
                     self.batch_start_time = None
                     self.batch_changelog_entries = []
                     self._active_batch_changelog_generation = None
+                    self._reliability_window = None
                     batch_changelog_detached = True
 
             tracker = getattr(self, 'update_tracker', None)
