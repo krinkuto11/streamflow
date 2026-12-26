@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import { Button } from '@/components/ui/button.jsx'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs.jsx'
 import { NetworkText } from '@/components/NetworkPrivacy.jsx'
@@ -15,7 +15,17 @@ const dateLabel = report => '#' + report.run_id + ' · ' + time(report.timestamp
 const link = 'inline-flex min-h-10 items-center text-sm underline underline-offset-4'
 
 function ReportLink({ report, channelId }) {
-  return <Link className={link} to={'/changelog?' + new URLSearchParams({ run_id: report.run_id, channel_id: channelId })}>
+  const { search } = useLocation()
+  const params = new URLSearchParams(search)
+  const target = new URLSearchParams({ run_id: report.run_id, channel_id: channelId })
+  if (Number(params.get('result_run')) === report.run_id && params.get('result_filter')) {
+    target.set('category', params.get('result_filter'))
+  } else if (Number(params.get('run_id')) === report.run_id) {
+    for (const name of ['provider_id', 'profile_id', 'category', 'change', 'baseline_id']) {
+      if (params.get(name)) target.set(name, params.get(name))
+    }
+  }
+  return <Link className={link} to={'/changelog?' + target}>
     View run #{report.run_id} in Changelog
   </Link>
 }

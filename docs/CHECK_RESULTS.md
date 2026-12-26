@@ -8,6 +8,8 @@
 
 The same channel view is available from **Channels** and the **Changelog** comparison. Its seven most recent indexed checks can include single-channel and batch reports. An explicitly selected older retained report is included too.
 
+The date beside a run ID is the report's run time. A timestamp beside an individual stream records when its primary probe finished, even if a later bitrate retry or a pause delayed the report. Cached or skipped rows and older reports may have no measurement timestamp.
+
 ## Compare runs
 
 Open **Changelog → Compare checks**. StreamFlow looks for a previous completed Full Check covering comparable channels and periods. A single-channel or queue check can be filtered directly. Use a numeric run ID for a retained check outside the recent suggestions.

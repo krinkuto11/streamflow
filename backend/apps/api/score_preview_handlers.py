@@ -2,7 +2,6 @@
 
 from datetime import timezone
 import math
-import re
 
 from flask import jsonify
 
@@ -13,14 +12,13 @@ from apps.database.models import Channel, Stream, SystemSetting, channel_streams
 from apps.stream.checker.bitrate import CheckerBitrateMixin
 from apps.stream.checker.score_inputs import global_weights, positive_id, project_inputs, project_sample, score_profile
 from apps.stream.checker.score_replay import replay
-from apps.telemetry.check_results import iter_group_results, provider_id
+from apps.telemetry.check_results import iter_group_results, provider_id, safe_label
 from apps.telemetry.run_comparison import latest_channel_groups
 
 
 def _label(value):
-    if isinstance(value, str) and not re.search(r'://|[?&]|(?:token|pass(?:word)?|api[_-]?key)\s*=', value, re.I):
-        return value[:256]
-    return None
+    label = safe_label(value)
+    return label if label and '?' not in label and '&' not in label else None
 
 
 def _timestamp(value):

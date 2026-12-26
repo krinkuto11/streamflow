@@ -101,9 +101,10 @@ def matches_category(category, tags, unknown):
     return category in tags or category in ("unchecked_" + tag for tag in unknown)
 
 
-def _name(value):
-    if isinstance(value, str) and not re.search(r"://|(?:api[_-]?key|token|password)\s*=|bearer\s", value, re.I):
-        return value[:256]
+def safe_label(value, limit=256):
+    """Use the same credential and endpoint redaction for every saved-result label."""
+    if isinstance(value, str) and not re.search(r"://|(?:api[_-]?key|token|pass(?:word)?)\s*=|bearer\s", value, re.I):
+        return value[:limit]
     return None
 
 
@@ -124,8 +125,8 @@ def check_results(run, category=None, page=1):
         matches += 1
         if start < matches <= start + PAGE_SIZE:
             items.append({
-                "channel_id": channel.get("channel_id"), "channel": _name(channel.get("channel_name")),
-                "stream_id": sid, "stream": _name(stream.get("stream_name") or stream.get("name")),
+                "channel_id": channel.get("channel_id"), "channel": safe_label(channel.get("channel_name")),
+                "stream_id": sid, "stream": safe_label(stream.get("stream_name") or stream.get("name")),
                 "outcomes": tags, "unverified": unknown,
             })
     timestamp = run.timestamp

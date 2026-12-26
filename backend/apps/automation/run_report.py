@@ -56,8 +56,8 @@ def _scope_skips(result, targets):
     for row in skipped:
         if selected is not None and str(row.get('id', row.get('stream_id'))) not in selected:
             continue
-        # The checker returns name and ID alone for an in-scope grace skip.
-        if selected is None and row.keys() <= {'id', 'name'}:
+        # A grace skip carries only identity fields. Checkpoints omit names.
+        if selected is None and row.keys() <= {'id', 'name', 'm3u_account_id'}:
             row = {**row, 'skip_reason': 'grace_period'}
         rows.append(row)
     return {**result, 'skipped_streams': rows}

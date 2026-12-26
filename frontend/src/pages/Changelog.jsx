@@ -1117,7 +1117,7 @@ export function ChangelogEntry({ entry, onExport, exportingScope, onCompare }) {
                               <ChannelItem
                                 key={itemIndex}
                                 item={item}
-                                runId={entry.id}
+                                runId={groupType === 'check' && ['batch_stream_check', 'single_channel_check'].includes(action) ? entry.id : undefined}
                                 groupType={groupType}
                                 groupIndex={groupIndex}
                                 itemIndex={itemIndex}

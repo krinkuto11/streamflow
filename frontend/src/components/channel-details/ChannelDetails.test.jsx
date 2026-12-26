@@ -7,7 +7,8 @@ import { ChannelDetailsLink } from './ChannelDetailsLink.jsx'
 const first = { run_id: 77, timestamp: '2026-02-06T15:40:00Z', channel: 'Old name', events: [],
   results: [{ outcomes: ['quality', 'blank'], stream_id: 12, unverified: ['silence'] }] }
 const current = { name: 'New name', profile: 'Day', profile_id: 42, streams: [{ id: 12 }] }
-const view = data => renderToStaticMarkup(<MemoryRouter><ChannelView data={data} /></MemoryRouter>)
+const view = (data, path = '/') => renderToStaticMarkup(
+  <MemoryRouter initialEntries={[path]}><ChannelView data={data} /></MemoryRouter>)
 
 describe('Channel details', () => {
   it('pins an older report without labelling historical results as current', () => {
@@ -21,6 +22,15 @@ describe('Channel details', () => {
     expect(html).not.toContain('View run #81')
     expect(html).toContain('Quality issues')
     for (const name of ['Overview', 'Streams', 'Quality history', 'Matching', 'Logs']) expect(html).toContain(name)
+  })
+
+  it('keeps filters for the selected run and resets pagination for the narrower channel scope', () => {
+    const data = { channel_id: 8, selected: 77, history: [first] }
+    const dashboard = view(data, '/?result_run=77&result_filter=quality&result_page=3')
+    expect(dashboard).toContain('channel_id=8&amp;category=quality"')
+    const path = '/changelog?run_id=77&baseline_id=62&provider_id=10&change=new&result_page=4'
+    expect(view(data, path)).toContain('channel_id=8&amp;provider_id=10&amp;change=new&amp;baseline_id=62"')
+    expect(view(data, path.replace('77', '22'))).not.toContain('baseline_id')
   })
 
   it('allows missing inventory and makes unavailable reports visible', () => {

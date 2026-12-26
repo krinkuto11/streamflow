@@ -313,11 +313,19 @@ def test_targeted_capacity_skip_keeps_cached_ranking_but_omits_non_target_from_s
 
 
 def test_normal_grace_skips_are_identified_without_modifying_checker_results():
-    result = {'skipped_streams': [{'id': 43, 'name': 'Feed'}]}
+    result = {'skipped_streams': [
+        {'id': 43, 'name': 'Feed'},
+        {'id': 44, 'name': 'Feed', 'm3u_account_id': 9},
+        {'id': 45, 'm3u_account_id': 9},
+        {'id': 46, 'm3u_account_id': 9, 'skip_reason': 'active_viewer_protected'},
+    ]}
     report = _quality_report(result)
     details = report['periods'][0]['channels'][0]['steps'][0]['details']
-    assert details['skipped_streams'][0]['skip_reason'] == 'grace_period'
-    assert 'skip_reason' not in result['skipped_streams'][0]
+    assert details['skipped_streams'] == [
+        *[dict(row, skip_reason='grace_period') for row in result['skipped_streams'][:3]],
+        result['skipped_streams'][3],
+    ]
+    assert all('skip_reason' not in row for row in result['skipped_streams'][:3])
 
 
 def test_early_account_limit_is_visible_as_skipped():

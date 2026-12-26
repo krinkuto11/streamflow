@@ -10,7 +10,7 @@ from sqlalchemy import event
 from apps.api.score_preview_handlers import score_channels_response, score_preview_response
 from apps.automation.full_check import FullCheck, project
 from apps.database import connection
-from apps.database.models import AutomationProfile, Channel, Run, Stream
+from apps.database.models import AutomationProfile, Channel, ChannelHealth, Run, Stream
 from apps.stream.checker.score_inputs import project_inputs
 from apps.stream.checker.score_replay import replay
 from backend.tests.test_full_check_overlap import batch  # noqa: F401
@@ -172,6 +172,27 @@ def _record(saved):
 def _post(**payload):
     with Flask(__name__).app_context():
         return score_preview_response(payload)
+
+
+def test_corrupt_indexed_report_does_not_break_other_channels_or_replace_a_pinned_run():
+    _record(None)
+    with connection.get_session() as db, db.begin():
+        db.add(Run(id=9, run_type='automation_run', raw_details='{'))
+        db.flush()
+        db.add_all([ChannelHealth(channel_id=cid, run_id=rid) for cid, rid in [(1, 8), (1, 9), (2, 9)]])
+    results = _post(channel_ids=[1, 2]).get_json()['channels']
+    assert results[0]['run_id'] == 8 and results[1]['source'] == 'unavailable'
+    pinned = _post(channel_ids=[1], run_id=9).get_json()['channels'][0]
+    assert pinned['source'] == 'unavailable' and 'run_id' not in pinned
+
+
+def test_score_names_do_not_return_bearer_or_query_credentials():
+    with connection.get_session() as db, db.begin():
+        db.add_all([Channel(id=i, name=n) for i, n in enumerate(
+            ('Bearer private', 'token=private', 'private?signature', 'Normal'), 1)])
+    with Flask(__name__).app_context():
+        labels = score_channels_response().get_json()['channels']
+    assert {row['id']: row['name'] for row in labels} == {1: None, 2: None, 3: None, 4: 'Normal'}
 
 
 def test_handler_replays_only_named_run_and_makes_no_writes(batch, clean_test_db):

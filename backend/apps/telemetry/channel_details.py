@@ -10,7 +10,7 @@ from sqlalchemy import case
 from apps.channels.active_profile import automation_profile_summary
 from apps.database.connection import get_session
 from apps.database.models import ChannelHealth, ChannelRegexConfig, Run
-from apps.telemetry.check_results import RUN_TYPES
+from apps.telemetry.check_results import RUN_TYPES, safe_label as _label
 
 HISTORY_LIMIT = 7
 EVENTS = {
@@ -25,12 +25,6 @@ def _id(value):
         value = value.get('id')
     if re.fullmatch(r'[1-9][0-9]{0,18}', str(value)) and int(value) < 2 ** 63:
         return int(value)
-    return None
-
-
-def _label(value, limit=256):
-    if isinstance(value, str) and not re.search(r'://|(?:api[_-]?key|token|password)\s*=|bearer\s', value, re.I):
-        return value[:limit]
     return None
 
 

@@ -36,6 +36,9 @@ def probe_fields(analyzed, stored=None):
     fallback = stored or {}
     visual = current if stored is None or "visual_probe_ran" in current else fallback
     fields = {key: visual[key] for key in VISUAL_PROBE_REPORT_FIELDS if key in visual}
+    if (current.get("_probe_checked_at") and not current.get("cached")
+            and not current.get("provider_limit_skipped") and current.get("status") != "cached"):
+        fields["checked_at"] = current["_probe_checked_at"]
     for key in (*SILENT_AUDIO_REPORT_FIELDS, "audio_health", "provider_check"):
         if key in current:
             fields[key] = current[key]

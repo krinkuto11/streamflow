@@ -7,7 +7,7 @@ from flask import jsonify
 
 from apps.database.connection import get_session
 from apps.database.models import Run
-from apps.telemetry.check_results import CATEGORIES, RUN_TYPES, iter_result_groups
+from apps.telemetry.check_results import CATEGORIES, RUN_TYPES, iter_result_groups, safe_label
 from apps.telemetry.provider_totals import (
     RETENTION_DAYS, ProviderTotals, metrics, read_totals, unpack, utc_day,
 )
@@ -49,8 +49,8 @@ def _names():
     try:
         udi = get_udi_manager()
         if udi and udi.is_initialized():
-            return {str(row["id"]): row["name"][:160] for row in udi.get_m3u_accounts()
-                    if isinstance(row.get("name"), str) and "://" not in row["name"]}
+            return {str(row["id"]): label for row in udi.get_m3u_accounts()
+                    if (label := safe_label(row.get("name"), 160))}
     except (AttributeError, RuntimeError, TypeError, KeyError):
         pass
     return {}

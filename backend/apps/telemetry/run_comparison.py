@@ -9,7 +9,7 @@ from sqlalchemy import and_, or_, select
 
 from apps.database.models import ChannelHealth, Run
 from .check_results import (
-    PROBES, RUN_TYPES, _name, iter_group_results, iter_result_groups, provider_id,
+    PROBES, RUN_TYPES, iter_group_results, iter_result_groups, provider_id, safe_label,
 )
 from .run_classification import classify_job_outcome
 
@@ -83,11 +83,11 @@ def _assignments(run, policies, details=None):
             sid = _number(sid)
             measured = 'unchecked' not in tags
             yield {
-                'run_id': run.id, 'channel_id': cid, 'channel': _name(channel.get('channel_name')),
+                'run_id': run.id, 'channel_id': cid, 'channel': safe_label(channel.get('channel_name')),
                 'period_id': _number(channel.get('period_id')),
-                'profile_id': profile, 'profile': _name(channel.get('profile_name')),
-                'provider_id': provider_id(stream), 'provider': _name(stream.get('m3u_account')),
-                'stream_id': sid, 'stream': _name(stream.get('stream_name') or stream.get('name')),
+                'profile_id': profile, 'profile': safe_label(channel.get('profile_name')),
+                'provider_id': provider_id(stream), 'provider': safe_label(stream.get('m3u_account')),
+                'stream_id': sid, 'stream': safe_label(stream.get('stream_name') or stream.get('name')),
                 'rank': ranks.get(sid) if sid is not None else None, 'rank_source': rank_source,
                 'status': _code(stream.get('status')),
                 'reason': _code(*(stream.get(k) for k in (
@@ -121,9 +121,15 @@ def latest_channel_groups(db, channel_ids, run_id=None):
         ids = select(ChannelHealth.run_id).where(ChannelHealth.channel_id.in_(wanted))
         query = query.filter(Run.id.in_(ids))
     for run in query.order_by(Run.timestamp.desc(), Run.id.desc()).yield_per(1):
-        for channel, stats, key in iter_result_groups(run):
+        try:
+            groups = list(iter_result_groups(run))
+        except (ValueError, TypeError, AttributeError):
+            # A damaged report must not prevent another channel from loading.
+            # An explicitly pinned query cannot fall back to another run.
+            continue
+        for channel, stats, key in groups:
             cid = _number(channel.get('channel_id'))
-            if cid in wanted and (run_id is not None or any(
+            if isinstance(stats, dict) and cid in wanted and (run_id is not None or any(
                 'unchecked' not in tags for _, _, tags, _ in iter_group_results(stats, key)
             )):
                 found[cid] = (run, channel, stats, key)

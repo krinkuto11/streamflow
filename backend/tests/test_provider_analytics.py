@@ -6,7 +6,7 @@ from flask import Flask
 import pytest
 from sqlalchemy import event
 
-from apps.api.provider_analytics import provider_analytics_response
+from apps.api.provider_analytics import _names, provider_analytics_response
 from apps.database.connection import get_session
 from apps.database.models import Run, StreamTelemetry, SystemSetting
 from apps.stream.checker.provider_reports import bind_report_accounts
@@ -19,6 +19,19 @@ from apps.telemetry.telemetry_db import save_automation_run_telemetry, save_gene
 def overview(**args):
     with Flask(__name__).app_context():
         return provider_analytics_response(args=args).get_json()
+
+
+def test_inventory_provider_names_redact_credentials_without_losing_normal_labels(monkeypatch):
+    from unittest.mock import Mock
+    from apps import udi
+
+    inventory = Mock()
+    inventory.get_m3u_accounts.return_value = [
+        {"id": i, "name": label} for i, label in enumerate(
+            ("token=private", "Bearer private", "https://private", "API_KEY = private", "News & Sport"), 1)
+    ]
+    monkeypatch.setattr(udi, "get_udi_manager", lambda: inventory)
+    assert _names() == {"5": "News & Sport"}
 
 
 def full(rows, skipped=None, age=0, channel="Example"):
