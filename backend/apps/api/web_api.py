@@ -1306,6 +1306,12 @@ def compare_changelog_runs():
     return _private_report(get_run_comparison_response(request_args=request.args))
 
 
+@app.route('/api/analytics/recommendations', methods=['GET'])
+def get_check_recommendations():
+    from apps.api.recommendations import recommendations_response
+    return _private_report(recommendations_response())
+
+
 @app.route('/api/analytics/providers', methods=['GET'])
 def get_provider_analytics():
     from apps.api.provider_analytics import provider_analytics_response
