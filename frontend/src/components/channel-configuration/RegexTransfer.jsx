@@ -96,12 +96,12 @@ function ImportDialog({ close, onImported }) {
 
   const applying = busy === 'apply'
   return <Dialog open onOpenChange={open => { if (!open && !applying) close() }}>
-    <DialogContent className="flex max-h-[92dvh] w-[96vw] max-w-3xl flex-col gap-3 p-4 sm:p-6">
+    <DialogContent className="block max-h-[92dvh] w-[96vw] max-w-3xl space-y-3 overflow-y-auto p-4 sm:p-6">
       <DialogHeader className="pr-6">
         <DialogTitle>Import Regex</DialogTitle>
         <DialogDescription>Review the whole file against live Dispatcharr IDs. Channel and stream assignments stay untouched.</DialogDescription>
       </DialogHeader>
-      <fieldset disabled={applying} className="min-w-0 space-y-4 overflow-y-auto p-1" aria-busy={!!busy}>
+      <fieldset disabled={applying} className="min-w-0 space-y-4 p-1" aria-busy={!!busy}>
         <label className="block space-y-1 text-sm font-medium">
           <span>Regex JSON file</span>
           <Input type="file" accept=".json,application/json" onChange={event => preview(event.target.files[0], mode)} />
