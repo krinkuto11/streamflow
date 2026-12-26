@@ -2,6 +2,8 @@
 
 from copy import deepcopy
 import json
+from threading import RLock
+from unittest.mock import Mock
 
 from flask import Flask
 import pytest
@@ -13,6 +15,7 @@ from apps.database import connection
 from apps.database.models import AutomationProfile, Channel, ChannelHealth, Run, Stream
 from apps.stream.checker.score_inputs import project_inputs
 from apps.stream.checker.score_replay import replay
+from apps.udi.manager import UDIManager
 from backend.tests.test_full_check_overlap import batch  # noqa: F401
 from backend.tests.test_scheduled_period_stream_assignments import period_run  # noqa: F401
 
@@ -214,6 +217,34 @@ def test_handler_replays_only_named_run_and_makes_no_writes(batch, clean_test_db
     assert _post(channel_ids=[1], run_id=7).get_json()['channels'][0]['source'] == 'unavailable'
     assert not writes
     assert len(batch.calls) == 2 and len(batch.writes) == 1
+
+
+def test_preview_uses_in_memory_inventory_without_initialization_or_sql_mirror():
+    udi = object.__new__(UDIManager)
+    udi._lock = RLock()
+    udi._initialized = True
+    udi._ensure_initialized = Mock(side_effect=AssertionError('preview must not initialize UDI'))
+    udi._channels_by_id = {42: {'name': 'In memory', 'streams': [101, 102]}}
+    udi._streams_by_id = {101: {
+        'name': 'First', 'url': 'https://secret.invalid', 'm3u_account_id': 7,
+        'stream_stats_updated_at': '2026-03-04T10:11:12Z',
+        'stream_stats': {'ffmpeg_output_bitrate': 5500, 'resolution': '1280x720', 'source_fps': 50},
+    }}
+    draft = {'stream_checking': {'enabled': True}}
+    before = deepcopy(udi._streams_by_id)
+    with Flask(__name__).app_context():
+        assert score_channels_response(udi).get_json()['channels'] == [{'id': 42, 'name': 'In memory'}]
+        result = score_preview_response({'channel_ids': [42], 'draft': draft}, udi).get_json()['channels'][0]
+        pinned = score_preview_response({'channel_ids': [42], 'draft': draft, 'run_id': 9}, udi)
+    assert pinned.get_json()['channels'][0]['source'] == 'unavailable'
+    assert result['source'] == 'inventory' and result['name'] == 'In memory'
+    assert result['streams'][0]['account_id'] == 7
+    assert result['streams'][0]['measured_at'] == '2026-03-04T10:11:12+00:00'
+    assert result['streams'][1]['sample'] is None
+    assert result['after']['order'] is None
+    assert 'secret' not in json.dumps(result)
+    assert udi._streams_by_id == before
+    udi._ensure_initialized.assert_not_called()
 
 
 def test_legacy_and_inventory_fallback_never_mix_and_ties_are_unranked():

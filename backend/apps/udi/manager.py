@@ -996,6 +996,27 @@ class UDIManager(ChannelMetadataMixin):
                 self._monitoring_channels = index_channels(self._deduplicated_channels())
             return self._monitoring_channels
 
+    def cached_channel_labels(self):
+        """Return the initialized inventory without starting or refreshing the UDI."""
+        with self._lock:
+            if not self._initialized:
+                return None
+            return [(cid, row.get('name')) for cid, row in self._channels_by_id.items()]
+
+    def cached_channel_measurements(self, channel_id):
+        """Snapshot only local scoring fields. Keep missing streams visible as unmeasured."""
+        with self._lock:
+            if not self._initialized:
+                return None
+            channel = self._channels_by_id.get(channel_id) or {}
+            entries = []
+            for sid in channel.get('streams') or []:
+                stream = self._streams_by_id.get(sid) or {}
+                entries.append((sid, stream.get('name'), stream.get('m3u_account_id') or stream.get('m3u_account'),
+                                stream.get('stream_stats'), stream.get('stream_stats_updated_at'),
+                                stream.get('is_stale', False)))
+            return channel.get('name'), entries
+
     def get_channels(self) -> List[Dict[str, Any]]:
         """Get all channels.
 

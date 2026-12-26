@@ -2242,13 +2242,13 @@ def handle_automation_global_config():
 @app.route('/api/automation/score-preview', methods=['POST'])
 def preview_automation_scores():
     from apps.api.score_preview_handlers import score_preview_response
-    return _private_report(score_preview_response(request.get_json(silent=True)))
+    return _private_report(score_preview_response(request.get_json(silent=True), get_udi_manager()))
 
 
 @app.route('/api/automation/score-preview/channels', methods=['GET'])
 def score_preview_channels():
     from apps.api.score_preview_handlers import score_channels_response
-    return _private_report(score_channels_response())
+    return _private_report(score_channels_response(get_udi_manager()))
 
 
 @app.route('/api/automation/run-actions', methods=['GET'])

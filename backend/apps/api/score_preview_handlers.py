@@ -1,6 +1,6 @@
 """Read-only score requests. Never initialize the checker, UDI or a provider."""
 
-from datetime import timezone
+from datetime import datetime, timezone
 import math
 
 from flask import jsonify
@@ -22,28 +22,42 @@ def _label(value):
 
 
 def _timestamp(value):
-    if value:
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+    if isinstance(value, datetime):
         return (value if value.tzinfo else value.replace(tzinfo=timezone.utc)).isoformat()
 
 
-def score_channels_response():
-    with get_session() as db:
-        return jsonify(channels=[{'id': cid, 'name': _label(name)}
-                                 for cid, name in db.query(Channel.id, Channel.name).order_by(Channel.name, Channel.id)])
+def score_channels_response(udi=None):
+    rows = udi.cached_channel_labels() if udi is not None else None
+    if rows is None:
+        with get_session() as db:
+            rows = db.query(Channel.id, Channel.name).all()
+    channels = [{'id': cid, 'name': _label(name)} for cid, name in rows]
+    channels.sort(key=lambda c: ((c['name'] or '').casefold(), c['id']))
+    return jsonify(channels=channels)
 
 
-def _inventory(db, cid, profile):
-    """Local fallback for older runs. SQL membership has no reliable tie order."""
+def _inventory(db, cid, profile, udi):
+    """Keep live cache and database membership separate. Neither proves past tie order."""
     data = dict(inventory=True, profile=profile, samples=[], sources=[], assigned=[], protected=[],
                 custom=[], targeted=False, was_dead=[], dead=[], removed=[], order=[])
     labels = {}
-    entries = db.query(
-        Stream.id, Stream.name, Stream.m3u_account_id, Stream.stream_stats, Stream.stats_updated_at, Stream.is_stale,
-    ).join(channel_streams, channel_streams.c.stream_id == Stream.id).filter(channel_streams.c.channel_id == cid)
+    cached = udi.cached_channel_measurements(cid) if udi is not None else None
+    if cached is None:
+        channel_name = db.query(Channel.name).filter_by(id=cid).scalar()
+        entries = db.query(
+            Stream.id, Stream.name, Stream.m3u_account_id, Stream.stream_stats, Stream.stats_updated_at, Stream.is_stale,
+        ).join(channel_streams, channel_streams.c.stream_id == Stream.id).filter(channel_streams.c.channel_id == cid)
+    else:
+        channel_name, entries = cached
     for sid, name, pid, raw, updated, stale in entries:
         labels[sid] = {'name': _label(name), 'measured_at': _timestamp(updated)}
         data['assigned'].append(sid)
-        data['sources'].append([sid, pid])
+        data['sources'].append([sid, provider_id({'m3u_account_id': pid})])
         stats = CheckerBitrateMixin._load_stream_stats_blob({'stream_stats': raw})
         if stale or not stats:
             continue
@@ -52,7 +66,7 @@ def _inventory(db, cid, profile):
         if sample.get('measurement_incomplete') or sample.get('bitrate_preserved_from_previous_measurement'):
             sample.pop('bitrate_kbps', None)
         data['samples'].append(sample)
-    return data, labels
+    return data, labels, _label(channel_name)
 
 
 def _legacy_rows(stats, key):
@@ -77,7 +91,7 @@ def _legacy_rows(stats, key):
     return rows
 
 
-def _channel(db, cid, group, saved, draft, pinned):
+def _channel(db, cid, group, saved, draft, pinned, udi):
     result = {'channel_id': cid, 'source': 'unavailable', 'streams': []}
     data, labels = None, {}
     if group:
@@ -91,11 +105,10 @@ def _channel(db, cid, group, saved, draft, pinned):
             result.update(source='legacy', streams=list(labels.values()))
     if not data and draft and not pinned:
         # Never combine local measurements with a historical assignment or profile.
-        data, labels = _inventory(db, cid, saved or draft)
+        data, labels, name = _inventory(db, cid, saved or draft, udi)
         if not data['assigned']:
             return result
-        result = {'channel_id': cid, 'source': 'inventory',
-                  'name': _label(db.query(Channel.name).filter_by(id=cid).scalar())}
+        result = {'channel_id': cid, 'source': 'inventory', 'name': name}
     if not data:
         return result
     accounts, samples = dict(data['sources']), {row['stream_id']: row for row in data['samples']}
@@ -120,7 +133,7 @@ def _profile(profile):
     return score_profile(profile)
 
 
-def score_preview_response(payload):
+def score_preview_response(payload, udi=None):
     try:
         if (not isinstance(payload, dict) or set(payload) - {'channel_ids', 'run_id', 'profile_id', 'draft'}
                 or not isinstance(payload.get('channel_ids'), list) or not 1 <= len(payload['channel_ids']) <= 20):
@@ -146,7 +159,7 @@ def score_preview_response(payload):
         channels = []
         for cid in ids:
             try:
-                channels.append(_channel(db, cid, groups.get(cid), saved, draft, run_id is not None))
+                channels.append(_channel(db, cid, groups.get(cid), saved, draft, run_id is not None, udi))
             except (AttributeError, KeyError, ValueError, TypeError, OverflowError, StopIteration):
                 channels.append({'channel_id': cid, 'source': 'unavailable', 'streams': []})
         return jsonify(channels=channels)
