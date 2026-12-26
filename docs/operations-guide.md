@@ -58,6 +58,15 @@ running automation:
 Use quality-only profiles for targeted validation because they avoid refreshing
 playlists or changing regex/matching state.
 
+## Transferring channel regex rules
+
+Open **Channels → Channel tools → Export Regex** to save the current rules and
+matching settings. **Import Regex** opens a preview against live Dispatcharr
+IDs. **Merge** replaces rules for listed channels. **Replace all** also removes
+omitted channel configurations and applies included global settings. Check the
+provider names and deletion count before confirming. The [regex transfer
+guide](regex-transfers.md) covers legacy files, conflicts and API clients.
+
 ## Run Stages
 
 An automation run moves through these stages:

@@ -138,6 +138,11 @@ reservations. Changed source or assignment snapshots invalidate early results.
 The assignment writer checks the expected order again just before updating
 Dispatcharr. External edits between this read and the write can still race it.
 
+On resume, the checker compares provider IDs from either `m3u_account_id`
+or `m3u_account`, including a nested `id`. A changed, missing or conflicting
+provider ID requires a fresh check for that channel. An explicitly custom
+source can have no provider.
+
 The `queue` section of `GET /api/stream-checker/status` exposes the following.
 
 | Field | Meaning |
@@ -153,9 +158,11 @@ Completed channels inform an exponentially smoothed pace grouped by profile,
 stream count and targeted scope. A different workload uses the current pace
 per worker round. The checker retains up to 128 timing groups in memory for
 24 hours, separated by analysis settings, concurrency, run mode, force and
-overlap. A restart clears that history. Active waits and limited evidence
-widen the displayed range. Its confidence label describes the available
-samples and variation, without a statistical coverage guarantee.
+overlap. A restart clears that history. Confidence stays low during capacity
+waits or while any remaining group has fewer than three observations in this
+batch. High confidence requires at least eight current observations per
+remaining group and relative deviation below 15% for each. The range is a
+heuristic and carries no statistical coverage guarantee.
 
 ### Reproducible simulation
 
@@ -172,6 +179,18 @@ compare rankings, measurement settings, reservations and writes.
 | 50% | 420 s | 960 s | 420 s |
 | 75% | 210 s | 480 s | 210 s |
 
-The identical repetitions explain the exact estimates. The simulation
-excludes network, metadata, stagger and write delays. Real savings depend
-on available slots, account separation, viewers and the workload mix.
+The identical repetitions explain the exact estimates. A second replay
+keeps the same profile order but varies channel times from 28 to 121 seconds.
+Simulated duration falls from 927 to 809 seconds (12.7% shorter). All six
+remaining times fall within the displayed ranges. The following table shows
+absolute errors in seconds for the irregular replay at each checkpoint.
+
+| Progress | Serial previous | Serial smoothed | Overlap previous | Overlap smoothed |
+|---|---:|---:|---:|---:|
+| 25% | 721 | 95 | 809 | 97 |
+| 50% | 449 | 95 | 506 | 99 |
+| 75% | 222 | 35 | 250 | 37 |
+
+Both simulations exclude network, metadata, stagger and write delays. Real
+savings depend on available slots, account separation, viewers and the
+workload mix.

@@ -505,7 +505,7 @@ export default function Dashboard() {
   const streamRunDisplayMessage = streamRunActive && queuedRun
     ? `${streamCheckerRunDisplay.displayMessage}; automation queued`
     : streamCheckerRunDisplay.displayMessage
-  const displayRunMessage = view.measuring && !streamRunActive
+  const displayRunMessage = view.selecting ? 'Selecting channels for quality checks' : view.measuring && !streamRunActive
     ? 'Checking assigned channels'
     : streamRunActive
     ? streamRunDisplayMessage
@@ -659,7 +659,7 @@ export default function Dashboard() {
     completed,
     runCounts,
   }).filter(metric => !['good', 'dead', 'blank', 'freeze'].includes(metric.key))
-  const currentCheckingChannelName = isProcessing && streamProgress?.channel_name
+  const currentCheckingChannelName = !view.outdated && isProcessing && streamProgress?.channel_name
     ? String(streamProgress.channel_name)
     : ''
   const syncStatus = udiStats?.syncStatus
@@ -783,12 +783,12 @@ export default function Dashboard() {
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0 flex-1">
                 <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Current activity</p>
-                <h2 className="mt-1 text-xl font-semibold">{status && streamCheckerStatus ? 'No check running' : 'Status unavailable'}</h2>
+                <h2 className="mt-1 text-xl font-semibold">{view.unavailable ? 'Status unavailable' : 'No check running'}</h2>
                 <p className="mt-1 text-sm text-muted-foreground">
-                  {status && streamCheckerStatus ? 'Start a run above or let your scheduled periods take care of it.' : 'Waiting for current automation and checker status.'}
+                  {view.unavailable ? 'Waiting for current automation and checker status.' : 'Start a run above or let your scheduled periods take care of it.'}
                 </p>
               </div>
-              <Badge variant="secondary" className="shrink-0 gap-1.5"><Clock3 className="h-3.5 w-3.5" />{status && streamCheckerStatus ? 'Idle' : 'Unknown'}</Badge>
+              <Badge variant="secondary" className="shrink-0 gap-1.5"><Clock3 className="h-3.5 w-3.5" />{view.unavailable ? 'Unknown' : 'Idle'}</Badge>
             </div>
             <div className="flex flex-col gap-2 border-t pt-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="min-w-0 text-sm">
@@ -853,7 +853,7 @@ export default function Dashboard() {
 
             <div>
               <div className="mb-2 flex items-center justify-between gap-3 text-sm">
-                <span className="text-muted-foreground">{view.measuring ? view.channels : runProgressDetail}</span>
+                <span className="text-muted-foreground">{view.measuring || view.selecting ? view.channels : runProgressDetail}</span>
                 <span className="text-muted-foreground">{runProgressPercent == null ? 'Progress unknown' : Math.round(runProgressPercent) + '%'}</span>
               </div>
               {runProgressPercent != null && <Progress value={runProgressPercent} className="h-2" aria-label="Run progress" />}

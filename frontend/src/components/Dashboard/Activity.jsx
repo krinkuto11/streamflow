@@ -45,13 +45,13 @@ export function LiveCheckFacts({ view, run }) {
   const { wait, timing } = view
   return <div className="space-y-2 text-sm">
     <div className="flex flex-wrap gap-x-4 gap-y-1">
-      {!view.measuring && <span>{view.channels}</span>}<span>{view.streams}</span>
+      {!view.measuring && !view.selecting && <span>{view.channels}</span>}<span>{view.streams}</span>
       <span>{timing.remaining}</span>
       {timing.end && <span>Estimated finish {timing.end}{timing.confidence && ' (' + timing.confidence + ' confidence)'}</span>}
     </div>
     {view.measuring && <div className="text-xs text-muted-foreground">
       {wait || 'No wait reason reported'}
-      {run.channel_overlap_enabled && ' · Channel overlap on'}
+      {view.overlap && ' · Channel overlap on'}
     </div>}
     {run.pause_requested && <p role="status">Waiting for the checker to reach a safe stopping point.</p>}
     {run.resume_blocked_reason && <p role="alert" className="text-destructive">

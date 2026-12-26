@@ -40,6 +40,25 @@ def scope(periods, profiles):
     ])
 
 
+def _account_identity(stream):
+    """Canonical provider identity across flat and nested Dispatcharr payloads."""
+    ids = set()
+    for field in ('m3u_account_id', 'm3u_account'):
+        value = stream.get(field)
+        if isinstance(value, dict):
+            value = value.get('id')
+        if value in (None, ''):
+            continue
+        if isinstance(value, str) and re.fullmatch(r'[1-9][0-9]{0,18}', value.strip()):
+            value = int(value)
+        if type(value) is not int or value <= 0:
+            return None
+        ids.add(value)
+    if not ids and stream.get('is_custom') is True:
+        return 'custom'
+    return ids.pop() if len(ids) == 1 else None
+
+
 def inventory(udi, channel_id):
     """Bind the saved result to the post-write order, account and source."""
     channel = udi.get_channel_by_id(channel_id)
@@ -50,8 +69,11 @@ def inventory(udi, channel_id):
         stream = udi.get_stream_by_id(sid)
         if not isinstance(stream, dict) or not stream.get('url'):
             return None
+        account = _account_identity(stream)
+        if account is None:
+            return None
         ids.append(int(sid))
-        identities.append((sid, stream.get('m3u_account'), stream.get('url'), stream.get('name')))
+        identities.append((sid, account, stream.get('url'), stream.get('name')))
     return {'streams': ids, 'identity': fingerprint([channel.get('uuid'), channel.get('name'), identities])}
 
 
@@ -66,13 +88,16 @@ _NUMBERS = set("""
     queue_s wait_s analysis_s preempted_s retries preemptions peak_per_channel duration_s
     checking_capacity global_limit provider_capacity viewers global_worker_limit active_viewers shadow_watchers
     viewer_preempted provider_usage_unavailable provider_profile_not_allowed provider_permissions_unverified
+    silent_audio_confirmation_count silent_audio_confirmations silent_audio_track_count
     planned_skipped_count peak_probe_slots planned_streams_count retained_streams_count account_id
     recheck_wait_s recheck_preemptions recheck_queue_s recheck_analysis_s recheck_preempted_s
 """.split())
 _FLAGS = set("""
     success skipped from_cache provider_limit_skipped blank_detected freeze_detected
     silent_audio_detected silent_detected audio_silent is_hdr hdr is_dead changed
-    low_quality_detected was_dead
+    silent_audio_probe_ran silent_audio_confirmed visual_probe_ran visual_probe_completed
+    visual_probe_incomplete blank_probe_ran freeze_probe_ran loop_probe_ran loop_detected
+    low_quality_detected failed_quality_check measurement_incomplete was_dead
 """.split())
 _GROUPS = set("""
     removed_streams streams checked_streams dead_streams revived_streams skipped_streams
@@ -80,12 +105,15 @@ _GROUPS = set("""
     recheck_wait_reasons_s
 """.split())
 _ENUMS = {
-    'status', 'reason', 'skip_reason', 'dead_reason', 'quality_reason_detail',
+    'status', 'reason', 'reason_detail', 'skip_reason', 'dead_reason', 'quality_reason', 'quality_reason_detail',
+    'silent_audio_action', 'measurement_incomplete_reason',
     'action', 'video_codec', 'audio_codec', 'codec', 'silent_audio_status',
 }
 _KNOWN = set("""
     completed failed success skipped incomplete_bitrate dead alive removed retained
     checked revived offline online none blank black freeze frozen low_quality unstable
+    missing_bitrate missing_bitrate_after_recheck viewer_preempted cached probe_failed error
+    report_only demote remove silence loop_detected revival_disabled
     no_audio silent silent_audio audio_missing no_video no_data timeout provider_limit
     max_streams_reached checking_capacity provider_capacity hide show hidden ready
     h264 hevc h265 mpeg2video vp9 av1 aac mp2 mp3 ac3 eac3 opus
@@ -234,7 +262,10 @@ class FullCheck:
         if (not isinstance(result, dict) or result.get('success') is False or result.get('error')
                 or result.get('aborted') or result.get('skipped')):
             return
-        saved = dict(result=project(result), inventory=inventory(udi, channel_id), at=time.time())
+        current = inventory(udi, channel_id)
+        if current is None:
+            return
+        saved = dict(result=project(result), inventory=current, at=time.time())
         with self.lock:
             with get_session() as db, db.begin():
                 db.merge(SystemSetting(key=ROWS + str(channel_id), value=saved))

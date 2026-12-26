@@ -175,11 +175,11 @@ export const regexAPI = {
    * Fully replaces all existing patterns.
    */
   importPatterns: (patterns) => api.post('/regex-patterns/import', patterns),
-  /**
-   * Export all patterns as a JSON object in the canonical format.
-   * The result can be passed directly to importPatterns for backup/restore.
-   */
+  // The original endpoints retain their unwrapped, full-replacement contract.
   exportPatterns: () => api.get('/regex-patterns/export'),
+  exportWithIdentity: () => api.get('/regex-patterns/export?inventory=1', { timeout: 60000 }),
+  previewImport: (data, signal) => api.post('/regex-patterns/import/preview', data, { signal, timeout: 60000 }),
+  applyImport: (data) => api.post('/regex-patterns/import/apply', data, { timeout: 90000 }),
   getGlobalSettings: () => api.get('/regex-patterns/global-settings'),
   updateGlobalSettings: (settings) => api.put('/regex-patterns/global-settings', settings),
   bulkAddPatterns: (data) => api.post('/regex-patterns/bulk', data),

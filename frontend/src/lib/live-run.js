@@ -51,16 +51,24 @@ export function liveRun(automation, checker, now, stale = false) {
   const completed = (count(queue.completed) ?? 0) + (count(queue.failed) ?? 0)
   const total = completed + (count(queue.in_progress) ?? 0) + (count(queue.queue_size) ?? 0)
   const runProgress = run.progress || run
-  const quality = paused || ['quality_checking', 'quality_queueing'].includes(run.stage)
-  const channelTotal = useQueue && total ? total : single && measuring ? 1 :
+  const quality = paused || run.stage === 'quality_checking'
+  // The synchronous queue contains only the remaining channels after a resume.
+  // The automation progress callback includes all validated checkpoint rows.
+  const cumulative = full && quality && !(measuring && single) && count(runProgress.total) > 0 &&
+    count(runProgress.current) != null && runProgress.current <= runProgress.total
+  const selecting = full && run.stage === 'quality_queueing' && !paused && !measuring
+  const currentBatchOnly = cumulative && useQueue && total > 0 && total < runProgress.total
+  const queueProgress = useQueue && total > 0 && !cumulative
+  const channelTotal = queueProgress ? total : single && measuring ? 1 :
     quality ? count(runProgress.total) : count(run.counts?.channels_with_periods)
-  const channelDone = useQueue && total ? completed : quality ? count(runProgress.current) : null
-  const channelText = channelTotal == null ? 'Channels unknown' :
+  const channelDone = queueProgress ? completed : quality && !(measuring && single) ? count(runProgress.current) : null
+  const channelText = selecting ? 'Selecting channels' : channelTotal == null ? 'Channels unknown' :
     (channelDone == null ? '' : channelDone + '/') + channelTotal + ' channels'
-  const percent = useQueue && total ? completed * 100 / total :
+  const percent = selecting ? null : cumulative || queueProgress ? channelDone * 100 / channelTotal :
     measuring && single ? count(progress.percentage) : count(runProgress.percent)
   const streamText = useQueue && count(queue.total_streams_count) != null
-    ? (count(queue.processed_streams_count) ?? '—') + '/' + queue.total_streams_count + ' streams processed' +
+    ? (currentBatchOnly ? 'Current batch · ' : '') +
+      (count(queue.processed_streams_count) ?? '—') + '/' + queue.total_streams_count + ' streams processed' +
       (count(queue.analyzed_streams_count) != null ? ' · ' + queue.analyzed_streams_count + ' measured' : '')
     : measuring && count(progress.total_streams) != null
       ? (count(progress.current_stream) ?? '—') + '/' + progress.total_streams + ' streams this channel'
@@ -71,7 +79,8 @@ export function liveRun(automation, checker, now, stale = false) {
   const outdated = unavailable || (checking && (checker?.progress_stale || progress.stale))
   return {
     active: Boolean(full || checking), full: Boolean(full), paused, label,
-    unavailable, outdated: Boolean(outdated), checking, measuring,
+    unavailable, outdated: Boolean(outdated), checking, measuring, selecting,
+    overlap: useQueue && Boolean(queue.channel_overlap_enabled ?? run.channel_overlap_enabled),
     channels: channelText, streams: streamText,
     percent: percent == null ? null : Math.max(0, Math.min(100, percent)),
     wait: waits.join(' · '),

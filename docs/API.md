@@ -109,6 +109,10 @@ The default `recent` order still uses `last_seen`.
 | POST | `/api/v1/regex-patterns/bulk` | Versioned bulk alias |
 | GET | `/api/regex-patterns/global-settings` | Read global matching settings |
 | PUT | `/api/regex-patterns/global-settings` | Update global matching settings |
+| GET | `/api/regex-patterns/export` | Original channel rules and global settings. Add `?inventory=1` to include current channel UUIDs and provider identity information. |
+| POST | `/api/regex-patterns/import/preview` | Validate a file, check live identities and return changes |
+| POST | `/api/regex-patterns/import/apply` | Verify a preview again and commit the entire change |
+| POST | `/api/regex-patterns/import` | Legacy direct full replacement. See [regex transfers](regex-transfers.md) for stricter validation and migration |
 
 ---
 
@@ -117,6 +121,9 @@ The default `recent` order still uses `last_seen`.
 | Method | Path | Description |
 | ------ | ---- | ----------- |
 | GET | `/api/automation/status` | Current automation and scheduler state |
+| POST | `/api/automation/pause-run` | Request a [maintenance pause](full-check-maintenance.md) for a specific run ID |
+| POST | `/api/automation/resume-run` | Continue a saved Full Check after validation |
+| POST | `/api/automation/discard-run` | Discard the paused run with the specified ID |
 | POST | `/api/automation/start` | Start the automation service |
 | POST | `/api/automation/stop` | Stop the automation service |
 | POST | `/api/automation/abort-run` | Abort the active run cleanly |
@@ -127,6 +134,8 @@ The default `recent` order still uses `last_seen`.
 | GET | `/api/automation/profiles` | List profiles |
 | POST | `/api/automation/profiles` | Create a profile |
 | GET | `/api/automation/profiles/<profile_id>` | Read a profile |
+| GET | `/api/automation/profiles/<profile_id>/impact` | Preview channel assignments affected by editing this profile |
+| GET | `/api/dashboard/results` | Read the latest saved check summary or pass its numeric `run_id`, a `category` and a `page` for details |
 | PUT | `/api/automation/profiles/<profile_id>` | Update a profile |
 | DELETE | `/api/automation/profiles/<profile_id>` | Delete a profile |
 | GET | `/api/automation/periods` | List periods |

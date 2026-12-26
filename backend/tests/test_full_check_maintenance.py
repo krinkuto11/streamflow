@@ -8,7 +8,7 @@ from flask import Flask
 import pytest
 
 from apps.automation import automated_stream_manager as automation
-from apps.automation.full_check import FullCheck, MAX_AGE, ResumeBlocked, ROWS, MANIFEST
+from apps.automation.full_check import FullCheck, MAX_AGE, ResumeBlocked, ROWS, MANIFEST, inventory
 from apps.database.connection import get_session
 from apps.database.models import SystemSetting
 from apps.api.automation_handlers import maintenance_response
@@ -68,6 +68,43 @@ def test_recover_55_of_291_after_recreation_and_revalidate(monkeypatch):
     assert prior[1]['checked_streams'][0]['name'] == 'secret label'
     new.release()
     assert FullCheck().status({})['current'] == 50
+
+
+def test_resume_normalizes_matching_provider_ids_and_expires_changed_or_conflicting_ones():
+    udi, _, _, channels, streams = scenario()
+    streams[1].update(m3u_account=None, m3u_account_id='1')
+    streams[2].update(m3u_account={'id': '1', 'name': 'renamed'}, m3u_account_id=None)
+    streams[3].update(m3u_account={'id': 1}, m3u_account_id='1')
+    streams[4].update(m3u_account=None, m3u_account_id=9)
+    streams[5].update(m3u_account={'id': 9}, m3u_account_id=None)
+    streams[6].update(m3u_account=1, m3u_account_id=9)
+    streams[7].update(m3u_account=None, m3u_account_id=None)
+    streams[8].pop('m3u_account')
+    streams[8]['m3u_account_id'] = 1
+    recovered = FullCheck()
+    recovered.load()
+    streams[56].pop('m3u_account')
+    streams[56]['m3u_account_id'] = 17
+    recovered.record(udi, 56, {'success': True}, 600)
+    assert set(recovered.restore(udi, channels)) == set(range(1, 57)) - {4, 5, 6, 7}
+    streams[56]['m3u_account_id'] = 18
+    assert 56 not in recovered.restore(udi, channels)
+
+
+def test_unresolved_provider_does_not_confirm_a_new_checkpoint():
+    udi, _, _, _, streams = scenario()
+    recovered = FullCheck()
+    recovered.load()
+    for value in (None, '', {'id': None}, {}, False, 0, -1, 1.5, 'alias'):
+        streams[56].update(m3u_account=None, m3u_account_id=value)
+        assert inventory(udi, 56) is None
+        recovered.record(udi, 56, {'success': True}, 600)
+        assert 56 not in recovered.confirmed
+    streams[56].update(is_custom=True, m3u_account_id=None)
+    recovered.record(udi, 56, {'success': True}, 600)
+    assert FullCheck().status({})['current'] == 56
+    streams[56].update(is_custom=False, m3u_account_id=1)
+    assert 56 not in recovered.restore(udi, list(streams))
 
 
 def test_profile_or_assignment_changed_and_publication_crash_block_resume():

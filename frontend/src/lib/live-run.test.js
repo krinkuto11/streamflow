@@ -25,6 +25,29 @@ describe('shared checker and automation state', () => {
     expect(view.timing.confidence).toBe('medium')
   })
 
+  it('keeps checkpoint channels in cumulative progress and labels remaining batch streams', () => {
+    const run = { state: 'running', stage: 'quality_checking', channel_overlap_enabled: true,
+      progress: { current: 40, total: 100, percent: 40 } }
+    const remaining = { ...queue, completed: 0, failed: 0, in_progress: 1, queue_size: 59,
+      channel_overlap_enabled: false }
+    const view = liveRun({ run_status: run }, { queue: remaining }, now)
+    expect(view).toMatchObject({ channels: '40/100 channels', percent: 40, overlap: false })
+    expect(view.streams).toContain('Current batch · 10/20 streams processed · 7 measured')
+    expect(view.timing.remaining).toMatch(/2m.*5m/)
+    const next = liveRun({ run_status: { ...run, progress: { current: 44, total: 100 } } },
+      { queue: { ...remaining, completed: 4, queue_size: 55 } }, now)
+    expect(next).toMatchObject({ channels: '44/100 channels', percent: 44 })
+    const legacy = liveRun({ run_status: { ...run, progress: undefined, current: 44, total: 100 } }, { queue }, now)
+    expect(legacy).toMatchObject({ channels: '44/100 channels', percent: 44, overlap: true })
+  })
+
+  it('does not present completed matching work as progress while selecting channels', () => {
+    const run = { state: 'running', stage: 'quality_queueing', progress: { current: 9000, total: 9000, percent: 100 } }
+    expect(liveRun({ run_status: run }, {}, now)).toMatchObject({
+      channels: 'Selecting channels', percent: null, selecting: true, timing: { remaining: 'ETA unknown' },
+    })
+  })
+
   it('keeps queue, scheduler, matching, paused and complete work distinct', () => {
     expect(liveRun({ running: true }, {}, now).active).toBe(false)
     expect(liveRun({}, { queue }, now).label).toBe('Stream Checker queue')

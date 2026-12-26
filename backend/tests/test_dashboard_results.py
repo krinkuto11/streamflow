@@ -7,6 +7,7 @@ import pytest
 from flask import Flask
 
 from apps.api.telemetry_handlers import dashboard_results_response
+from apps.automation.full_check import project
 from apps.automation.profile_impact import profile_impact
 from apps.telemetry.check_results import check_results
 
@@ -46,6 +47,27 @@ def test_results_include_overlapping_detectors_and_exclude_cached_and_duplicate_
         assert all(key in row["outcomes"] for row in details["items"])
         assert "https://hidden" not in json.dumps(details)
     assert check_results(result, "unchecked_silence")["matches"] == 5
+
+
+def test_checkpoint_preserves_probe_evidence_and_outcomes_without_arbitrary_fields():
+    rows = [
+        {"stream_id": 1, "status": "completed", "blank_detected": False, "visual_probe_incomplete": True},
+        {"stream_id": 2, "status": "completed", "freeze_detected": False, "freeze_probe_ran": False},
+        {"stream_id": 3, "status": "completed", "silent_audio_detected": False, "silent_audio_probe_ran": False},
+        {"stream_id": 4, "status": "completed", "loop_detected": True},
+        {"stream_id": 5, "status": "completed", "quality_reason": "missing_bitrate_after_recheck"},
+        {"stream_id": 6, "status": "viewer_preempted", "blank_detected": True},
+        {"stream_id": 7, "status": "completed", "silent_audio_detected": True,
+         "silent_audio_confirmed": True, "silent_audio_action": "demote", "silent_audio_confirmation_count": 2},
+        {"stream_id": 8, "status": "completed", "failed_quality_check": True},
+    ]
+    saved = project({"checked_streams": rows})["checked_streams"]
+    assert saved == rows
+    original, resumed = (_run(_check(4, entries)) for entries in (rows, saved))
+    for category in (None, "working", "unchecked", "quality", "silence", "unchecked_blank", "unchecked_freeze"):
+        assert check_results(original, category) == check_results(resumed, category)
+    assert project({"quality_reason": "private text", "silent_audio_action": "https://hidden",
+                    "silent_audio_probe_ran": 1, "visual_probe_incomplete": "secret"}) == {}
 
 
 @pytest.mark.parametrize("kind", ["batch_stream_check", "single_channel_check"])
