@@ -117,6 +117,9 @@ The default `recent` order still uses `last_seen`.
 | Method | Path | Description |
 | ------ | ---- | ----------- |
 | GET | `/api/automation/status` | Current automation and scheduler state |
+| POST | `/api/automation/pause-run` | Request a [maintenance pause](full-check-maintenance.md) for a specific run ID |
+| POST | `/api/automation/resume-run` | Continue a saved Full Check after validation |
+| POST | `/api/automation/discard-run` | Discard the paused run with the specified ID |
 | POST | `/api/automation/start` | Start the automation service |
 | POST | `/api/automation/stop` | Stop the automation service |
 | POST | `/api/automation/abort-run` | Abort the active run cleanly |

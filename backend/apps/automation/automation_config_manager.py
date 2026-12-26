@@ -137,6 +137,7 @@ class AutomationConfigManager:
     def get_global_settings(self) -> Dict[str, Any]:
         return {
             "regular_automation_enabled": self._get_config_dict("regular_automation_enabled", False),
+            "allow_channel_overlap": self._get_config_dict("allow_channel_overlap", False) is True,
             "playlist_update_interval_minutes": self._get_config_dict("playlist_update_interval_minutes", {"type": "interval", "value": 5}),
             "validate_existing_streams": self._get_config_dict("validate_existing_streams", False),
             "catch_up_max_periods_per_cycle": self._coerce_non_negative_int(
@@ -182,6 +183,8 @@ class AutomationConfigManager:
             
         if "regular_automation_enabled" in updates:
             self._set_config_dict("regular_automation_enabled", bool(updates["regular_automation_enabled"]))
+        if "allow_channel_overlap" in updates:
+            self._set_config_dict("allow_channel_overlap", updates["allow_channel_overlap"] is True)
         
         if "validate_existing_streams" in updates:
             self._set_config_dict(

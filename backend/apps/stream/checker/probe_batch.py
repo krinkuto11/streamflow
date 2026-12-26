@@ -2,6 +2,7 @@
 
 import threading
 from copy import deepcopy
+from functools import partial
 
 from apps.stream.silence_policy import SILENT_AUDIO_REPORT_FIELDS
 
@@ -42,6 +43,7 @@ class ChannelProbeBatch:
         priority_m3u_ids, priority_mode, profile_progress_context, scoring_weights,
     ):
         self.service = service
+        self.channel_id = channel_id
         self.streams = streams
         self.peak_probe_slots = 0
         self.by_id = {s["id"]: s for s in streams if s.get("id") is not None}
@@ -108,7 +110,7 @@ class ChannelProbeBatch:
         return before_scheduling + len(deferred)
 
     def measure(self, scheduler, *, stagger_delay, blank_check_enabled, freeze_check_enabled,
-                bitrate_recheck_enabled):
+                bitrate_recheck_enabled, channel_pair=None):
         """Resolve provider plans inside the scheduler's exact reservation."""
         analysis_params = self.analysis_params
         first_plan = self.plans[self.streams[0]["id"]]
@@ -132,7 +134,10 @@ class ChannelProbeBatch:
                 with occupancy_lock:
                     active -= 1
 
-        return scheduler.check_streams_with_limits(
+        schedule = scheduler.check_streams_with_limits
+        if channel_pair is not None and channel_pair.started:
+            schedule = partial(channel_pair.dispatch, self, schedule)
+        return schedule(
             streams=self.streams,
             check_function=check_source,
             progress_callback=self.callbacks.progress_callback,

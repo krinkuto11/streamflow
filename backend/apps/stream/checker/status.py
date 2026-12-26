@@ -9,6 +9,7 @@ from typing import Any, Dict, Optional
 from apps.stream.stream_check_utils import _stream_analysis_timeout
 from apps.stream.stale_status_snapshot import external_m3u_account_risk, external_message_class
 from apps.core.operation_timing import STREAM_OPERATION_TIMINGS
+from .batch_forecast import wait_reasons, window
 
 logger = logging.getLogger("apps.stream.stream_checker_service")
 
@@ -496,6 +497,9 @@ class CheckerStatusMixin:
 
             # Map tracking stream properties back over queue_status for calculations
             queue_status['queued_streams_count'] = sync_state.get('queued_streams_count', 0)
+            for key in ('total_streams_count', 'processed_streams_count', 'analyzed_streams_count'):
+                if key in sync_state:
+                    queue_status[key] = sync_state[key]
             queue_status['in_progress_streams_count'] = sync_state.get('in_progress_streams_count', 0)
             queue_status['good_streams_count'] = sync_state.get('good_streams_count', 0)
             queue_status['dead_streams_count'] = sync_state.get('dead_streams_count', 0)
@@ -566,6 +570,30 @@ class CheckerStatusMixin:
         if not stream_checking_mode and progress and not progress.get('stale'):
             if self._clear_progress_snapshot_if_idle(progress):
                 progress = None
+
+        # A previous operation's progress can outlive its queue entry. Never
+        # propagate its capacity reason into the next batch or into idle time.
+        sync_active = bool(sync_state.get('active'))
+        active = int(queue_status.get('in_progress') or 0)
+        queue_status['active_channel_count'] = active
+        queue_status['channel_overlap_enabled'] = bool(sync_active and sync_state.get('channel_overlap_enabled'))
+        reasons = set()
+        if active and not progress_stale:
+            if not sync_active or (progress and progress.get('channel_id') == sync_state.get('current_channel')):
+                reasons.update(wait_reasons(progress))
+            if sync_active:
+                reasons.update(sync_state.get('additional_wait_reasons', ()))
+        queue_status['wait_reasons'] = sorted(reasons)
+        queue_status['eta_window'] = window(queue_status['eta_seconds']) if active or queued_waiting else None
+        if sync_active:
+            with self.lock:
+                current = self.sync_batch_state
+                forecast = getattr(self, '_sync_batch_forecast', None)
+                if (forecast and current.get('active')
+                        and current.get('generation') == sync_state.get('generation')
+                        and current.get('completed') == sync_state.get('completed')
+                        and current.get('failed') == sync_state.get('failed')):
+                    forecast.estimate(queue_status)
 
         self._maybe_refresh_stale_connectivity_guard(stream_checking_mode)
         connectivity_guard_status = dict(self.connectivity_guard_status or {})

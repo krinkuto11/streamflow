@@ -19,6 +19,7 @@ const policy = {
   'run-all-due-periods': 'Run all due periods',
   'catch-up-max-periods': 'Catch-up cap',
   'maintenance-window-enabled': 'Maintenance window',
+  'allow-channel-overlap': 'Channel overlap (experimental)',
   'maintenance-window-start': 'Maintenance window start',
   'maintenance-window-end': 'Maintenance window end',
   'm3u-refresh-retry-failed': 'Retry failed M3U providers',
