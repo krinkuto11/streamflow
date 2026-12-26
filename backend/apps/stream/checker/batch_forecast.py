@@ -108,6 +108,11 @@ class BatchForecast:
             return
         baseline = queue['eta_seconds'] / channels
         seconds = deviation = matched = 0
+        # A fast, frequently checked profile cannot supply evidence for a
+        # different profile still waiting in this batch. Use the least sampled
+        # and most variable remaining groups when choosing the range.
+        fewest_samples = math.inf
+        widest_error = 0
         for key, count in self.pending.items():
             current, prior = self.local.get(key), self.prior.get(key)
             if current and prior:
@@ -124,6 +129,8 @@ class BatchForecast:
                 duration, error = baseline, baseline * 0.5
             seconds += duration * count
             deviation += error * count
+            fewest_samples = min(fewest_samples, current.samples if current else 0)
+            widest_error = max(widest_error, error / duration if duration > 0 else 1)
             if current or prior:
                 matched += count
         if not matched and not self.rate:
@@ -131,11 +138,10 @@ class BatchForecast:
         elapsed = max(0, time.monotonic() - self.started) if self.started is not None else 0
         # An overdue active channel cannot consume the estimate for queued work.
         seconds -= min(elapsed, 0.9 * seconds / channels)
-        samples = self.rate.samples if self.rate else 0
-        relative = deviation / max(1, seconds)
-        if queue['wait_reasons'] or matched < channels / 2 or samples < 3 or relative > 0.4:
+        relative = max(widest_error, deviation / max(1, seconds))
+        if queue['wait_reasons'] or fewest_samples < 3 or relative > 0.4:
             confidence, spread = 'low', 0.5
-        elif samples >= 8 and matched == channels and relative < 0.15:
+        elif fewest_samples >= 8 and relative < 0.15:
             confidence, spread = 'high', 0.15
         else:
             confidence, spread = 'medium', 0.3

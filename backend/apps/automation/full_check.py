@@ -39,6 +39,25 @@ def scope(periods, profiles):
     ])
 
 
+def _account_identity(stream):
+    """Canonical provider identity across flat and nested Dispatcharr payloads."""
+    ids = set()
+    for field in ('m3u_account_id', 'm3u_account'):
+        value = stream.get(field)
+        if isinstance(value, dict):
+            value = value.get('id')
+        if value in (None, ''):
+            continue
+        if isinstance(value, str) and re.fullmatch(r'[1-9][0-9]{0,18}', value.strip()):
+            value = int(value)
+        if type(value) is not int or value <= 0:
+            return None
+        ids.add(value)
+    if not ids and stream.get('is_custom') is True:
+        return 'custom'
+    return ids.pop() if len(ids) == 1 else None
+
+
 def inventory(udi, channel_id):
     """Bind the saved result to the post-write order, account and source."""
     channel = udi.get_channel_by_id(channel_id)
@@ -49,8 +68,11 @@ def inventory(udi, channel_id):
         stream = udi.get_stream_by_id(sid)
         if not isinstance(stream, dict) or not stream.get('url'):
             return None
+        account = _account_identity(stream)
+        if account is None:
+            return None
         ids.append(int(sid))
-        identities.append((sid, stream.get('m3u_account'), stream.get('url'), stream.get('name')))
+        identities.append((sid, account, stream.get('url'), stream.get('name')))
     return {'streams': ids, 'identity': fingerprint([channel.get('uuid'), channel.get('name'), identities])}
 
 
@@ -228,7 +250,10 @@ class FullCheck:
         if (not isinstance(result, dict) or result.get('success') is False or result.get('error')
                 or result.get('aborted') or result.get('skipped')):
             return
-        saved = dict(result=project(result), inventory=inventory(udi, channel_id), at=time.time())
+        current = inventory(udi, channel_id)
+        if current is None:
+            return
+        saved = dict(result=project(result), inventory=current, at=time.time())
         with self.lock:
             with get_session() as db, db.begin():
                 db.merge(SystemSetting(key=ROWS + str(channel_id), value=saved))
