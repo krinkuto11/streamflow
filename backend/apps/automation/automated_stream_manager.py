@@ -391,7 +391,7 @@ class RegexChannelMatcher:
         self._config_file: Optional[Path] = None
         self._manual_regex_config = False
         self._explicit_regex_config_file = config_file is not None
-        self._file_backed_compat = self._explicit_regex_config_file or str(CONFIG_DIR) != "/app/data"
+        self._file_backed_compat = self._explicit_regex_config_file or Path(CONFIG_DIR) != Path("/app/data")
         self._config_file_signature: Optional[Tuple[int, int]] = None
         if config_file is None:
             config_file = CONFIG_DIR / "channel_regex_config.json"
@@ -899,6 +899,15 @@ class RegexChannelMatcher:
             self._publish_channel_config(channel_id, None)
         logger.info(f"Deleted all patterns for channel {channel_id}")
     
+    def commit_regex_import(self, expected: Dict, updated: Dict):
+        """Publish the new matcher view only after all SQL changes have committed."""
+        from apps.database.manager import get_db_manager
+        prepared = self._build_in_memory(updated["patterns"], updated["global_settings"])
+        with self.lock:
+            get_db_manager().commit_regex_import(expected, updated)
+            self.channel_patterns = prepared
+            self._clear_runtime_caches()
+
     def reload_patterns(self):
         """Reload patterns from SQL (refreshes the in-memory cache)."""
         if self._manual_regex_config:

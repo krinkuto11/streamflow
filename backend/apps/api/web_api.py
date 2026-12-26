@@ -58,6 +58,7 @@ from apps.api.channel_handlers import (
 )
 # Active profile resolution handler
 from apps.api.active_profile_handlers import get_channel_active_profile_response
+from apps.api.regex_transfer_handlers import export_regex_patterns_response, import_regex_patterns_response
 from apps.api.regex_handlers import (
     add_bulk_regex_patterns_response,
     add_regex_pattern_response,
@@ -66,12 +67,10 @@ from apps.api.regex_handlers import (
     bulk_update_match_settings_response,
     delete_group_regex_config_response,
     delete_regex_pattern_response,
-    export_regex_patterns_response,
     get_group_regex_config_response,
     get_common_regex_patterns_response,
     delete_selected_regex_patterns_response,
     get_regex_global_settings_response,
-    import_regex_patterns_response,
     get_regex_patterns_response,
     mass_edit_preview_response,
     mass_edit_regex_patterns_response,
@@ -1102,6 +1101,13 @@ def get_effective_profile(channel_id):
         get_udi_manager=get_udi_manager,
     )
 
+@app.before_request
+def guard_regex_transfers():
+    if request.endpoint in {"export_regex_patterns", "import_regex_patterns", "preview_regex_import", "apply_regex_import"}:
+        if request.headers.get("Sec-Fetch-Site") in ("same-site", "cross-site"):
+            return error_response("Open regex transfers in StreamFlow.", status_code=403)
+
+
 @app.route('/api/regex-patterns/import', methods=['POST'])
 def import_regex_patterns():
     """Import regex patterns from JSON.
@@ -1126,19 +1132,29 @@ def import_regex_patterns():
     Existing patterns are fully replaced (non-merge mode).
     """
     return import_regex_patterns_response(
-        payload=request.get_json(silent=True),
+        payload=request.get_data() if request.is_json else None,
         get_regex_matcher=get_regex_matcher,
+    )
+
+
+@app.route('/api/regex-patterns/import/preview', methods=['POST'])
+def preview_regex_import():
+    return import_regex_patterns_response(
+        payload=request.get_json(silent=True), get_regex_matcher=get_regex_matcher, operation="preview",
+    )
+
+
+@app.route('/api/regex-patterns/import/apply', methods=['POST'])
+def apply_regex_import():
+    return import_regex_patterns_response(
+        payload=request.get_json(silent=True), get_regex_matcher=get_regex_matcher, operation="apply",
     )
 
 
 @app.route('/api/regex-patterns/export', methods=['GET'])
 def export_regex_patterns():
-    """Export all regex patterns as a JSON blob (canonical format).
-
-    The returned JSON is compatible with the ``/api/regex-patterns/import``
-    endpoint, making round-trip backup/restore straightforward.
-    """
-    return export_regex_patterns_response()
+    """Include live channel UUIDs and provider names only when requested."""
+    return export_regex_patterns_response(with_inventory=request.args.get("inventory") == "1")
 
 @app.route('/api/regex-patterns/bulk-delete', methods=['POST'])
 def bulk_delete_regex_patterns():
