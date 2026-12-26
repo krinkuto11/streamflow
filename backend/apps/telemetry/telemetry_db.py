@@ -232,9 +232,11 @@ def save_automation_run_telemetry(action, details, subentries=None, timestamp=No
                             
         session.commit()
         _cleanup_old_telemetry()
+        return True
     except Exception as e:
         session.rollback()
         logger.error(f"Error saving telemetry data: {e}", exc_info=True)
+        return False
     finally:
         session.close()
 

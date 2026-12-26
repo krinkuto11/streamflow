@@ -183,6 +183,7 @@ def handle_global_automation_settings_response(
     config_manager = get_automation_config_manager()
     global_settings_keys = {
         "regular_automation_enabled",
+        "allow_channel_overlap",
         "validate_existing_streams",
         "playlist_update_interval_minutes",
         "catch_up_max_periods_per_cycle",
@@ -219,6 +220,8 @@ def handle_global_automation_settings_response(
             manager = get_automation_manager()
 
             global_updates = {key: updates[key] for key in global_settings_keys if key in updates}
+            if "allow_channel_overlap" in global_updates and type(global_updates["allow_channel_overlap"]) is not bool:
+                return jsonify({"error": "Channel overlap must be true or false."}), 400
 
             manager_updates = {}
             if "enabled_m3u_accounts" in updates:
@@ -369,6 +372,19 @@ def stop_automation_service_api_response(*, get_automation_manager: Callable[[],
         return jsonify({"error": "Internal Server Error"}), 500
 
 
+def maintenance_response(*, action, payload, get_automation_manager):
+    if (not isinstance(payload, dict) or set(payload) != {"run_id"}
+            or not isinstance(payload.get("run_id"), str) or not payload["run_id"]):
+        return jsonify({"error": "Supply the current Full Check run ID."}), 400
+    try:
+        if not get_automation_manager().maintenance_action(action, payload["run_id"]):
+            return jsonify({"error": "Full Check state changed. Refresh the dashboard and try again."}), 409
+        return jsonify({"accepted": True, "action": action, "run_id": payload["run_id"]}), 202
+    except Exception:
+        logger.exception("Could not change Full Check state")
+        return jsonify({"error": "Could not change Full Check state."}), 500
+
+
 def abort_automation_run_api_response(*, get_automation_manager: Callable[[], Any]):
     """Handle stop request for the active automation run without stopping the scheduler."""
     try:
@@ -400,6 +416,8 @@ def trigger_automation_cycle_response(*, payload: Optional[Dict[str, Any]], get_
         force = data.get("force", True)
 
         manager = get_automation_manager()
+        if hasattr(manager, 'get_run_status') and manager.get_run_status().get('state') == 'paused':
+            return jsonify({"error": "Resume or discard the paused Full Check first."}), 409
 
         if manager.automation_running:
             manager.trigger_automation(period_id=period_id, force=force)

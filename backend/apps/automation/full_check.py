@@ -1,0 +1,342 @@
+"""Durable maintenance pauses for the quality stage of regular Full Checks.
+
+Only one cycle may own the checker. A manifest and the confirmed channel rows
+live in the existing settings table. Nothing here changes the schedule or
+acts as a retry queue. A leftover manifest after a crash requires an explicit
+operator decision, including when final publication might already have run.
+"""
+from functools import cached_property
+import hashlib
+import json
+import math
+import re
+import threading
+import time
+
+from apps.database.connection import get_session
+from apps.database.models import SystemSetting
+
+MANIFEST = 'full-check:v1'
+ROWS = MANIFEST + ':channel:'
+MAX_AGE = 24 * 3600
+
+
+class ResumeBlocked(RuntimeError):
+    """The saved plan is incompatible. The message must be safe to display."""
+
+
+def fingerprint(value):
+    data = json.dumps(value, sort_keys=True, separators=(',', ':'), default=str)
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
+def scope(periods, profiles):
+    """Include all participating assignments, even lower-priority periods."""
+    return fingerprint([
+        sorted((str(pid), entry['priority'], sorted(entry['channel_profile_ids'].items()))
+               for (pid, _), entry in periods.items()),
+        sorted((str(key), fingerprint(profile)) for key, profile in profiles.items()),
+    ])
+
+
+def inventory(udi, channel_id):
+    """Bind the saved result to the post-write order, account and source."""
+    channel = udi.get_channel_by_id(channel_id)
+    if not isinstance(channel, dict) or not isinstance(channel.get('streams'), list):
+        return None
+    ids, identities = [], []
+    for sid in channel['streams']:
+        stream = udi.get_stream_by_id(sid)
+        if not isinstance(stream, dict) or not stream.get('url'):
+            return None
+        ids.append(int(sid))
+        identities.append((sid, stream.get('m3u_account'), stream.get('url'), stream.get('name')))
+    return {'streams': ids, 'identity': fingerprint([channel.get('uuid'), channel.get('name'), identities])}
+
+
+# Project report data, never serialize a whole response, profile, stream,
+# arbitrary error, name, request header or stream URL. Recover labels from UDI.
+_NUMBERS = set("""
+    id channel_id stream_id provider_id m3u_account m3u_account_id profile_id
+    good_streams_count dead_streams_count revived_streams_count blank_streams_count
+    freeze_streams_count total_streams_count stream_count removed_count added_count
+    bitrate_kbps bitrate fps source_fps score quality_score resolution_width resolution_height
+    rank position previous_position new_position audio_tracks audio_track_count
+    queue_s wait_s analysis_s preempted_s retries preemptions peak_per_channel duration_s
+    checking_capacity global_limit provider_capacity viewers global_worker_limit active_viewers shadow_watchers
+    viewer_preempted provider_usage_unavailable provider_profile_not_allowed provider_permissions_unverified
+    planned_skipped_count peak_probe_slots planned_streams_count retained_streams_count account_id
+    recheck_wait_s recheck_preemptions recheck_queue_s recheck_analysis_s recheck_preempted_s
+""".split())
+_FLAGS = set("""
+    success skipped from_cache provider_limit_skipped blank_detected freeze_detected
+    silent_audio_detected silent_detected audio_silent is_hdr hdr is_dead changed
+    low_quality_detected was_dead
+""".split())
+_GROUPS = set("""
+    removed_streams streams checked_streams dead_streams revived_streams skipped_streams
+    channel_visibility timing timings wait_reasons_s check_timing provider_check filtered_provider_checks
+    recheck_wait_reasons_s
+""".split())
+_ENUMS = {
+    'status', 'reason', 'skip_reason', 'dead_reason', 'quality_reason_detail',
+    'action', 'video_codec', 'audio_codec', 'codec', 'silent_audio_status',
+}
+_KNOWN = set("""
+    completed failed success skipped incomplete_bitrate dead alive removed retained
+    checked revived offline online none blank black freeze frozen low_quality unstable
+    no_audio silent silent_audio audio_missing no_video no_data timeout provider_limit
+    max_streams_reached checking_capacity provider_capacity hide show hidden ready
+    h264 hevc h265 mpeg2video vp9 av1 aac mp2 mp3 ac3 eac3 opus
+""".split())
+
+
+def project(data):
+    if isinstance(data, list):
+        return [project(v) for v in data if isinstance(v, dict) or type(v) is int]
+    if not isinstance(data, dict):
+        return data if type(data) is int else None
+    result = {}
+    for key, value in data.items():
+        if key in _GROUPS and isinstance(value, (list, dict)):
+            result[key] = project(value)
+        elif key in _NUMBERS and type(value) in (int, float) and math.isfinite(value):
+            result[key] = value
+        elif key in ('id', 'stream_id', 'channel_id') and isinstance(value, str) and re.fullmatch(r'[0-9]{1,18}', value):
+            result[key] = int(value)
+        elif key in _FLAGS and type(value) is bool:
+            result[key] = value
+        elif key in _ENUMS and isinstance(value, str) and value in _KNOWN:
+            result[key] = value
+        elif key in ('fps', 'bitrate', 'resolution') and isinstance(value, str) and re.fullmatch(
+                r'\d{1,8}(?:[.x]\d{1,6})?(?: (?:kbps|Mbps|fps))?', value):
+            result[key] = value
+    return result
+
+
+def with_labels(data, udi):
+    for group in _GROUPS:
+        for row in data.get(group) or []:
+            if isinstance(row, dict):
+                sid = row.get('id', row.get('stream_id'))
+                stream = udi.get_stream_by_id(sid) if sid else None
+                if isinstance(stream, dict):
+                    row['name'] = row['stream_name'] = stream.get('name', '')
+    return data
+
+
+class FullCheck:
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.owner = False
+        self.requested = threading.Event()
+        self.checkpoint = None
+        self.confirmed = set()
+        self.blocked = None
+        self.notice = None
+        self.accepting = False
+        self.loaded = False
+
+    def load(self):
+        with self.lock:
+            if not self.loaded:
+                with get_session() as db:
+                    row = db.get(SystemSetting, MANIFEST)
+                    if row:
+                        self.checkpoint = row.value
+                        elapsed = db.get(SystemSetting, MANIFEST + ':elapsed')
+                        if elapsed:
+                            self.checkpoint['elapsed'] = elapsed.value
+                        self.confirmed = {int(key[len(ROWS):]) for key, in db.query(SystemSetting.key)
+                                          .filter(SystemSetting.key.startswith(ROWS))}
+                        if self.checkpoint.get('phase') != 'quality_checking':
+                            self.blocked = 'Publication may already have started. Check history before discarding.'
+                self.loaded = True
+            return self.checkpoint
+
+    def claim(self, resume_id=None):
+        with self.lock:
+            if self.owner:
+                return False
+            plan = self.load()
+            if plan and (plan['run_id'] != resume_id or self.blocked):
+                return False
+            if resume_id and not plan:
+                return False
+            self.owner = True
+            self.notice = None
+            self.requested.clear()
+            return True
+
+    def release(self):
+        with self.lock:
+            self.owner = self.accepting = False
+            self.requested.clear()
+
+    def request(self, run_id):
+        with self.lock:
+            if not self.accepting or not self.checkpoint or self.checkpoint['run_id'] != run_id:
+                return False
+            self.requested.set()
+            return True
+
+    def close_admission(self):
+        with self.lock:
+            self.accepting = False
+            return self.requested.is_set()
+
+    def status(self, status):
+        with self.lock:
+            plan = self.load()
+            paused = plan and not self.owner
+            status.update(can_pause=self.accepting and not self.requested.is_set(),
+                          pause_requested=self.requested.is_set(),
+                          can_resume=bool(paused and not self.blocked), can_discard=bool(paused),
+                          resume_blocked_reason=self.blocked,
+                          channel_overlap_enabled=bool(plan and plan['overlap']))
+            if not paused:
+                return status
+            current, total = len(self.confirmed), len(plan['channels'])
+            message = self.blocked or self.notice or 'Full Check paused. Resume or discard it before another run.'
+            progress = dict(current=current, total=total, percent=int(100 * current / max(1, total)), message=message)
+            status.update(state='paused', status='paused', stage='paused', stage_label='Paused',
+                          active=False, run_id=plan['run_id'], started_at=plan['started_at'],
+                          forced=plan['forced'], forced_period_id=plan['forced_period_id'],
+                          duration_seconds=plan['elapsed'], elapsed_seconds=plan['elapsed'],
+                          completed_at=None, progress=progress, **progress)
+            return status
+
+    def begin(self, status, *, periods, profiles, channels, targets, overlap, report):
+        plan = dict(run_id=status['run_id'], phase='quality_checking', started_at=status['started_at'],
+                    forced=status['forced'], forced_period_id=status['forced_period_id'],
+                    elapsed=status.get('duration_seconds') or 0, periods=[str(k[0]) for k in periods],
+                    scope=scope(periods, profiles), channels=list(channels),
+                    targets={str(k): [int(v) for v in values] for k, values in targets.items()},
+                    overlap=overlap, report=report)
+        with self.lock:
+            with get_session() as db, db.begin():
+                db.add(SystemSetting(key=MANIFEST, value=plan))
+            self.checkpoint = plan
+            self.confirmed.clear()
+            self.accepting = True
+
+    def check_scope(self, periods, profiles):
+        if self.checkpoint['scope'] != scope(periods, profiles):
+            raise ResumeBlocked('Profiles, priority or channel assignments changed. Discard and start a fresh run.')
+
+    def record(self, udi, channel_id, result, elapsed):
+        if (not isinstance(result, dict) or result.get('success') is False or result.get('error')
+                or result.get('aborted') or result.get('skipped')):
+            return
+        saved = dict(result=project(result), inventory=inventory(udi, channel_id), at=time.time())
+        with self.lock:
+            with get_session() as db, db.begin():
+                db.merge(SystemSetting(key=ROWS + str(channel_id), value=saved))
+                # Elapsed time is kept with the completed row to avoid rewriting
+                # the manifest (potentially thousands of channel IDs) per save.
+                db.merge(SystemSetting(key=MANIFEST + ':elapsed', value=elapsed))
+            self.checkpoint['elapsed'] = elapsed
+            self.confirmed.add(channel_id)
+
+    def restore(self, udi, channels):
+        plan = self.checkpoint
+        if set(plan['channels']) != set(channels):
+            raise ResumeBlocked('The selection changed or a channel is monitored. Review it before starting again.')
+        valid, expired = {}, []
+        now = time.time()
+        with get_session() as db, db.begin():
+            for row in db.query(SystemSetting).filter(SystemSetting.key.startswith(ROWS)):
+                cid = int(row.key[len(ROWS):])
+                saved = row.value
+                if (cid in self.confirmed and saved['inventory'] and 0 <= now - saved['at'] <= MAX_AGE
+                        and inventory(udi, cid) == saved['inventory']):
+                    valid[cid] = with_labels(saved['result'], udi)
+                else:
+                    expired.append(cid)
+                    db.delete(row)
+        with self.lock:
+            self.confirmed.difference_update(expired)
+            self.accepting = True
+        return valid
+
+    def publishing(self):
+        with self.lock:
+            if self.checkpoint:
+                plan = dict(self.checkpoint, phase='publishing')
+                with get_session() as db, db.begin():
+                    db.merge(SystemSetting(key=MANIFEST, value=plan))
+                self.checkpoint = plan
+
+    def clear(self):
+        with self.lock:
+            if self.checkpoint:
+                with get_session() as db, db.begin():
+                    db.query(SystemSetting).filter(
+                        (SystemSetting.key == MANIFEST) | SystemSetting.key.startswith(MANIFEST + ':')
+                    ).delete(synchronize_session=False)
+            self.checkpoint = self.blocked = self.notice = None
+            self.confirmed.clear()
+            self.accepting = False
+            self.requested.clear()
+
+
+class FullCheckControl:
+    """Keep schedule ticks and manual triggers out of an owned or paused cycle."""
+
+    @cached_property
+    def full_check(self):
+        return FullCheck()
+
+    def maintenance_action(self, action, run_id):
+        check = self.full_check
+        if action == 'pause':
+            return check.request(run_id)
+        with check.lock:
+            plan = check.load()
+            if not plan or check.owner or plan['run_id'] != run_id:
+                return False
+            if action == 'discard':
+                periods = {(pid, ''): {} for pid in plan['periods']}
+                self._clear_scheduler_retries(periods)
+                self._advance_period_run_timestamps(periods, 'aborted', manual_stop=True)
+                self._ensure_run_status_fields()
+                with self._run_status_lock:
+                    self._run_status['run_id'] = run_id
+                check.clear()
+                self._update_run_status(state='aborted', stage='aborted', stage_label='Discarded',
+                                        message='Saved Full Check discarded.')
+                return True
+            if action != 'resume' or not check.claim(run_id):
+                return False
+        try:
+            threading.Thread(target=self._run_claimed_cycle, args=(plan['forced'], plan['forced_period_id'], plan),
+                             name='automation-resume', daemon=True).start()
+        except Exception:
+            check.release()
+            raise
+        return True
+
+    def run_automation_cycle(self, forced=False, forced_period_id=None):
+        if self.full_check.claim():
+            return self._run_claimed_cycle(forced, forced_period_id, None)
+
+    def _run_claimed_cycle(self, forced, forced_period_id, resume):
+        check = self.full_check
+        try:
+            return self._execute_automation_cycle(forced, forced_period_id, resume)
+        except ResumeBlocked as exc:
+            check.blocked = str(exc)
+        finally:
+            try:
+                if check.checkpoint:
+                    if check.checkpoint['phase'] == 'publishing':
+                        check.blocked = check.blocked or 'Publication may already have started. Check history before discarding.'
+                    elif self._is_manual_stop_requested() or self._run_status.get('state') == 'aborted':
+                        check.clear()
+                    if check.checkpoint:
+                        if self._run_status.get('state') in ('queued', 'skipped'):
+                            check.notice = self._run_status.get('message')
+                        self._update_run_status(state='paused', stage='paused', stage_label='Paused',
+                                                message=check.blocked or check.notice or 'Full Check paused.')
+            finally:
+                check.release()
