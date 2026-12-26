@@ -38,6 +38,9 @@ def test_only_actual_bitrate_rechecks_require_spare_slots_back(batch, status, al
 
 
 def _coordinate(batch, action=None):
+    # These handoff cases need exactly one eligible early source. Otherwise
+    # a free second login can also start 22 as soon as 21 returns.
+    batch.udi.check_stream_can_run.side_effect = lambda row: (row['id'] != 22 or bool(batch.commits), None)
     primary = threading.Barrier(2, timeout=4)
     shared = threading.Barrier(2, timeout=4, action=action)
     seen = set()
@@ -115,7 +118,12 @@ def test_ambiguous_routes_never_receive_an_early_slot(batch, case):
             'https://test.invalid/live/backup1/test/1' if profile['id'] == 41 else transform(row, profile)
         )
     results = batch.run(allow_channel_overlap=True)
-    assert 'overlap_admissions' not in results[1]
+    if case in ('shared_login', 'duplicate_profile', 'conflicting_ids', 'custom', 'source_reused',
+                'unknown_profile'):  # A malformed inventory revokes the limiter's authority.
+        assert 'overlap_admissions' not in results[1]
+    else:
+        assert results[1]['overlap_admissions'] == 1
+        assert 21 in batch.groups[1]  # Only the independent provider may start early.
     assert all(sid < 20 for sid, *_ in batch.calls[:2])
 
 

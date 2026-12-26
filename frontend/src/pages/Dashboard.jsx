@@ -1,4 +1,5 @@
 import { NetworkText, useNetworkText } from '@/components/NetworkPrivacy.jsx'
+import { SinceResume } from '@/components/stream-checker/BatchProgress.jsx'
 import { useState, useEffect, useRef } from 'react'
 import { Link } from 'react-router-dom'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
@@ -462,7 +463,7 @@ export default function Dashboard() {
   })
   const isProcessing = streamCheckerRunDisplay.isProcessing
   const queueHistoryOnly = !isProcessing && queueState === 'completed' && totalProcessed > 0
-  const totalProcessedLabel = queueHistoryOnly ? 'Last Batch:' : 'Total Processed:'
+  const totalProcessedLabel = view.resumedBatch ? 'Since resume' : queueHistoryOnly ? 'Last Batch:' : 'Total Processed:'
   const streamQueueActive = streamCheckerRunDisplay.streamQueueActive
   const streamCheckerOnlyActive = streamCheckerRunDisplay.streamCheckerOnlyActive
   const streamQueueHistory = queueHistoryOnly && ['idle', 'skipped'].includes(runState)
@@ -652,6 +653,7 @@ export default function Dashboard() {
     summary: status?.run_history_summary,
   })
   const displayRunMetrics = getDashboardRunMetrics({
+    resumedBatch: view.resumedBatch,
     streamCheckerStatus,
     streamQueueActive,
     streamQueueHistory,
@@ -858,6 +860,7 @@ export default function Dashboard() {
                 <span className="text-muted-foreground">{runProgressPercent == null ? 'Progress unknown' : Math.round(runProgressPercent) + '%'}</span>
               </div>
               {runProgressPercent != null && <Progress value={runProgressPercent} className="h-2" aria-label="Run progress" />}
+              <SinceResume batch={view.resumedBatch} />
               {currentCheckingChannelName && (
                 <div
                   className="mt-2 flex min-w-0 items-center gap-2 rounded-md border border-border/60 bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
@@ -1196,15 +1199,18 @@ export default function Dashboard() {
               </div>
               <div className="flex justify-between items-center">
                 <dt className="text-muted-foreground">{totalProcessedLabel}</dt>
-                <dd><Badge variant={queueHistoryOnly ? 'secondary' : 'outline'}>{totalProcessed}</Badge></dd>
+                <dd><Badge variant={queueHistoryOnly ? 'secondary' : 'outline'}>
+                  {view.resumedBatch ? view.resumedBatch.done + '/' + view.resumedBatch.total : totalProcessed}
+                </Badge></dd>
               </div>
               {queueSize > 0 && (
                 <div className="pt-2">
                   <div className="flex justify-between items-center mb-2">
-                    <Label className="text-xs text-muted-foreground block">Processing Progress</Label>
+                    <Label className="text-xs text-muted-foreground block">{view.resumedBatch ? 'Progress since resume' : 'Processing Progress'}</Label>
                     <span className="text-xs text-muted-foreground">{view.timing.remaining}</span>
                   </div>
-                  <Progress value={queueProgress} className="h-2" />
+                  <Progress value={queueProgress} aria-label={view.resumedBatch ? 'Progress since resume' : 'Processing Progress'}
+                    aria-valuenow={Math.round(queueProgress)} className="h-2" />
                 </div>
               )}
             </dl>

@@ -110,7 +110,7 @@ class ChannelProbeBatch:
         return before_scheduling + len(deferred)
 
     def measure(self, scheduler, *, stagger_delay, blank_check_enabled, freeze_check_enabled,
-                bitrate_recheck_enabled, channel_pair=None):
+                bitrate_recheck_enabled, channel_pair=None, incoming_pair=None):
         """Resolve provider plans inside the scheduler's exact reservation."""
         analysis_params = self.analysis_params
         first_plan = self.plans[self.streams[0]["id"]]
@@ -135,19 +135,12 @@ class ChannelProbeBatch:
                     active -= 1
 
         schedule = scheduler.check_streams_with_limits
+        self.recheck_scheduler = schedule
+        if incoming_pair is not None:
+            schedule = partial(incoming_pair.dispatch, self, schedule)
         if channel_pair is not None and channel_pair.started:
             schedule = partial(channel_pair.dispatch, self, schedule)
-        return schedule(
-            streams=self.streams,
-            check_function=check_source,
-            progress_callback=self.callbacks.progress_callback,
-            start_callback=self.callbacks.start_callback,
-            defer_callback=self.callbacks.defer_callback,
-            stagger_delay=stagger_delay,
-            abort_event=self.service.abort_current_check,
-            provider_wait_timeout=self.service.config.get("concurrent_streams.provider_wait_timeout", 300),
-            capacity_transition_lock=self._lock,
-            probe_slots=getattr(self.service, "_preflight_probe_slots", None),
+        self.basis_params = dict(
             ffmpeg_duration=analysis_params.get('ffmpeg_duration', 30),
             minimum_probe_completion_percent=self.threshold_config.get(
                 'minimum_probe_completion_percent', 80,
@@ -171,6 +164,19 @@ class ChannelProbeBatch:
             defer_missing_bitrate_retry=bitrate_recheck_enabled,
             retry_missing_bitrate=bitrate_recheck_enabled,
         )
+        return schedule(
+            streams=self.streams,
+            check_function=check_source,
+            progress_callback=self.callbacks.progress_callback,
+            start_callback=self.callbacks.start_callback,
+            defer_callback=self.callbacks.defer_callback,
+            stagger_delay=stagger_delay,
+            abort_event=self.service.abort_current_check,
+            provider_wait_timeout=self.service.config.get("concurrent_streams.provider_wait_timeout", 300),
+            capacity_transition_lock=self._lock,
+            probe_slots=getattr(self.service, "_preflight_probe_slots", None),
+            **self.basis_params,
+        )
 
     def recheck(self, scheduler, results):
         """Only eligible results enter the serial bitrate phase."""
@@ -181,6 +187,7 @@ class ChannelProbeBatch:
             capture_stream_statuses=self.callbacks.capture_stream_statuses,
             publish_stream_status_progress=self.callbacks.publish_stream_status_progress,
             smart_scheduler=scheduler,
+            schedule_recheck=getattr(self, "schedule_recheck", None),
         )
         self.service._run_deferred_bitrate_rechecks(
             results, self.by_id, callbacks.recheck_bitrate_stream,

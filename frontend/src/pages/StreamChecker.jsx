@@ -7,7 +7,7 @@ import { useState, useEffect, useReducer } from 'react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
 import { Button } from '@/components/ui/button.jsx'
 import { Badge } from '@/components/ui/badge.jsx'
-import { Progress } from '@/components/ui/progress.jsx'
+import { BatchProgress } from '@/components/stream-checker/BatchProgress.jsx'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert.jsx'
 import { Label } from '@/components/ui/label.jsx'
 import { Input } from '@/components/ui/input.jsx'
@@ -20,7 +20,6 @@ import { useToast } from '@/hooks/use-toast.js'
 import { streamCheckerAPI, deadStreamsAPI, channelsAPI } from '@/services/api.js'
 import { formatDuration } from '@/lib/time-format.js'
 import { getExternalStaleDiagnosticsDisplay } from '@/lib/external-stale-diagnostics-display.js'
-import { getQueueEtaDisplay } from '@/lib/queue-eta-display.js'
 import { getCurrentProgressDisplay } from '@/lib/stream-checker-progress-display.js'
 import { streamCheckerConfigReducer } from '@/lib/stream-checker-config.js'
 import { selectParallelCheckProgress } from '@/lib/parallel-check-progress.js'
@@ -350,9 +349,6 @@ export default function StreamChecker() {
   } = currentProgressDisplay
   const completed = status?.queue?.completed || 0
   const failed = status?.queue?.failed || 0
-  const queued = status?.queue?.queued || 0
-  const totalBatch = queued + inProgress + completed + failed
-  const batchProgress = totalBatch > 0 ? ((completed + failed) / totalBatch) * 100 : 0
   const connectivityGuardFailed = status?.connectivity_guard?.active_failure === true
   const selectedStartChannel = startChannels.find(channel => String(channel.id) === String(queueStartChannelId))
   const firstStartChannel = startChannels[0]
@@ -374,7 +370,6 @@ export default function StreamChecker() {
     : (hardwareStatus?.config?.enabled ? 'No methods reported' : 'Not checked')
   const analysisPathDisplay = getHardwareAnalysisPathDisplay(hardwareStatus)
   const hardwareOperatorNote = getHardwareOperatorNote(hardwareStatus)
-  const queueEtaDisplay = getQueueEtaDisplay(status?.queue)
   const externalStaleDisplay = getExternalStaleDiagnosticsDisplay(status?.external_stale_diagnostics)
 
   return (
@@ -503,7 +498,7 @@ export default function StreamChecker() {
           <CardContent>
             <div className="text-2xl font-bold">{completed}</div>
             <p className="text-xs text-muted-foreground">
-              Channels checked this session
+              {view.resumedBatch ? 'Channels checked since resume' : 'Channels checked this session'}
             </p>
           </CardContent>
         </Card>
@@ -516,7 +511,7 @@ export default function StreamChecker() {
           <CardContent>
             <div className="text-2xl font-bold">{failed}</div>
             <p className="text-xs text-muted-foreground">
-              Channels with errors
+              {view.resumedBatch ? 'Channels with errors since resume' : 'Channels with errors'}
             </p>
           </CardContent>
         </Card>
@@ -579,34 +574,8 @@ export default function StreamChecker() {
 
       {/* Batch Progress — hidden during single channel checks to avoid showing
            stale counters from the previous automation run */}
-      {isChecking && totalBatch > 0 && !progress?.is_single_channel_check && (
-        <Card>
-          <CardHeader className="pb-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <CardTitle>Batch Progress</CardTitle>
-              {queueEtaDisplay.label ? (
-                <span
-                  className={`text-sm text-muted-foreground font-medium bg-secondary/50 px-2 py-1 rounded-md ${queueEtaDisplay.pulse ? 'animate-pulse text-primary/70' : ''}`}
-                  title={privateText(queueEtaDisplay.title)}
-                >
-                  {queueEtaDisplay.label}
-                </span>
-              ) : (
-                null
-              )}
-            </div>
-            <CardDescription>Checking {totalBatch} channels</CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="space-y-2">
-              <div className="flex justify-between text-sm">
-                <span className="text-muted-foreground">{completed + failed} of {totalBatch} channels processed</span>
-                <span className="font-medium">{Math.round(batchProgress)}%</span>
-              </div>
-              <Progress aria-label="Batch progress" aria-valuenow={Math.round(batchProgress)} value={batchProgress} className="h-2" />
-            </div>
-          </CardContent>
-        </Card>
+      {isChecking && status?.queue && !progress?.is_single_channel_check && (
+        <BatchProgress queue={status.queue} resumedBatch={view.resumedBatch} />
       )}
 
       {/* Current Progress */}

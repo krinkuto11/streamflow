@@ -24,7 +24,8 @@ queue-entry tokens, batch/progress generations, and lock ordering.
 | `snapshots.py` | Run evidence and visibility result reporting |
 | `batch.py` | Synchronous multi-channel execution and result counts |
 | `batch_forecast.py` | Remaining work, observed pace and live capacity reasons |
-| `channel_overlap.py` | Optional sharing of initial probe slots by adjacent Full Check channels |
+| `channel_overlap.py` | Rolling admission of adjacent Full Check channels |
+| `spare_rechecks.py` | Share reservations with serial bitrate retries while keeping next-channel probes on their full measurement plan |
 | `spare_capacity.py`, `../spare_probes.py` | Validate account routes and admit one wave of work on released slots |
 | `overlap_progress.py` | Track both channels during a shared round and count concurrent analyzer calls |
 | `probe_handoff.py` | Carry active probes into the next channel under the same reservation and worker budget |
@@ -130,19 +131,27 @@ and all measurement durations intact.
 
 Both channels need the same explicit automation profile, fresh assignments
 and distinct sources. Independent channels with verified default routes can
-share a complete round if both fit in the worker budget. When they share a
-provider account, a single wave of sources from the following channel can
-use that account after its primary work finishes, while at least one other
-primary probe is running. The scheduler reserves room for all outstanding
-primary work. Each available profile must resolve to a distinct login and
-capacity must be finite. Declined or preempted sources remain eligible for
-the normal pass. A changed provider policy discards speculative results.
+share a complete round if both fit in the worker budget. With shared accounts, multiple
+profiles or local RTSP sources, the scheduler offers a bounded set of probes
+from the following channel. It gives outstanding primary work priority.
+While a provider is still measuring, only a spare slot with all remaining
+primary work on that provider already reserved can be used. This includes
+providers with no work on the first channel. Profile limits must be finite.
+A local RTSP address shared by multiple accounts is ineligible for early
+work. Tuning parameters do not identify separate pools of connections.
+Unrelated verified providers can still proceed.
 
-Ambiguous routes, monitoring sessions, active playback, targeted checks and
-scheduled grace checks keep the ordinary serial path. The shared scheduler still reserves every probe
-and yields to viewers. Only initial probes overlap. Retries for missing
-bitrate, loop checks, scoring, assignment writes and checkpoints stay in
-channel order. A pause drains the admitted channel or pair and releases its
+After A commits, B can admit C while measurements carried into B finish.
+A shared semaphore enforces the worker limit across transfers. Outstanding
+priority queue entries interrupt this chain. Pending bitrate retries reserve
+their accounts. Independent providers can keep running or start a full
+measurement during the first serial retry. Playback is checked again on
+handoff and before scoring. Declined or preempted sources remain eligible
+for the normal pass. A changed provider policy discards early results.
+
+Monitoring sessions, active playback, targeted checks and scheduled grace
+checks can prevent sharing. Loop checks, scoring, assignment writes and
+checkpoints stay in channel order. A pause drains the admitted channel or pair and releases its
 reservations. Changed source or assignment snapshots invalidate early results.
 The assignment writer checks the expected order again just before updating
 Dispatcharr. External edits between this read and the write can still race it.

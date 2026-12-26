@@ -41,7 +41,8 @@ class SpareProbes:
     lock. Only the submitting thread waits here, never a probe worker.
     """
 
-    def __init__(self, primary, candidates, global_limit, stagger_delay, abort_event, cancel):
+    def __init__(self, primary, candidates, global_limit, stagger_delay, abort_event, cancel,
+                 *, available=None, excluded=None):
         self._primary = {account: len(streams) for account, streams in primary.items()}
         self._remaining = sum(self._primary.values())
         self._candidates = candidates
@@ -53,7 +54,9 @@ class SpareProbes:
         self._abort = abort_event
         self._cancel = cancel
         self._withdrawn = threading.Event()
-        self._active_primary = set()
+        self._active_primary = {}
+        self._available = available
+        self._excluded = excluded
         self._active_spares = 0
         self._budget = {}
         self._admitting = False
@@ -70,14 +73,20 @@ class SpareProbes:
             return True
         return False
 
-    def primary_started(self, live):
+    def primary_started(self, live, account=None):
         live.set()
-        self._active_primary.add(live)
+        self._active_primary[live] = account
         self._started()
 
     def primary_released(self, live):
-        self._active_primary.discard(live)
+        self._active_primary.pop(live, None)
         self._changed.set()
+
+    def carry(self, account, live):
+        # A previous window still occupies a worker and a provider login.
+        self._remaining += 1
+        self._active_primary[live] = account
+        self._primary[account] = self._primary.get(account, 0) + 1
 
     def primary_finished(self, account):
         self._remaining -= 1
@@ -95,6 +104,28 @@ class SpareProbes:
         # Even a primary currently waiting for a viewer keeps its global slot.
         return self._remaining + self._active_spares < self._limit and self.primary_is_measuring()
 
+    def _all_reserved(self, account):
+        # Never borrow capacity ahead of a queued, waiting or preempted probe.
+        return self._primary.get(account, 0) == sum(
+            aid == account and live.is_set() for live, aid in self._active_primary.items()
+        )
+
+    def _next_account(self):
+        for aid in self._candidates:
+            if not self._primary.get(aid):
+                return aid
+        if self._available is not None:
+            for aid in self._candidates:
+                if aid in self._excluded or not self._all_reserved(aid):
+                    continue
+                try:
+                    free = self._available(aid)
+                except Exception:
+                    continue
+                if type(free) is int and free > 0:
+                    return aid
+        return None
+
     def next_candidate(self, transition_lock):
         """Hand off one candidate, waiting only on admissions or primary work."""
         while True:
@@ -104,7 +135,7 @@ class SpareProbes:
                 self._changed.clear()
                 delay = None
                 if not self._admitting and self._has_room():
-                    account = next((key for key in self._candidates if not self._primary.get(key)), None)
+                    account = self._next_account()
                     if account is not None:
                         delay = self._next_start - time.monotonic()
                         if delay <= 0:
@@ -117,7 +148,8 @@ class SpareProbes:
             self._changed.wait(delay)
 
     def can_start(self, account):
-        return (not self.cancelled() and self._has_room() and not self._primary.get(account)
+        return (not self.cancelled() and self._has_room()
+                and (not self._primary.get(account) or (self._available is not None and self._all_reserved(account)))
                 and self._budget.get(account, 1) > 0 and time.monotonic() >= self._next_start)
 
     def try_once(self, account, get_available_slots):
@@ -130,7 +162,9 @@ class SpareProbes:
                 # Unknown or unbounded capacity provides no safe finite hint.
                 self._candidates.pop(account, None)
                 return False
-            self._budget[account] = free
+            # Each remaining primary can release one more route later in this
+            # same wave. The limiter must independently reserve each slot.
+            self._budget[account] = free + self._primary.get(account, 0)
         return self.can_start(account)
 
     def spare_started(self, account):

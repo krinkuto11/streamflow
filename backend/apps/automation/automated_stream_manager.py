@@ -6037,6 +6037,9 @@ class AutomatedStreamManager(FullCheckControl):
             check_results = {}
             channel_visibility_events = []
 
+            # FullCheck.record updates the resume checkpoint in place. Keep
+            # this segment's starting offset for both checkpoints and the report.
+            elapsed_before = resume['elapsed'] if resume else 0
             start_time = datetime.now()
             m3u_refresh_started = time.time()
 
@@ -6675,7 +6678,6 @@ class AutomatedStreamManager(FullCheckControl):
                             selected_target_stream_ids = dict(_target_stream_ids)
                             overlap = global_settings.get('allow_channel_overlap') is True
                             prior = {}
-                            elapsed_before = resume['elapsed'] if resume else 0
                             if resume:
                                 prior = check.restore(udi, channels_to_check_sync)
                                 channels_to_check_sync = resume['channels']
@@ -6850,9 +6852,7 @@ class AutomatedStreamManager(FullCheckControl):
                 message="Summarizing automation results",
             )
             end_time = datetime.now()
-            duration_sec = (end_time - start_time).total_seconds()
-            if resume:
-                duration_sec += resume['elapsed']
+            duration_sec = elapsed_before + (end_time - start_time).total_seconds()
             duration_str = f"{int(duration_sec)}s"
             run_snapshot = copy.deepcopy((self.get_run_status() or {}).get("run_snapshot") or {})
 
