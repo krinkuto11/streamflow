@@ -5,6 +5,10 @@ import { SilentAudioResult } from '@/components/SilentAudioResult.jsx'
 import { AudioHealthResult } from '@/components/AudioHealthResult.jsx'
 import { hasSilentAudioResult } from '@/lib/silent-audio.js'
 import { NetworkText, useNetworkText } from '@/components/NetworkPrivacy.jsx'
+import { ChannelDetailsLink } from '@/components/channel-details/ChannelDetailsLink.jsx'
+import { RunComparison } from '@/components/changelog/RunComparison.jsx'
+import { activityQuery, compareQuery, isComparison, updateQuery } from '@/lib/changelog-filters.js'
+import { useInRouterContext, useSearchParams } from 'react-router-dom'
 import { useState, useCallback } from 'react'
 import { useTelemetryRequest } from '@/hooks/use-telemetry-request.js'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
@@ -114,7 +118,7 @@ function QualityReasonValue({ stream }) {
   )
 }
 
-function ChannelItem({ item, groupType, groupIndex, itemIndex, summaryLabel }) {
+function ChannelItem({ item, groupType, groupIndex, itemIndex, summaryLabel, runId }) {
   const [logoError, setLogoError] = useState(false)
   const channelLabel = item.channel_name
   const channelStats = groupType === 'check' && item.stats ?
@@ -149,6 +153,7 @@ function ChannelItem({ item, groupType, groupIndex, itemIndex, summaryLabel }) {
       </AccordionTrigger>
       <AccordionContent>
         <div className="space-y-1 pl-4">
+          {!summaryLabel && item.channel_id && <ChannelDetailsLink channelId={item.channel_id} runId={runId} className="min-h-11 text-sm">Channel details</ChannelDetailsLink>}
           {groupType === 'update_match' && item.streams && (
             <ul className="list-none text-sm space-y-1">
               {item.streams.map((stream, idx) => (
@@ -635,7 +640,7 @@ export function StepContent({ step }) {
   )
 }
 
-function AutomationChannel({ channel, cIdx }) {
+function AutomationChannel({ channel, cIdx, runId }) {
   const [expandedStepIdx, setExpandedStepIdx] = useState(null)
 
   return (
@@ -652,7 +657,9 @@ function AutomationChannel({ channel, cIdx }) {
           <div className="absolute -bottom-1 -right-1 w-3 h-3 bg-green-500 border-2 border-background rounded-full" />
         </div>
         <div className="flex flex-col gap-0.5">
-          <span className="font-bold text-base tracking-tight"><NetworkText interactive={false}>{channel.channel_name}</NetworkText></span>
+          <ChannelDetailsLink channelId={channel.channel_id} runId={runId} className="font-bold text-base tracking-tight">
+            <NetworkText interactive={false}>{channel.channel_name}</NetworkText>
+          </ChannelDetailsLink>
           <div className="flex items-center gap-2">
             <Badge variant="outline" className="text-[9px] uppercase font-bold tracking-wider px-1.5 py-0 h-4 bg-primary/5 border-primary/20 text-primary/80">
               {channel.profile_name} Profile
@@ -748,7 +755,7 @@ function ChannelVisibilityChanges({ events }) {
   )
 }
 
-export function ChangelogEntry({ entry, onExport, exportingScope }) {
+export function ChangelogEntry({ entry, onExport, exportingScope, onCompare }) {
   const { timestamp, action, details, subentries } = entry
   const hasSubentries = subentries && subentries.length > 0
   const runContextBadges = getChangelogRunContextBadges(details)
@@ -779,6 +786,12 @@ export function ChangelogEntry({ entry, onExport, exportingScope }) {
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             {entry.id !== undefined && (
               <>
+                <span className="text-xs text-muted-foreground">#{entry.id}</span>
+                {onCompare && ['automation_run', 'single_channel_check', 'batch_stream_check'].includes(action) && (
+                  <Button variant="outline" size="sm" onClick={() => onCompare(entry.id)}>
+                    {action === 'automation_run' ? 'Compare check' : 'Filter results'}
+                  </Button>
+                )}
                 <Button
                   type="button"
                   variant="outline"
@@ -820,6 +833,8 @@ export function ChangelogEntry({ entry, onExport, exportingScope }) {
         {singleChannelItems && (
           <div className="min-w-0 space-y-1 pt-2">
             <CardTitle className="wrap-break-word text-lg leading-snug"><NetworkText>{singleChannelName}</NetworkText></CardTitle>
+            {entry.id && <ChannelDetailsLink channelId={details.channel_id ?? singleChannelItems[0]?.channel_id}
+              runId={entry.id} className="min-h-11 text-sm">Channel details</ChannelDetailsLink>}
             {details.program_name && <CardDescription className="wrap-break-word">{details.program_name}</CardDescription>}
           </div>
         )}
@@ -969,7 +984,7 @@ export function ChangelogEntry({ entry, onExport, exportingScope }) {
                     <div className="space-y-6 px-4 pt-4 border-t bg-muted/10">
                       {period.channels.map((channel, cIdx) => (
                         <div key={cIdx} className="space-y-6">
-                          <AutomationChannel channel={channel} cIdx={cIdx} />
+                          <AutomationChannel channel={channel} cIdx={cIdx} runId={entry.id} />
                           {cIdx < period.channels.length - 1 && <div className="h-px bg-muted/40 w-full mt-6 ml-0 md:ml-14" />}
                         </div>
                       ))}
@@ -1051,6 +1066,7 @@ export function ChangelogEntry({ entry, onExport, exportingScope }) {
               <ChannelItem
                 key={item.channel_id ?? itemIndex}
                 item={item}
+                runId={entry.id}
                 groupType="check"
                 groupIndex={0}
                 itemIndex={itemIndex}
@@ -1101,6 +1117,7 @@ export function ChangelogEntry({ entry, onExport, exportingScope }) {
                               <ChannelItem
                                 key={itemIndex}
                                 item={item}
+                                runId={entry.id}
                                 groupType={groupType}
                                 groupIndex={groupIndex}
                                 itemIndex={itemIndex}
@@ -1134,16 +1151,35 @@ export async function loadChangelogPage({ days, action, source }, page, signal) 
 }
 
 export default function Changelog() {
-  const [filters, setFilters] = useState(initialChangelogFilters)
-  const [page, setPage] = useState(1)
+  const [local, setLocal] = useState(() => new URLSearchParams())
+  return useInRouterContext() ? <ChangelogRoute /> : <ChangelogPage params={local} setParams={setLocal} />
+}
+
+function ChangelogRoute() {
+  const [params, setParams] = useSearchParams()
+  return <ChangelogPage params={params} setParams={setParams} />
+}
+
+function ChangelogPage({ params, setParams }) {
+  if (isComparison(params)) {
+    return <RunComparison params={params} update={changes => setParams(compareQuery(params, changes))}
+      close={() => setParams(activityQuery(params))} />
+  }
+  return <ActivityHistory params={params} setParams={setParams} />
+}
+
+function ActivityHistory({ params, setParams }) {
+  const page = Math.max(1, Number.parseInt(params.get('page'), 10) || 1)
+  const setPage = next => setParams(updateQuery(params, { page: typeof next === 'function' ? next(page) : next }))
   const [exportingRunKey, setExportingRunKey] = useState(null)
   const { toast } = useToast()
-  const { days, action: actionFilter, source: sourceFilter } = filters
-  const updateFilters = changes => {
-    setPage(1)
-    setFilters(current => ({ ...current, ...changes }))
-  }
-  const loadPage = useCallback(signal => loadChangelogPage(filters, page, signal), [filters, page])
+  const days = TELEMETRY_DATE_RANGES.some(range => range.value === params.get('days')) ? Number(params.get('days')) : 7
+  const actionFilter = params.get('action') || 'all'
+  const sourceFilter = params.get('source') || 'all'
+  const updateFilters = changes => setParams(updateQuery(params, { ...changes, page: null }))
+  const loadPage = useCallback(signal => loadChangelogPage(
+    { days, action: actionFilter, source: sourceFilter }, page, signal
+  ), [days, actionFilter, sourceFilter, page])
   const { data, loading, failed, retry } = useTelemetryRequest(loadPage)
   const { entries = [], total = 0, totalPages = 0 } = data ?? {}
 
@@ -1191,6 +1227,7 @@ export default function Changelog() {
           <p className="text-muted-foreground">
             View activity history and system events
           </p>
+          <Button className="mt-3 min-h-11" onClick={() => setParams(compareQuery(params))}>Compare checks</Button>
         </div>
 
         <div className="grid w-full min-w-0 grid-cols-1 gap-3 sm:grid-cols-3 lg:flex lg:w-auto">
@@ -1272,6 +1309,7 @@ export default function Changelog() {
               key={entry.id ?? index}
               entry={entry}
               onExport={handleExportRun}
+              onCompare={run_id => setParams(compareQuery(params, { run_id }))}
               exportingScope={
                 exportingRunKey?.startsWith(`${entry.id}:`)
                   ? exportingRunKey.split(':')[1]

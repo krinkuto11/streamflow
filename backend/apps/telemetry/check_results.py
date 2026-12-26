@@ -1,6 +1,7 @@
 """One immutable changelog run per dashboard result query. Never probe live streams."""
 
 import json
+import re
 from datetime import timezone
 
 RUN_TYPES = ("automation_run", "batch_stream_check", "single_channel_check")
@@ -13,15 +14,29 @@ def _items(value):
     return (v for v in value if isinstance(v, dict)) if isinstance(value, list) else ()
 
 
-def _groups(run):
+def provider_id(row):
+    """Names, including numeric display names, are never account identifiers."""
+    check = row.get("provider_check")
+    for value in (check.get("account_id") if isinstance(check, dict) else None, row.get("m3u_account_id")):
+        if isinstance(value, str) and value.isascii() and value.isdecimal() and len(value) <= 19:
+            value = int(value)
+        if type(value) is int and 0 < value < 2**63:
+            return value
+    value = row.get("m3u_account")
+    return value if type(value) is int and 0 < value < 2**63 else None
+
+
+def iter_result_groups(run, *, details=None):
+    """Yield the original channel, quality stats and ranked-stream key."""
     if run.run_type == "automation_run":
-        details = json.loads(run.raw_details or "{}")
+        if details is None:
+            details = json.loads(run.raw_details or "{}")
         periods = details.get("periods") or (details.get("summary") or {}).get("periods")
         for period in _items(periods):
             for channel in _items(period.get("channels")):
                 for step in _items(channel.get("steps")):
                     if step.get("step") == "Quality Check":
-                        yield channel, step.get("details") or {}, "checked_streams"
+                        yield {**channel, "period_id": period.get("period_id")}, step.get("details") or {}, "checked_streams"
     else:
         for group in _items(json.loads(run.raw_subentries or "[]")):
             if group.get("group") == "check":
@@ -29,14 +44,14 @@ def _groups(run):
                     yield channel, channel.get("stats") or {}, "stream_details"
 
 
-def _classify(row, skipped):
+def classify_stream(row, skipped=False):
     """Report the saved outcome. Optional detectors need positive evidence of a test."""
     status = row.get("status")
     if (skipped or row.get("from_cache") or row.get("provider_limit_skipped")
             or row.get("skip_reason") or status in ("cached", "skipped", "viewer_preempted")):
         return ["unchecked"], list(PROBES)
-    causes = {row.get(key) for key in ("quality_reason", "quality_reason_detail", "reason",
-                                     "reason_detail", "dead_reason")}
+    causes = {row[key] for key in ("quality_reason", "quality_reason_detail", "reason",
+                                  "reason_detail", "dead_reason") if isinstance(row.get(key), str)}
     causes.difference_update((None, "", "none"))
     tags, unknown = [], []
     for tag, field in PROBES.items():
@@ -62,23 +77,32 @@ def _classify(row, skipped):
     return tags, unknown
 
 
-def _rows(run):
-    for channel, stats, key in _groups(run):
-        # A skipped stream may also be retained as a cached ranking candidate.
-        # Avoid counting it twice. Keep independent rows on different channels.
-        seen = set()
-        for collection in (key, "skipped_streams"):
-            for stream in _items(stats.get(collection)):
-                sid = stream.get("stream_id", stream.get("id"))
-                if sid is not None and str(sid) in seen:
-                    continue
-                seen.add(str(sid))
-                tags, unknown = _classify(stream, collection == "skipped_streams")
-                yield channel, stream, sid, tags, unknown
+def iter_group_results(stats, key):
+    # A skipped stream may also be retained as a cached ranking candidate.
+    # Avoid counting it twice. Keep independent rows on different channels.
+    seen = set()
+    for collection in (key, "skipped_streams"):
+        for stream in _items(stats.get(collection)):
+            sid = stream.get("stream_id", stream.get("id"))
+            if sid is not None and str(sid) in seen:
+                continue
+            seen.add(str(sid))
+            tags, unknown = classify_stream(stream, collection == "skipped_streams")
+            yield stream, sid, tags, unknown
+
+
+def iter_results(run):
+    for channel, stats, key in iter_result_groups(run):
+        for stream, sid, tags, unknown in iter_group_results(stats, key):
+            yield channel, stream, sid, tags, unknown
+
+
+def matches_category(category, tags, unknown):
+    return category in tags or category in ("unchecked_" + tag for tag in unknown)
 
 
 def _name(value):
-    if isinstance(value, str) and "://" not in value:
+    if isinstance(value, str) and not re.search(r"://|(?:api[_-]?key|token|password)\s*=|bearer\s", value, re.I):
         return value[:256]
     return None
 
@@ -89,13 +113,13 @@ def check_results(run, category=None, page=1):
     missing = dict.fromkeys(PROBES, 0)
     items, total, matches = [], 0, 0
     start = (page - 1) * PAGE_SIZE
-    for channel, stream, sid, tags, unknown in _rows(run):
+    for channel, stream, sid, tags, unknown in iter_results(run):
         total += 1
         for tag in tags:
             counts[tag] += 1
         for tag in unknown:
             missing[tag] += 1
-        if category not in tags and category not in ("unchecked_" + tag for tag in unknown):
+        if not matches_category(category, tags, unknown):
             continue
         matches += 1
         if start < matches <= start + PAGE_SIZE:
