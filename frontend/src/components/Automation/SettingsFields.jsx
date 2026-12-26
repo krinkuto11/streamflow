@@ -60,7 +60,7 @@ export function RunPolicy({ data, edit, basic }) {
       <div className="space-y-3 border-t pt-4">
         {!basic && <SettingField id="allow-channel-overlap" label="Channel overlap (experimental)" defaultValue={false}
           {...bind('allow_channel_overlap')}
-          hint="Allow independent channels to share spare checking capacity during Full Checks. Turn off to process one channel at a time." />}
+          hint="Allow two independent channels to share spare capacity during Full Checks. Dashboard and Stream Checker → Current Progress show which accounts are measuring each channel. Turn off to process one channel at a time." />}
         {basic && data.allow_channel_overlap && <p className="text-sm">Experimental channel overlap is enabled in Advanced.</p>}
         <SettingField id="maintenance-window-enabled" label="Maintenance window" defaultValue={false} {...bind('maintenance_window_enabled')}
           hint="Pause automatic runs during the same time window each day." />

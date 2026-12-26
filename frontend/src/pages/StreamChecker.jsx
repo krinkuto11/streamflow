@@ -1,8 +1,7 @@
 import { useCompactView } from '@/hooks/use-compact-view.js'
 import { ConfirmClear } from '@/components/stream-checker/CheckerActions.jsx'
 import { DeadStreamsPanel } from '@/components/stream-checker/DeadStreamsPanel.jsx'
-import { ProviderProgress } from '@/components/stream-checker/ProviderCards.jsx'
-import { StreamProgress } from '@/components/stream-checker/StreamProgress.jsx'
+import { CurrentProgress } from '@/components/stream-checker/CurrentProgress.jsx'
 import { NetworkText, useNetworkText } from '@/components/NetworkPrivacy.jsx'
 import { useState, useEffect, useReducer } from 'react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
@@ -26,7 +25,6 @@ import { getCurrentProgressDisplay } from '@/lib/stream-checker-progress-display
 import { streamCheckerConfigReducer } from '@/lib/stream-checker-config.js'
 import { selectParallelCheckProgress } from '@/lib/parallel-check-progress.js'
 import { getHardwareAnalysisPathDisplay, getHardwareOperatorNote, getHardwareRuntimeDeviceLabel } from '@/lib/hardware-status-display.js'
-import { getParallelProgressBadgeText } from '@/lib/provider-progress-display.js'
 import {
   Activity,
   CheckCircle2,
@@ -349,23 +347,12 @@ export default function StreamChecker() {
     statusLabel,
     staleNoticeTitle,
     staleNoticeText,
-    progressRunMode,
-    runProfileName,
-    runProfileSource,
-    qualityProfileName,
-    qualityProfileSource,
-    capacityProfileName,
-    showQualityRules,
-    showCurrentProgress,
   } = currentProgressDisplay
   const completed = status?.queue?.completed || 0
   const failed = status?.queue?.failed || 0
   const queued = status?.queue?.queued || 0
   const totalBatch = queued + inProgress + completed + failed
   const batchProgress = totalBatch > 0 ? ((completed + failed) / totalBatch) * 100 : 0
-  const providerProgress = progress?.provider_progress || []
-  const providerSummary = progress?.provider_summary || {}
-  const parallelProgressBadgeText = getParallelProgressBadgeText(status, providerSummary)
   const connectivityGuardFailed = status?.connectivity_guard?.active_failure === true
   const selectedStartChannel = startChannels.find(channel => String(channel.id) === String(queueStartChannelId))
   const firstStartChannel = startChannels[0]
@@ -648,59 +635,8 @@ export default function StreamChecker() {
           </CardContent>
         </Card>
       )}
-      {showCurrentProgress && (
-        <Card>
-          <CardHeader className="max-md:p-3">
-            <CardTitle>Current Progress</CardTitle>
-            <CardDescription>
-              <NetworkText>{progress.channel_name || 'Processing…'}</NetworkText>
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4 max-md:p-3 max-md:pt-0">
-            <div className="space-y-2">
-              <div className="flex justify-between gap-2 text-sm">
-                <span className="text-muted-foreground"><NetworkText>{progress.step || 'Checking'}</NetworkText></span>
-                <span className="shrink-0 font-medium">{progress.percentage || 0}%</span>
-              </div>
-              <Progress aria-label="Current channel progress" aria-valuenow={progress.percentage || 0}
-                value={progress.percentage || 0} className="h-2" />
-              <p className="text-xs text-muted-foreground"><NetworkText>{progress.step_detail}</NetworkText></p>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 text-sm pb-2 border-b">
-              <Badge variant="outline">{progress.status}</Badge>
-              {progressRunMode && (
-                <Badge variant="secondary">
-                  Run Mode: {progressRunMode}
-                </Badge>
-              )}
-              {runProfileName && (
-                <Badge variant={runProfileSource === 'forced' ? 'default' : 'outline'}>
-                  Run Profile: {privateText(runProfileName)}
-                </Badge>
-              )}
-              {showQualityRules && (
-                <Badge variant={qualityProfileSource === 'forced' ? 'default' : 'outline'}>
-                  Quality Rules: {privateText(qualityProfileName)}
-                </Badge>
-              )}
-              {capacityProfileName && (
-                <Badge variant="outline">
-                  Capacity Profile: {privateText(capacityProfileName)}
-                </Badge>
-              )}
-              {parallelProgressBadgeText && (
-                <Badge variant="secondary">
-                  {parallelProgressBadgeText}
-                </Badge>
-              )}
-            </div>
-
-            <ProviderProgress key={progress.channel_id} providers={providerProgress} summary={providerSummary} compact={compact} />
-            <StreamProgress progress={progress} workerCount={status?.parallel?.max_workers} compact={compact} />
-          </CardContent>
-        </Card>
-      )}
+      <CurrentProgress display={currentProgressDisplay} view={view} status={status}
+        progress={progress} compact={compact} />
 
       {/* Queue Information */}
       {queueSize > 0 && (

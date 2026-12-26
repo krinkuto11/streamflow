@@ -3,6 +3,7 @@
 import logging
 from typing import Any, Callable, NamedTuple
 from datetime import datetime
+from .overlap_progress import active_overlap
 
 logger = logging.getLogger("apps.stream.stream_checker_service")
 
@@ -41,6 +42,7 @@ def create_bitrate_progress(
 ):
     """Bind callbacks to existing run values; no copied state or additional locks."""
     self = service
+    pair = active_overlap(getattr(service, 'sync_batch_state', None), channel_id)
 
     def recheck_bitrate_stream(stream, _initial):
         def check_source(**kwargs):
@@ -77,6 +79,8 @@ def create_bitrate_progress(
 
     def bitrate_recheck_started(initial, index, total):
         stream_id = initial.get('stream_id')
+        if pair:
+            pair.begin_followup('rechecking', [stream_id])
         bitrate_recheck_progress_context['index'] = index
         bitrate_recheck_progress_context['total'] = total
         streams_snapshot = None
@@ -116,6 +120,8 @@ def create_bitrate_progress(
 
     def bitrate_recheck_start_callback(stream, profile=None):
         stream_id = stream.get('id')
+        if pair:
+            pair.start(stream_id, followup=True)
         with stream_statuses_lock:
             if stream_id not in stream_statuses:
                 return
@@ -150,6 +156,8 @@ def create_bitrate_progress(
 
     def bitrate_recheck_defer_callback(stream, reason):
         stream_id = stream.get('id')
+        if pair:
+            pair.defer(stream_id, reason, followup=True)
         with stream_statuses_lock:
             if stream_id not in stream_statuses:
                 return
@@ -265,6 +273,8 @@ def create_bitrate_progress(
         )
 
     def bitrate_recheck_completed(initial, outcome, index, total):
+        if pair:
+            pair.finish(initial.get('stream_id'), followup=True)
         try:
             return apply_bitrate_recheck_completed(
                 initial,

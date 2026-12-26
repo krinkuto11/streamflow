@@ -51,6 +51,10 @@ class RunTimings:
         peak = number(result.get('peak_probe_slots'))
         if peak is not None:
             self._counts['peak_per_channel'] = max(self._counts['peak_per_channel'], peak)
+        for field in ('overlap_admissions', 'overlap_pairs', 'overlap_streams'):
+            value = number(result.get(field))
+            if value is not None:
+                self._counts[field] += value
         for field in ('planned_streams_count', 'retained_streams_count'):
             value = number(result.get(field))
             if value is not None:

@@ -112,6 +112,14 @@ For eligible Full Checks, the **Dashboard** offers **Pause** and **Resume**.
 Stopping a check cancels pending work and cannot be undone. Use the search in
 **Settings** to find a profile or open **System Health** to preview a support report.
 
+On `dev`, **Settings → Advanced → Run Policy → Automation Run Policy → Channel overlap (experimental)**
+lets a free provider account start checking sources from the next channel while
+another account finishes the current one. The option is off by default. Both
+channels share the same worker and provider limits. Open **Stream Checker →
+Current Progress** to see which sources are pending and how many are measuring
+on each channel. See [Full Check maintenance](docs/full-check-maintenance.md)
+for eligibility and how to switch back.
+
 ## Notifications and mobile views on `dev`
 
 Select the **bell** in the sidebar or the phone header to see recent checks,

@@ -14,4 +14,10 @@ Read `GET /api/automation/status` and use the exact `run_status.run_id` as `{"ru
 
 ## Optional overlap
 
-Open **Settings → Run Policy → Channel overlap (experimental)**. The default processes one channel at a time. With overlap enabled, only eligible independent adjacent channels may share spare measurement capacity. The existing stream scheduler still controls reservations, global limits and playback priority. Measurements use the configured duration. Changes are applied per channel. If eligibility cannot be established, work stays serial. Turn the option off before the next Full Check to return to the previous behavior.
+Open **Settings → Advanced → Run Policy → Automation Run Policy → Channel overlap (experimental)**. The default processes one channel at a time. Turn it on before a Full Check to let two adjacent channels with the same automation profile share available measurement slots.
+
+For example, account A finishes its sources on the first channel while account B is still busy. A can use a free slot for the next channel. B finishes its work on the first channel before moving on. Each source keeps its configured measurement duration. The same worker and provider limits apply. Playback has priority. A declined or interrupted early check stays pending for the normal pass.
+
+**Stream Checker → Current Progress** and **Dashboard** show separate totals for the two channels. **Both channels measuring** means each has at least one active probe. Pending sources have yet to start. The detailed table follows the primary channel. Channels remain in order for scoring and saving.
+
+Monitoring sessions, ambiguous logins, protected playback and targeted checks can prevent overlap. Turn the option off before the next Full Check to process channels one at a time again.

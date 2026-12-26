@@ -2,6 +2,7 @@
 
 import logging
 import threading
+from contextlib import nullcontext
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 from apps.core.log_sanitizer import audit_ref as _audit_ref, stream_context
@@ -532,6 +533,8 @@ class CheckerConcurrentChannelMixin:
             # be added to dead_stream_ids. Unchecked streams retain their tracker
             # state unchanged until a future run evaluates them directly.
             checked_stream_id_set = {s['id'] for s in streams_to_check}
+            if channel_pair is not None and channel_pair.handoff is not None and not streams_to_check:
+                channel_pair.handoff.invalidate()
             positions = {sid: index for index, sid in enumerate(assigned_stream_ids)}
             if reuse_check is not None and force_check and (
                 force_check_override is None or owned_force_generation is not None
@@ -555,15 +558,20 @@ class CheckerConcurrentChannelMixin:
             # inventory. Empty or malformed snapshots must stop this channel
             # before the smart scheduler can invoke an analyzer.
             account_limiter = get_account_limiter()
-            if streams_to_check and not self._initialize_provider_probe_account_inventory(
-                udi=udi,
-                limiter=account_limiter,
-                initialize_account_limits=initialize_account_limits,
-                operation_label='Concurrent channel stream probe',
-            ):
-                raise RuntimeError(
-                    'Provider account inventory unavailable for channel probes'
-                )
+            handoff = channel_pair.handoff if channel_pair is not None else None
+            with handoff.authority if handoff else nullcontext():
+                if streams_to_check and not self._initialize_provider_probe_account_inventory(
+                    udi=udi,
+                    limiter=account_limiter,
+                    initialize_account_limits=initialize_account_limits,
+                    operation_label='Concurrent channel stream probe',
+                ):
+                    raise RuntimeError(
+                        'Provider account inventory unavailable for channel probes'
+                    )
+            if handoff is not None:
+                channel_pair.validate(self, udi, channel_id, profile)
+                handoff.apply_limit(global_limit)
 
             # Initialize smart scheduler with account-aware limiting
             smart_scheduler = get_smart_scheduler(global_limit=global_limit) if streams_to_check else None
@@ -908,6 +916,8 @@ class CheckerConcurrentChannelMixin:
             # assembled so the complete score distribution is available.
             # Gated on the per-profile loop_check_enabled flag.
             if loop_check_enabled:
+                if channel_pair is not None:
+                    channel_pair.before_loop_checks(channel_id)
                 analysis_params_lp = self.config.get('stream_analysis', {})
                 loop_streams_snapshot = batch.snapshot()
                 self._run_loop_probes(
@@ -1316,6 +1326,7 @@ class CheckerConcurrentChannelMixin:
                 'planned_streams_count': planned_streams_count,
                 'planned_skipped_count': batch.planned_skipped_count(planned_streams_count, scheduled_results),
                 'peak_probe_slots': batch.peak_probe_slots,
+                **(channel_pair.evidence(channel_id) if channel_pair is not None else {}),
                 **({'stats_saved': False} if not stats_saved else {}),
                 **assignment_counts,
                 'preflight_inspection': inspection_result(inspection_candidates, reordered_ids, dead_stream_ids),

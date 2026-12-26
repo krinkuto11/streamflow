@@ -44,6 +44,7 @@ export const operatorHelpSections = [
     items: [
       'Queued channels wait their turn; higher waiting priority does not interrupt a channel already running.',
       'Check slots full means the checker-side capacity for that account or profile is currently occupied.',
+      'During a Full Check, a channel pair appears in Current Progress and on the Dashboard. Both channels are measuring only when each has a running probe.',
       'Distinct usable provider profiles are independent credentials: finite route limits add to the aggregate, profiles with the same credential target (including default aliases) share capacity, and M3U account Max Streams is only the no-active-profile fallback. Active profiles without a usable route fail closed.',
       'A direct stream check can measure one Dispatcharr stream by stream ID or reference, even before that stream is assigned to a channel.',
       'Viewer-preempted probes are not counted as bad streams and can be checked again later.',
@@ -479,6 +480,16 @@ export const operatorHelpDetailTopics = [
         effect: 'Caps how much channel work a single automatic run can enqueue.',
         useWhen: 'Lower it when providers have tight limits or live viewers need more headroom.',
         risk: 'Too high can keep profiles busy for a long time.',
+      },
+      {
+        name: 'Channel overlap (experimental)',
+        controlType: 'Visible UI setting',
+        defaultValue: 'Off',
+        location: 'Settings -> Advanced -> Run Policy -> Automation Run Policy -> Channel overlap (experimental)',
+        locationTo: '/settings#allow-channel-overlap',
+        effect: 'Allows two independent channels to share spare capacity during Full Checks. Dashboard and Stream Checker -> Current Progress show the running probes by channel and account.',
+        useWhen: 'Compare Running with Waiting and Pending to see whether both channels are measuring. Waiting streams need capacity. Pending streams are queued or deferred. Finished includes failures. Skipped streams are counted separately.',
+        risk: 'A pair can wait for capacity or validation. The provider and stream grids below the pair describe the primary channel only.',
       },
       {
         name: 'Global Concurrent Limit',

@@ -137,14 +137,15 @@ def create_concurrent_progress(
         return updated_status
 
     # Start callback for parallel checker
-    def start_callback(stream, profile=None):
+    def start_callback(stream, profile=None, *, started_at=None):
         stream_id = stream.get('id')
         with stream_statuses_lock:
             if stream_id not in stream_statuses:
                 return
             updated_status = dict(stream_statuses[stream_id])
             updated_status['status'] = 'checking'
-            updated_status['started_at'] = datetime.now().isoformat()
+            started = datetime.now() if started_at is None else datetime.fromtimestamp(started_at)
+            updated_status['started_at'] = started.isoformat()
             self._clear_active_stream_reason(updated_status)
             stream_statuses[stream_id] = apply_reserved_profile_progress(
                 updated_status,

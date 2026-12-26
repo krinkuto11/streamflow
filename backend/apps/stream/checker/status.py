@@ -10,6 +10,7 @@ from apps.stream.stream_check_utils import _stream_analysis_timeout
 from apps.stream.stale_status_snapshot import external_m3u_account_risk, external_message_class
 from apps.core.operation_timing import STREAM_OPERATION_TIMINGS
 from .batch_forecast import wait_reasons, window
+from .overlap_progress import active_overlap
 
 logger = logging.getLogger("apps.stream.stream_checker_service")
 
@@ -443,6 +444,8 @@ class CheckerStatusMixin:
 
         with self.lock:
             sync_state = dict(self.sync_batch_state)
+            tracker = active_overlap(sync_state)
+            active_channels = tracker.snapshot() if tracker and not self.abort_current_check.is_set() else []
             single_channel_check_active = bool(
                 getattr(self, '_single_channel_check_active', False)
             )
@@ -576,13 +579,15 @@ class CheckerStatusMixin:
         sync_active = bool(sync_state.get('active'))
         active = int(queue_status.get('in_progress') or 0)
         queue_status['active_channel_count'] = active
+        queue_status['active_channels'] = active_channels
         queue_status['channel_overlap_enabled'] = bool(sync_active and sync_state.get('channel_overlap_enabled'))
         reasons = set()
-        if active and not progress_stale:
+        if active_channels:
+            for channel in active_channels:
+                reasons.update(channel['wait_reasons'])
+        elif active and not progress_stale:
             if not sync_active or (progress and progress.get('channel_id') == sync_state.get('current_channel')):
                 reasons.update(wait_reasons(progress))
-            if sync_active:
-                reasons.update(sync_state.get('additional_wait_reasons', ()))
         queue_status['wait_reasons'] = sorted(reasons)
         queue_status['eta_window'] = window(queue_status['eta_seconds']) if active or queued_waiting else None
         if sync_active:

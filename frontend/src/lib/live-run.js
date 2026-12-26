@@ -9,6 +9,38 @@ const reasons = {
 }
 
 const count = value => Number.isFinite(value) && value >= 0 ? value : null
+const waitText = values => Array.isArray(values)
+  ? values.filter(key => typeof key === 'string' && Object.hasOwn(reasons, key)).map(key => reasons[key]).join(' · ')
+  : ''
+const validId = id => Number.isSafeInteger(id) && id > 0
+const validCount = n => Number.isSafeInteger(n) && n >= 0
+const counters = ['running', 'waiting', 'pending', 'finished', 'skipped']
+
+// A pair is an ordered snapshot, independent of the cumulative queue totals.
+// Never infer simultaneous checks from queue size, worker limits or the setting.
+function activeChannels(rows) {
+  if (!Array.isArray(rows)) return null
+  if (!rows.length) return []
+  if (rows.length !== 2 || !rows.every(row => validId(row?.channel_id) && validCount(row.total) &&
+      counters.every(key => validCount(row[key])) && counters.reduce((total, key) => total + row[key], 0) === row.total) ||
+      rows[0].channel_id === rows[1].channel_id) return null
+  return rows.map(row => {
+    const accounts = Array.isArray(row.accounts) ? row.accounts.filter(account =>
+      validCount(account?.running) && account.running > 0) : []
+    return {
+      ...row,
+      channel_name: typeof row.channel_name === 'string' ? row.channel_name.trim() : '',
+      wait: waitText(row.wait_reasons),
+      accounts: accounts.reduce((total, account) => total + account.running, 0) === row.running
+        ? accounts.map(account => ({
+          account_id: validId(account.account_id) ? account.account_id : null,
+          name: typeof account.name === 'string' ? account.name.trim() : '',
+          running: account.running,
+        })) : [],
+    }
+  })
+}
+
 const clock = timestamp => new Date(timestamp).toLocaleString(undefined, {
   weekday: 'short', hour: '2-digit', minute: '2-digit',
 })
@@ -73,17 +105,18 @@ export function liveRun(automation, checker, now, stale = false) {
     : measuring && count(progress.total_streams) != null
       ? (count(progress.current_stream) ?? '—') + '/' + progress.total_streams + ' streams this channel'
       : full && count(run.counts?.streams_analyzed) != null ? run.counts.streams_analyzed + ' stream results' : 'Stream count pending'
-  const waits = useQueue && Array.isArray(queue.wait_reasons)
-    ? queue.wait_reasons.filter(reason => Object.hasOwn(reasons, reason)).map(reason => reasons[reason]) : []
   const unavailable = stale || !automation || !checker
   const outdated = unavailable || (checking && (checker?.progress_stale || progress.stale))
+  const overlap = useQueue && Boolean(queue.channel_overlap_enabled ?? run.channel_overlap_enabled)
+  const pairStatus = overlap && full && !outdated && run.state !== 'queued' && !checker?.parallel_checks?.length
+    ? activeChannels(queue.active_channels) : null
   return {
     active: Boolean(full || checking), full: Boolean(full), paused, label,
     unavailable, outdated: Boolean(outdated), checking, measuring, selecting,
-    overlap: useQueue && Boolean(queue.channel_overlap_enabled ?? run.channel_overlap_enabled),
+    overlap, pairStatus,
     channels: channelText, streams: streamText,
     percent: percent == null ? null : Math.max(0, Math.min(100, percent)),
-    wait: waits.join(' · '),
+    wait: useQueue ? waitText(queue.wait_reasons) : '',
     timing: paused ? { remaining: 'Paused' } : useQueue && !outdated ? queueTiming(queue, now) : { remaining: 'ETA unknown' },
   }
 }

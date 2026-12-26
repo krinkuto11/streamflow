@@ -25,6 +25,7 @@ import threading
 import time
 from apps.core.operation_timing import STREAM_OPERATION_TIMINGS
 from apps.stream.probe_admission import ProbeAdmission, SlotSignal, is_internal_capacity_wait
+from apps.stream.spare_probes import SpareProbes, confirmed_spare, source_is_idle
 from apps.core.provider_profile_access import checking_account, checking_accounts, account_access_reason
 import uuid
 from collections import defaultdict, deque
@@ -2614,6 +2615,10 @@ class SmartStreamScheduler:
         provider_wait_timeout: Optional[float] = 300.0,
         capacity_transition_lock: Optional[Any] = None,
         probe_slots: Optional[Any] = None,
+        spare_streams: Optional[List[Dict[str, Any]]] = None,
+        spare_cancel: Optional[Any] = None,
+        spare_release_callback: Optional[Callable] = None,
+        spare_executor: Optional[ThreadPoolExecutor] = None,
         **check_params
     ) -> List[Dict[str, Any]]:
         """
@@ -2640,6 +2645,16 @@ class SmartStreamScheduler:
                 slots from different capacity generations.
             probe_slots: Optional shared semaphore for parallel channel runs.
                 All phases in those runs consume the same global probe budget.
+            spare_streams: Optional eligible sources of the following channel.
+                These get one nonblocking admission attempt while primary probes
+                are active. Only confirmed results are published and returned.
+                Progress counts for the two sets of streams are independent.
+            spare_cancel: Event-like object to withdraw spare probes only.
+            spare_release_callback: Undo a spare start without publishing a result.
+            spare_executor: Optional caller-owned executor for spare work only.
+                Requires shared probe_slots. The caller joins this executor and
+                receives spare results exclusively through progress_callback,
+                which can run after this method returns its primary results.
             **check_params: Additional parameters for check_function
             
         Returns:
@@ -2648,6 +2663,8 @@ class SmartStreamScheduler:
         if not streams:
             logger.info("No streams to check")
             return []
+        if spare_streams and spare_executor is not None and probe_slots is None:
+            raise ValueError('spare_executor requires shared probe_slots')
         
         total_streams = len(streams)
         logger.info(f"Starting smart parallel check of {total_streams} streams")
@@ -2681,6 +2698,24 @@ class SmartStreamScheduler:
         completed_count = 0
         lock = threading.Lock()
 
+        spare_groups = defaultdict(deque)
+        spares = None
+        if spare_streams and self.global_limit > 1:
+            seen = {_strict_positive_id(stream.get('id')) for stream in streams}
+            for stream in spare_streams:
+                account_id = _strict_positive_id(_get_stream_m3u_account_id(stream))
+                stream_id = _strict_positive_id(stream.get('id')) if account_id else None
+                if stream_id and stream_id not in seen:
+                    seen.add(stream_id)
+                    spare_groups[account_id].append(stream)
+            if spare_groups:
+                if capacity_transition_lock is None:
+                    capacity_transition_lock = threading.RLock()
+                spares = SpareProbes(
+                    account_groups, spare_groups, self.global_limit, stagger_delay,
+                    abort_event, spare_cancel,
+                )
+
         def capacity_transition_context():
             return (
                 capacity_transition_lock
@@ -2692,7 +2727,7 @@ class SmartStreamScheduler:
         # the scheduling thread from reaching later streams on providers with free
         # capacity. The semaphore below enforces the real global FFmpeg probe limit.
         worker_count = min(
-            total_streams,
+            total_streams + (spares.total if spares and spare_executor is None else 0),
             max(self.global_limit * 2, self.global_limit + len(account_groups), 16),
             64,
         )
@@ -2707,13 +2742,14 @@ class SmartStreamScheduler:
         # Only admission to a real probe triggers notifications on release.
         # Failed tentative reservations would otherwise wake one another.
         global_signal = SlotSignal()
-        account_signals = {account_id: SlotSignal() for account_id in account_groups}
+        account_signals = {account_id: SlotSignal() for account_id in account_groups.keys() | spare_groups.keys()}
         with ThreadPoolExecutor(max_workers=worker_count) as executor:
             futures: Dict[Future, Dict[str, Any]] = {}
             
-            def submit_stream_check(stream: Dict[str, Any]):
+            def submit_stream_check(stream: Dict[str, Any], *, spare=False):
                 """Submit a stream check with provider-aware limit enforcement."""
                 account_id = _get_stream_m3u_account_id(stream)
+                detached = spare and spare_executor is not None
 
                 def provider_wait_result(reason_detail: str) -> Dict[str, Any]:
                     cached_stats = {}
@@ -2761,9 +2797,13 @@ class SmartStreamScheduler:
                     last_reason = None
                     preemption_token = object()
                     preemption_claimed = False
+                    primary_live = threading.Event() if spares and not spare else None
+                    spare_published = spare_started = False
 
                     def release_current_reservation():
                         nonlocal acquired_global, acquired_profile, acquired_stream_url, acquired_account
+                        if primary_live is not None and acquired_global:
+                            spares.primary_released(primary_live)
                         if acquired_profile:
                             self.account_limiter.release_profile(acquired_profile)
                             acquired_profile = None
@@ -2792,16 +2832,23 @@ class SmartStreamScheduler:
                         """Atomically reserve capacity and publish the matching start row."""
                         nonlocal acquired_account, acquired_profile
                         nonlocal acquired_stream_url, acquired_global
+                        nonlocal spare_published, spare_started
 
                         with capacity_transition_context():
                             if abort_event and abort_event.is_set():
                                 return False, 'aborted', None
+                            if spare:
+                                if (not spares.try_once(account_id, self.account_limiter.get_available_slots)
+                                        or not source_is_idle(self.account_limiter.udi_manager, stream['id'])):
+                                    return False, 'aborted', None
 
                             acquired_account, start_reason = self.account_limiter.acquire(
                                 account_id,
                                 timeout=0,
                             )
                             if not acquired_account:
+                                if spare:
+                                    return False, start_reason, None
                                 # A full account never reaches profile selection.
                                 # Avoid waiting through the provider timeout for
                                 # a source that is already being served.
@@ -2832,7 +2879,7 @@ class SmartStreamScheduler:
                                 release_current_reservation()
                                 return False, 'global_worker_limit', None
 
-                            if abort_event and abort_event.is_set():
+                            if (abort_event and abort_event.is_set()) or (spare and not spares.can_start(account_id)):
                                 release_current_reservation()
                                 return False, 'aborted', None
 
@@ -2845,12 +2892,13 @@ class SmartStreamScheduler:
                                 return (
                                     False,
                                     'profile_url_incompatible',
-                                    provider_wait_result('profile_url_incompatible'),
+                                    None if spare else provider_wait_result('profile_url_incompatible'),
                                 )
 
                             if start_callback:
                                 try:
                                     with lock:
+                                        spare_published = spare
                                         start_callback(stream, acquired_profile)
                                 except Exception as e:
                                     logger.error(
@@ -2860,9 +2908,17 @@ class SmartStreamScheduler:
                                     )
                                     raise
 
-                            if abort_event and abort_event.is_set():
-                                release_current_reservation()
+                            if (abort_event and abort_event.is_set()) or (spare and not spares.can_start(account_id)):
+                                # A published spare is released together with its tracker
+                                # entry in finalize_completion under the transition lock.
+                                if not spare:
+                                    release_current_reservation()
                                 return False, 'aborted', None
+                            if spare:
+                                spare_started = True
+                                spares.spare_started(account_id)
+                            elif primary_live is not None:
+                                spares.primary_started(primary_live)
                             return True, None, None
 
                     def finalize_completion(admission):
@@ -2870,13 +2926,19 @@ class SmartStreamScheduler:
                         nonlocal completed_count
 
                         with capacity_transition_context():
+                            withdrawn = preemption_claimed
                             release_current_reservation()
                             release_current_preemption_claim()
+                            if spare:
+                                spares.spare_finished(account_id, spare_started)
+                            elif spares:
+                                spares.primary_finished(account_id)
 
                             completion_result = result
                             if completion_result is not None and (
                                 not isinstance(completion_result, dict)
                                 or completion_result.get('stream_id') != stream['id']
+                                or (spare and _strict_positive_id(completion_result.get('stream_id')) is None)
                             ):
                                 logger.error(
                                     "Stream analysis worker returned an invalid result (%s) "
@@ -2889,10 +2951,18 @@ class SmartStreamScheduler:
                                     stream['id'],
                                 )
                                 completion_result = None
+                            if spare and (
+                                not spare_started or withdrawn or spares.cancelled()
+                                or not confirmed_spare(completion_result)
+                            ):
+                                if (spare_published or spare_started) and spare_release_callback:
+                                    with lock:
+                                        spare_release_callback(stream)
+                                return
+
+                            total = spares.total if spare else total_streams
                             with lock:
-                                if completion_result is not None:
-                                    results.append(completion_result)
-                                elif not (abort_event and abort_event.is_set()):
+                                if completion_result is None and not (abort_event and abort_event.is_set()):
                                     completion_result = {
                                         'stream_id': stream['id'],
                                         'stream_name': stream.get('name', 'Unknown'),
@@ -2913,14 +2983,17 @@ class SmartStreamScheduler:
                                             ),
                                         },
                                     }
+                                if completion_result is not None and not detached:
                                     results.append(completion_result)
 
-                                if completion_result is not None:
+                                if spare:
+                                    spares.completed += 1
+                                elif completion_result is not None:
                                     completed_count += 1
-                                current_completed = completed_count
+                                current_completed = spares.completed if spare else completed_count
 
                             logger.debug(
-                                f"Completed {current_completed}/{total_streams}: "
+                                f"Completed {current_completed}/{total}: "
                                 f"Stream {stream['id']} - {stream.get('name', 'Unknown')}"
                             )
 
@@ -2928,7 +3001,7 @@ class SmartStreamScheduler:
                                 try:
                                     progress_callback(
                                         current_completed,
-                                        total_streams,
+                                        total,
                                         completion_result,
                                     )
                                 except Exception as e:
@@ -2952,7 +3025,7 @@ class SmartStreamScheduler:
 
                         def preempt_check() -> bool:
                             nonlocal preempt_logged, preemption_claimed
-                            if attempt_token is not preemption_token:
+                            if attempt_token is not preemption_token or (spare and spares.cancelled()):
                                 return True
                             should_preempt = self.account_limiter.should_preempt_profile_for_viewer(
                                 attempt_profile,
@@ -2971,6 +3044,12 @@ class SmartStreamScheduler:
                             runtime_params['preempt_check'] = preempt_check
                         timing.start_probe()
                         with STREAM_OPERATION_TIMINGS.measure('analysis'):
+                            if detached:
+                                # An admitted worker may have been descheduled just
+                                # before entering the analyzer. Never start it late.
+                                with capacity_transition_context():
+                                    if not spares.primary_is_measuring() or spares.cancelled():
+                                        return None
                             return check_function(
                                 stream_url=acquired_stream_url,
                                 stream_id=stream['id'],
@@ -2988,6 +3067,8 @@ class SmartStreamScheduler:
                             }
                             attempt_started = time.monotonic()
                             started, reason, immediate_result = try_start_probe()
+                            if spare and not started:
+                                return None
                             if immediate_result is not None:
                                 result = immediate_result
                                 return result
@@ -2995,7 +3076,13 @@ class SmartStreamScheduler:
                                 return None
                             if started:
                                 last_reason = None
-                                result = run_probe()
+                                try:
+                                    result = run_probe()
+                                finally:
+                                    if primary_live is not None:
+                                        # A measurement can finish during a spare reservation,
+                                        # before this worker can reacquire the transition lock.
+                                        primary_live.clear()
                                 if not isinstance(result, dict):
                                     return result
                                 # Resolved credentials never leave the worker.
@@ -3003,6 +3090,8 @@ class SmartStreamScheduler:
                                 if not result.get('preempted'):
                                     return result
                                 result = None
+                                if spare:
+                                    return None
                                 wait_reason = 'viewer_preempted'
                                 attempt_started = timing.interrupted()
                                 with capacity_transition_context():
@@ -3044,9 +3133,17 @@ class SmartStreamScheduler:
                                 result['provider_check'] = {**result['provider_check'], **admission}
                         finalize_completion(admission)
 
-                # Submit to executor
-                future = executor.submit(wrapped_check)
-                return future
+                if detached:
+                    def run_detached():
+                        # The caller only consumes callbacks, not this future.
+                        # wrapped_check releases every reservation in its finally.
+                        try:
+                            wrapped_check()
+                        except Exception as exc:
+                            logger.warning("Spare probe failed (%s)", type(exc).__name__)
+
+                    return spare_executor.submit(run_detached)
+                return executor.submit(wrapped_check)
 
             # Submit all streams with stagger delay — runs concurrently with
             # wrapped_check completions since progress now fires from worker threads
@@ -3070,7 +3167,23 @@ class SmartStreamScheduler:
                         futures[future_or_result] = stream
                         logger.debug(f"Submitted stream {stream['id']} for checking")
 
-            # Wait for all submitted futures to complete.
+            if spares:
+                # All primary submissions (including their stagger) come first.
+                # No worker or semaphore slot is reserved for pending candidates.
+                while (stream := spares.next_candidate(capacity_transition_lock)) is not None:
+                    try:
+                        future = submit_stream_check(stream, spare=True)
+                    except RuntimeError:
+                        if spare_executor is None:
+                            raise
+                        # The owner may be shutting down during cancellation.
+                        # Leave all unsubmitted streams to the regular pass.
+                        logger.warning("Spare executor unavailable. Ending early admission.")
+                        break
+                    if spare_executor is None:
+                        futures[future] = stream
+
+            # Wait only for this scheduler's locally owned futures.
             # Progress callbacks already fired from worker threads — this loop
             # only needs to catch exceptions from futures that errored.
             from concurrent.futures import as_completed

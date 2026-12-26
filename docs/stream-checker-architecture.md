@@ -25,6 +25,9 @@ queue-entry tokens, batch/progress generations, and lock ordering.
 | `batch.py` | Synchronous multi-channel execution and result counts |
 | `batch_forecast.py` | Remaining work, observed pace and live capacity reasons |
 | `channel_overlap.py` | Optional sharing of initial probe slots by adjacent Full Check channels |
+| `spare_capacity.py`, `../spare_probes.py` | Validate account routes and admit one wave of work on released slots |
+| `overlap_progress.py` | Track both channels during a shared round and count concurrent analyzer calls |
+| `probe_handoff.py` | Carry active probes into the next channel under the same reservation and worker budget |
 | `single_channel.py` | Direct channel refresh/matching/check orchestration |
 | `single_stream.py` | Direct capacity-limited stream checks |
 | `concurrent_channel.py` | Parallel channel orchestration |
@@ -119,18 +122,24 @@ The existing `progress` field remains available for older consumers.
 
 ## Full Check measurement and estimates
 
-**Settings → Run Policy → Automation Run Policy → Channel overlap (experimental)**
+**Settings → Advanced → Run Policy → Automation Run Policy → Channel overlap (experimental)**
 is off by default. It allows just the next channel to join the same initial
 probe round. To return to processing one channel at a time, turn it off for
 the next run. This setting leaves the existing within-channel concurrency
 and all measurement durations intact.
 
-Both channels must use the same explicit automation profile and fit completely
-in the configured worker budget. Both need fresh assignments, distinct
-sources and independently identified provider accounts and logins with free
-finite slots. Multi-route or rewritten credentials, ambiguous URLs, monitoring
-sessions, active playback, targeted checks and scheduled grace checks keep
-the ordinary serial path. The shared scheduler still reserves every probe
+Both channels need the same explicit automation profile, fresh assignments
+and distinct sources. Independent channels with verified default routes can
+share a complete round if both fit in the worker budget. When they share a
+provider account, a single wave of sources from the following channel can
+use that account after its primary work finishes, while at least one other
+primary probe is running. The scheduler reserves room for all outstanding
+primary work. Each available profile must resolve to a distinct login and
+capacity must be finite. Declined or preempted sources remain eligible for
+the normal pass. A changed provider policy discards speculative results.
+
+Ambiguous routes, monitoring sessions, active playback, targeted checks and
+scheduled grace checks keep the ordinary serial path. The shared scheduler still reserves every probe
 and yields to viewers. Only initial probes overlap. Retries for missing
 bitrate, loop checks, scoring, assignment writes and checkpoints stay in
 channel order. A pause drains the admitted channel or pair and releases its
@@ -150,8 +159,16 @@ The `queue` section of `GET /api/stream-checker/status` exposes the following.
 | `eta_seconds`, `eta_window` | Remaining seconds and a heuristic range with `min_seconds`, `max_seconds` and `confidence`. The range is null for idle or unknown work. |
 | `wait_reasons` | Live capacity deferrals grouped into `provider_capacity`, `viewers` and `global_limit`. An empty list means no confirmed reason. |
 | `channel_overlap_enabled`, `active_channel_count` | Whether overlap is allowed for this batch and how many channels are currently in progress. |
+| `active_channels` | During a shared round, primary then following channel, with ID, display name, phase, totals, pending, running, waiting, finished, skipped, wait reasons and active accounts. Otherwise empty. |
 | `total_streams_count`, `processed_streams_count` | Assignments at synchronous batch start and the share in finished channels, including skips. A resumed batch counts only the remaining channels. |
 | `analyzed_streams_count` | Initial measurements reported by finished channels, including sources later filtered by ranking. Excludes cache hits, skips and repeat attempts. |
+
+In saved Full Check reports, `check_timings.counts` can include
+`overlap_admissions` (pairs admitted), `overlap_pairs` (pairs with simultaneous
+analyzer calls) and `overlap_streams` (second-channel results from shared rounds).
+The first channel records admissions and simultaneous calls. The second
+records the results carried over. Its other probes may begin while those
+measurements finish, under the same provider and global limits.
 
 The initial estimate uses the existing duration and timeout calculation.
 Completed channels inform an exponentially smoothed pace grouped by profile,

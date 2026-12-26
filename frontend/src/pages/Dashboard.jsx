@@ -1,4 +1,4 @@
-import { NetworkText } from '@/components/NetworkPrivacy.jsx'
+import { NetworkText, useNetworkText } from '@/components/NetworkPrivacy.jsx'
 import { useState, useEffect, useRef } from 'react'
 import { Link } from 'react-router-dom'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
@@ -122,6 +122,7 @@ const formatShadowEvent = (eventType) => {
 }
 
 export default function Dashboard() {
+  const privateText = useNetworkText()
   const { status, streamCheckerStatus, loading, refresh: loadStatus, now: dashboardNow, view } = useRunStatus()
   usePageSettingTarget(!loading)
   const [health, setHealth] = useState(null)
@@ -305,7 +306,7 @@ export default function Dashboard() {
       toast({
         title: "Success",
         description: periodId
-          ? `Automation cycle for "${periods.find(p => p.id === periodId)?.name}" triggered successfully`
+          ? `Automation cycle for "${privateText(periods.find(p => p.id === periodId)?.name)}" triggered successfully`
           : "Full automation cycle triggered successfully"
       })
       await loadStatus()
@@ -659,7 +660,7 @@ export default function Dashboard() {
     completed,
     runCounts,
   }).filter(metric => !['good', 'dead', 'blank', 'freeze'].includes(metric.key))
-  const currentCheckingChannelName = !view.outdated && isProcessing && streamProgress?.channel_name
+  const currentCheckingChannelName = !view.outdated && !view.paused && !view.pairStatus?.length && isProcessing && streamProgress?.channel_name
     ? String(streamProgress.channel_name)
     : ''
   const syncStatus = udiStats?.syncStatus
@@ -757,7 +758,7 @@ export default function Dashboard() {
                     <DropdownMenuLabel className="text-xs text-muted-foreground">Specific periods</DropdownMenuLabel>
                     {periods.map(period => (
                       <DropdownMenuItem className="min-h-11 wrap-break-word" key={period.id} onClick={() => handleRunAutomation(period.id)}>
-                        {period.name}
+                        {privateText(period.name)}
                       </DropdownMenuItem>
                     ))}
                   </>
@@ -853,18 +854,17 @@ export default function Dashboard() {
 
             <div>
               <div className="mb-2 flex items-center justify-between gap-3 text-sm">
-                <span className="text-muted-foreground">{view.measuring || view.selecting ? view.channels : runProgressDetail}</span>
+                <span className="min-w-0 text-muted-foreground wrap-anywhere">{view.measuring || view.selecting ? view.channels : privateText(runProgressDetail)}</span>
                 <span className="text-muted-foreground">{runProgressPercent == null ? 'Progress unknown' : Math.round(runProgressPercent) + '%'}</span>
               </div>
               {runProgressPercent != null && <Progress value={runProgressPercent} className="h-2" aria-label="Run progress" />}
               {currentCheckingChannelName && (
                 <div
                   className="mt-2 flex min-w-0 items-center gap-2 rounded-md border border-border/60 bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
-                  title={currentCheckingChannelName}
                 >
                   <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-primary" />
                   <span className="shrink-0 font-medium text-foreground/80">Checking now</span>
-                  <span className="min-w-0 truncate">{currentCheckingChannelName}</span>
+                  <span className="min-w-0 wrap-anywhere"><NetworkText>{currentCheckingChannelName}</NetworkText></span>
                 </div>
               )}
             </div>
@@ -879,7 +879,7 @@ export default function Dashboard() {
                   {schedulerRetryPeriods.map((retry) => (
                     <div key={retry.period_id} className="flex flex-wrap gap-x-2 gap-y-1">
                       <span className="font-medium text-foreground">
-                        {retry.period_name || `Period ${retry.period_id}`}
+                        {privateText(retry.period_name) || `Period ${retry.period_id}`}
                       </span>
                       <span>{retry.pending_channels} channel(s) pending</span>
                       <span>
@@ -1017,7 +1017,7 @@ export default function Dashboard() {
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <div className="truncate text-sm font-medium">{channel.channel_name || 'Unknown Channel'}</div>
+                      <div className="truncate text-sm font-medium"><NetworkText>{channel.channel_name || 'Unknown Channel'}</NetworkText></div>
                       <div className="text-xs text-muted-foreground">
                         {getViewerActivityDetailLabel(channel)}
                         {formatStreamRef(channel.stream_id)}
@@ -1283,7 +1283,7 @@ export default function Dashboard() {
                       )}
                     </div>
                     <Switch
-                      aria-label={`Include ${playlist.name} in automation`}
+                      aria-label={`Include ${privateText(playlist.name)} in automation`}
                       checked={isEnabled}
                       onCheckedChange={() => handleTogglePlaylist(playlist.id, isEnabled)}
                       disabled={togglingPlaylist === playlist.id}

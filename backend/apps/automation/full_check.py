@@ -91,6 +91,7 @@ _NUMBERS = set("""
     viewer_preempted provider_usage_unavailable provider_profile_not_allowed provider_permissions_unverified
     silent_audio_confirmation_count silent_audio_confirmations silent_audio_track_count
     planned_skipped_count peak_probe_slots planned_streams_count retained_streams_count account_id
+    overlap_admissions overlap_pairs overlap_streams
     recheck_wait_s recheck_preemptions recheck_queue_s recheck_analysis_s recheck_preempted_s
 """.split())
 _FLAGS = set("""

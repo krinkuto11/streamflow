@@ -80,6 +80,7 @@ class CheckerLoopProbesMixin:
         )
 
         from .ranking import loop_candidates, penalize_loop
+        from .overlap_progress import active_overlap
 
         # Initialise loop fields on every stream so callers can always read them
         for s in analyzed_streams:
@@ -145,6 +146,9 @@ class CheckerLoopProbesMixin:
 
         # Mark eligible streams as 'probing' and stamp started_at
         eligible_ids = {s.get('stream_id') for s in eligible}
+        pair = active_overlap(getattr(self, 'sync_batch_state', None), channel_id)
+        if pair:
+            pair.begin_followup('loop_testing', eligible_ids)
         probe_start = datetime.now().isoformat()
         for sid, entry in probe_detail.items():
             if sid in eligible_ids:
@@ -169,6 +173,8 @@ class CheckerLoopProbesMixin:
         def finish_probe(stream: dict, completion_status: str) -> None:
             """Finalize one eligible item so no Progress row remains probing."""
             stream_id = stream.get('stream_id')
+            if pair:
+                pair.finish(stream_id, followup=True)
             stream_name = stream.get('stream_name', 'Unknown')
             stream_audit_ref = stream_ref(stream_id, stream.get('stream_url', ''))
             with results_lock:
@@ -195,7 +201,7 @@ class CheckerLoopProbesMixin:
                     f"[loop-probe] Completed {completed[0]}/{total}: {stream_audit_ref}"
                 )
 
-        def acquire_account_with_abort(account_id: Optional[int]) -> tuple[bool, str]:
+        def acquire_account_with_abort(account_id: Optional[int], stream_id) -> tuple[bool, str]:
             """Poll account capacity for up to 60s while honoring manual abort."""
             deadline = time.monotonic() + 60.0
             last_reason = 'timeout'
@@ -205,6 +211,8 @@ class CheckerLoopProbesMixin:
                 acquired, reason = account_limiter.acquire(account_id, timeout=0)
                 if acquired:
                     return True, reason
+                if pair:
+                    pair.defer(stream_id, reason, followup=True)
                 last_reason = reason
                 if shared_probe_slots is not None and SmartStreamScheduler._is_internal_capacity_wait(
                     SmartStreamScheduler._normalize_wait_reason(reason)
@@ -274,7 +282,7 @@ class CheckerLoopProbesMixin:
             # Timeout of 60s: if the account is saturated (e.g. live viewers
             # consuming all slots) we skip rather than block indefinitely.
             try:
-                acquired_account, reason = acquire_account_with_abort(account_id)
+                acquired_account, reason = acquire_account_with_abort(account_id, stream_id)
             except Exception as e:
                 logger.error(f"[loop-probe:{tag}] Account reservation failed: {e}")
                 finish_probe(stream, 'error')
@@ -321,7 +329,7 @@ class CheckerLoopProbesMixin:
                     if abort_event.wait(0.25):
                         completion_status = 'aborted'
                         return
-                    acquired_account, reason = acquire_account_with_abort(account_id)
+                    acquired_account, reason = acquire_account_with_abort(account_id, stream_id)
                     if not acquired_account:
                         completion_status = 'aborted' if reason == 'aborted' else 'skipped'
                         return
@@ -370,6 +378,8 @@ class CheckerLoopProbesMixin:
                     f"[loop-probe:{tag}] Probing stream "
                     f"(score: {score:.2f})"
                 )
+                if pair:
+                    pair.start(stream_id, followup=True)
                 loop_detected, loop_duration, _frames = _probe_stream_for_loops(
                     url=probe_url,
                     stream_tag=tag,
