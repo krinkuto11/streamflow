@@ -82,6 +82,7 @@ from apps.api.regex_handlers import (
     upsert_group_regex_config_response,
 )
 from apps.api.automation_handlers import (
+    maintenance_response,
     assign_automation_profile_channel_response,
     assign_automation_profile_channels_response,
     assign_automation_profile_group_response,
@@ -2168,6 +2169,14 @@ def start_automation_service_api():
 def stop_automation_service_api():
     """Stop the automation background service."""
     return stop_automation_service_api_response(get_automation_manager=get_automation_manager)
+
+
+@app.route('/api/automation/pause-run', methods=['POST'], defaults={'action': 'pause'})
+@app.route('/api/automation/resume-run', methods=['POST'], defaults={'action': 'resume'})
+@app.route('/api/automation/discard-run', methods=['POST'], defaults={'action': 'discard'})
+def change_full_check_state(action):
+    return maintenance_response(action=action, payload=request.get_json(silent=True),
+                                get_automation_manager=get_automation_manager)
 
 
 @app.route('/api/automation/abort-run', methods=['POST'])
