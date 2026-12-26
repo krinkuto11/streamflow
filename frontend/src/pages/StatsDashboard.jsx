@@ -1,4 +1,9 @@
-import React, { useCallback, useState } from 'react'
+import { useCallback, useState } from 'react'
+import { useInRouterContext, useNavigate, useSearchParams } from 'react-router-dom'
+import { useNetworkText } from '@/components/NetworkPrivacy.jsx'
+import { analyticsTab, changeFilters, runLocation } from '@/lib/analytics.js'
+import ProviderAnalytics from '@/components/analytics/ProviderAnalytics.jsx'
+import { ChannelAnalytics } from '@/components/analytics/ChannelAnalytics.jsx'
 import { Button } from '@/components/ui/button.jsx'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs.jsx'
@@ -42,19 +47,37 @@ function AnalyticsPanel({ request, subject, children }) {
   return children
 }
 
+
 export default function StatsDashboard() {
-  const [days, setDays] = useState('7')
-  const [providerMetric, setProviderMetric] = useState('quality')
-  const [selectedChannel, setSelectedChannel] = useState('')
-  const overview = useAnalyticsRows(`/telemetry/global?days=${days}`)
-  const providers = useAnalyticsRows(`/telemetry/providers?days=${days}`)
-  const channels = useAnalyticsRows('/telemetry/channels/list')
-  const history = useAnalyticsRows(selectedChannel
+  const [params, setParams] = useState(() => new URLSearchParams())
+  return useInRouterContext() ? <AnalyticsRoute /> : <Analytics params={params} setParams={setParams} />
+}
+
+function AnalyticsRoute() {
+  const [params, setParams] = useSearchParams()
+  const navigate = useNavigate()
+  return <Analytics params={params} setParams={setParams} openRun={id => navigate(runLocation(id))} />
+}
+
+function Analytics({ params, setParams, openRun }) {
+  const tab = analyticsTab(params)
+  const update = patch => setParams(changeFilters(params, patch))
+  const ranges = tab === 'providers'
+    ? [{ value: '7', label: 'Last 7 days' }, { value: '30', label: 'Last 30 days' }]
+    : TELEMETRY_DATE_RANGES
+  const days = ranges.find(item => item.value === params.get('days'))?.value || '7'
+  const selectedChannel = params.get('channel_id') || ''
+  const overview = useAnalyticsRows(tab === 'overview' ? `/telemetry/global?days=${days}` : null)
+  const channels = useAnalyticsRows(tab === 'channels' ? '/telemetry/channels/list' : null)
+  const history = useAnalyticsRows(tab === 'channels' && selectedChannel
     ? `/telemetry/channels/${encodeURIComponent(selectedChannel)}?days=${days}` : null)
-  const globalData = overview.data ?? []
-  const providerData = providers.data ?? []
-  const channelsList = channels.data ?? []
-  const channelHistory = history.data ?? []
+  // Only saved checks have stream drill-downs. Other activity remains in Changelog.
+  const globalData = (overview.data ?? []).filter(row =>
+    ['automation_run', 'batch_stream_check', 'single_channel_check'].includes(row.run_type))
+  const pickRun = event => {
+    const row = globalData[event?.activeTooltipIndex]
+    if (row?.id) openRun(row.id)
+  }
 
   return (
     <div className="space-y-6 animate-in fade-in duration-500">
@@ -65,14 +88,14 @@ export default function StatsDashboard() {
           </h1>
           <p className="text-muted-foreground mt-1">Telemetry, health, and performance of automation jobs.</p>
         </div>
-        
+
         <div className="flex items-center gap-4">
-          <Select value={days} onValueChange={setDays}>
+          <Select value={days} onValueChange={value => update({ days: value })}>
             <SelectTrigger id="history-range" aria-label="Analytics date range" className="w-[180px]">
               <SelectValue placeholder="Date Range" />
             </SelectTrigger>
             <SelectContent>
-              {TELEMETRY_DATE_RANGES.map((range) => (
+              {ranges.map((range) => (
                 <SelectItem key={range.value} value={range.value}>{range.label}</SelectItem>
               ))}
             </SelectContent>
@@ -80,7 +103,7 @@ export default function StatsDashboard() {
         </div>
       </div>
 
-      <Tabs defaultValue="overview" className="w-full">
+      <Tabs value={tab} onValueChange={value => update({ tab: value })} className="w-full">
         <TabsList className="grid w-full grid-cols-3 max-w-md bg-muted/50 p-1">
           <TabsTrigger value="overview" className="data-[state=active]:bg-background data-[state=active]:shadow-xs transition-all">Overview</TabsTrigger>
           <TabsTrigger value="providers" className="data-[state=active]:bg-background data-[state=active]:shadow-xs transition-all">Providers</TabsTrigger>
@@ -88,16 +111,16 @@ export default function StatsDashboard() {
         </TabsList>
 
         <TabsContent value="overview" className="mt-6 space-y-6">
-          <AnalyticsPanel request={overview} subject="overview data">
+          <AnalyticsPanel request={{ ...overview, data: globalData }} subject={days === '1' ? 'checks for the last 24 hours' : 'checks for the last seven days'}>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               <Card className="border-none shadow-md bg-card/50 backdrop-blur-xs">
                 <CardHeader>
                   <CardTitle>Execution Duration</CardTitle>
-                  <CardDescription>Automated script runtimes over {days} days</CardDescription>
+                  <CardDescription>Select a point to open its saved run.</CardDescription>
                 </CardHeader>
                 <CardContent className="h-[300px]">
                   <ResponsiveContainer width="100%" height="100%">
-                    <LineChart data={globalData}>
+                    <LineChart data={globalData} className="cursor-pointer" onClick={pickRun}>
                       <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
                       <XAxis dataKey="timeLabel" tick={{fontSize: 12}} />
                       <YAxis label={{ value: 'Seconds', angle: -90, position: 'insideLeft' }} />
@@ -112,11 +135,11 @@ export default function StatsDashboard() {
               <Card className="border-none shadow-md bg-card/50 backdrop-blur-xs">
                 <CardHeader>
                   <CardTitle>Stream Churn Over Time</CardTitle>
-                  <CardDescription>Global dead vs total channels processed</CardDescription>
+                  <CardDescription>Recorded failures and streams processed by run.</CardDescription>
                 </CardHeader>
                 <CardContent className="h-[300px]">
                   <ResponsiveContainer width="100%" height="100%">
-                    <LineChart data={globalData}>
+                    <LineChart data={globalData} className="cursor-pointer" onClick={pickRun}>
                       <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
                       <XAxis dataKey="timeLabel" tick={{fontSize: 12}} />
                       <YAxis />
@@ -129,172 +152,126 @@ export default function StatsDashboard() {
                 </CardContent>
               </Card>
             </div>
+            <label className="flex flex-wrap items-center gap-2 text-sm">Open a saved run
+              <select className="min-w-0 max-w-full rounded-md border bg-background p-2" value=""
+                onChange={event => event.target.value && openRun(event.target.value)}>
+                <option value="">Select a run</option>
+                {[...globalData].reverse().slice(0, 100).map(row =>
+                  <option key={row.id} value={row.id}>{row.timeLabel} · #{row.id} · {row.global_dead_count} failed</option>)}
+              </select>
+            </label>
           </AnalyticsPanel>
         </TabsContent>
 
         <TabsContent value="providers" className="mt-6 space-y-6">
-          <AnalyticsPanel request={providers} subject="provider analytics">
-            <Card className="border-none shadow-md bg-card/50 backdrop-blur-xs">
-              <CardHeader>
-                <CardTitle>Provider Health & Availability</CardTitle>
-                <CardDescription>Available vs dead streams mapped to provider accounts</CardDescription>
-              </CardHeader>
-              <CardContent className="h-[400px]">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={providerData} margin={{ top: 20, right: 30, left: 20, bottom: 5 }}>
-                    <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                    <XAxis dataKey="provider_name" />
-                    <YAxis />
-                    <RechartsTooltip contentStyle={{borderRadius: '8px', border: 'none', boxShadow: '0 4px 12px rgba(0,0,0,0.1)'}} />
-                    <Legend />
-                    <Bar dataKey="total_streams" name="Total Streams" fill="#4f46e5" radius={[4, 4, 0, 0]} animationDuration={1000} />
-                    <Bar dataKey="dead_streams" name="Dead Streams" fill="#ef4444" radius={[4, 4, 0, 0]} animationDuration={1000} />
-                  </BarChart>
-                </ResponsiveContainer>
-              </CardContent>
-            </Card>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              <Card className="border-none shadow-md bg-card/50 backdrop-blur-xs">
-                <CardHeader className="flex flex-row items-center justify-between">
-                  <div>
-                    <CardTitle>{providerMetric === 'quality' ? 'Average Quality Score' : 'Resolution Distribution'}</CardTitle>
-                    <CardDescription>
-                      {providerMetric === 'quality' ? 'Calculated quality index per provider' : 'Count of streams by resolution class'}
-                    </CardDescription>
-                  </div>
-                  <Tabs value={providerMetric} onValueChange={setProviderMetric} className="w-[180px]">
-                    <TabsList className="grid w-full grid-cols-2">
-                      <TabsTrigger value="quality">Quality</TabsTrigger>
-                      <TabsTrigger value="resolution">Res</TabsTrigger>
-                    </TabsList>
-                  </Tabs>
-                </CardHeader>
-                <CardContent className="h-[300px]">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart layout="vertical" data={providerData} margin={{ top: 5, right: 30, left: 50, bottom: 5 }}>
-                      <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                      <XAxis type="number" domain={providerMetric === 'quality' ? [0, 1] : [0, 'auto']} />
-                      <YAxis dataKey="provider_name" type="category" width={100} />
-                      <RechartsTooltip cursor={{fill: 'rgba(255,255,255,0.05)'}} contentStyle={{borderRadius: '8px', border: 'none'}} />
-                      {providerMetric === 'quality' ? (
-                        <Bar dataKey="avg_quality_score" name="Avg Score" fill="#10b981" radius={[0, 4, 4, 0]} barSize={20} animationDuration={1000} />
-                      ) : (
-                        <>
-                          <Legend />
-                          <Bar dataKey="res_2160p" name="2160p (4K)" fill="#a855f7" stackId="res" />
-                          <Bar dataKey="res_1080p" name="1080p" fill="#4f46e5" stackId="res" />
-                          <Bar dataKey="res_720p" name="720p" fill="#22c55e" stackId="res" />
-                          <Bar dataKey="res_576p" name="576p" fill="#eab308" stackId="res" />
-                          <Bar dataKey="res_SD" name="SD" fill="#ef4444" stackId="res" />
-                        </>
-                      )}
-                    </BarChart>
-                  </ResponsiveContainer>
-                </CardContent>
-              </Card>
-
-              <Card className="border-none shadow-md bg-card/50 backdrop-blur-xs">
-                <CardHeader>
-                  <CardTitle>Average Bitrate</CardTitle>
-                  <CardDescription>Average kbps by provider</CardDescription>
-                </CardHeader>
-                <CardContent className="h-[300px]">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart layout="vertical" data={providerData} margin={{ top: 5, right: 30, left: 50, bottom: 5 }}>
-                      <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                      <XAxis type="number" />
-                      <YAxis dataKey="provider_name" type="category" width={100} />
-                      <RechartsTooltip cursor={{fill: 'rgba(255,255,255,0.05)'}} contentStyle={{borderRadius: '8px', border: 'none'}} />
-                      <Bar dataKey="avg_bitrate_kbps" name="Avg Bitrate (kbps)" fill="#3b82f6" radius={[0, 4, 4, 0]} barSize={20} animationDuration={1000} />
-                    </BarChart>
-                  </ResponsiveContainer>
-                </CardContent>
-              </Card>
-            </div>
-          </AnalyticsPanel>
+          <ProviderAnalytics params={params} update={update} />
+          <StreamMeasurements update={update} />
         </TabsContent>
 
         <TabsContent value="channels" className="mt-6">
-          <Card className="border-none shadow-md bg-card/50 backdrop-blur-xs">
-            <CardHeader className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-              <div>
-                <CardTitle>Channel History Matrix</CardTitle>
-                <CardDescription>Track specific channel health over past runs.</CardDescription>
-              </div>
-              <Select value={selectedChannel} onValueChange={setSelectedChannel} disabled={channels.loading || channels.failed}>
-                <SelectTrigger aria-label="Channel history" className="w-[200px]">
-                  <SelectValue placeholder={channels.loading ? 'Loading channels…' : 'Select Channel'} />
-                </SelectTrigger>
-                <SelectContent>
-                  {channelsList.map(c => (
-                    <SelectItem key={c.id} value={String(c.id)}>{c.name}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </CardHeader>
-            <CardContent>
-              {channels.failed ? (
-                <AnalyticsError subject="channel list" retry={channels.retry} />
-              ) : !selectedChannel ? (
-                <div className="flex items-center justify-center py-12 text-muted-foreground bg-muted/20 rounded-lg">
-                  <div className="text-center">
-                    <div className="inline-block p-4 bg-background rounded-full mb-4 shadow-xs border">
-                      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="lucide text-primary"><path d="M4 22h14a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v4"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="m3 15 2 2 4-4"/></svg>
-                    </div>
-                    <h3 className="text-lg font-medium text-foreground">Select a channel</h3>
-                    <p className="mt-1 text-sm">Select a channel from the list to view detailed history matrices.</p>
-                  </div>
-                </div>
-              ) : (
-                <AnalyticsPanel request={history} subject="channel history">
-                  <div className="space-y-6">
-                    <div className="h-[300px]">
-                      <ResponsiveContainer width="100%" height="100%">
-                        <LineChart data={channelHistory}>
-                          <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                          <XAxis dataKey="timeLabel" tick={{fontSize: 12}} />
-                          <YAxis />
-                          <RechartsTooltip contentStyle={{borderRadius: '8px', border: 'none'}} />
-                          <Legend />
-                          <Line type="monotone" dataKey="available_streams" name="Healthy Streams" stroke="#10b981" strokeWidth={2} dot={false} />
-                          <Line type="monotone" dataKey="dead_streams" name="Dead Streams" stroke="#ef4444" strokeWidth={2} dot={false} strokeDasharray="5 5" />
-                        </LineChart>
-                      </ResponsiveContainer>
-                    </div>
-
-                    <div className="grid grid-cols-2 md:grid-cols-4 gap-4 bg-muted/20 p-4 rounded-lg">
-                      {channelHistory.slice(-1).map((h, i) => (
-                        <React.Fragment key={i}>
-                          <div className="text-center">
-                            <div className="text-sm text-muted-foreground">Status</div>
-                            <div className={`text-xl font-bold ${h.offline ? 'text-red-500' : 'text-green-500'}`}>
-                              {h.offline ? 'Offline' : 'Online'}
-                            </div>
-                          </div>
-                          <div className="text-center">
-                            <div className="text-sm text-muted-foreground">Healthy Streams</div>
-                            <div className="text-xl font-bold">{h.available_streams}</div>
-                          </div>
-                          <div className="text-center">
-                            <div className="text-sm text-muted-foreground">Dead Streams</div>
-                            <div className="text-xl font-bold text-red-500">{h.dead_streams}</div>
-                          </div>
-                          <div className="text-center">
-                            <div className="text-sm text-muted-foreground">Last Seen</div>
-                            <div className="text-xl font-bold text-xs">{h.timeLabel}</div>
-                          </div>
-                        </React.Fragment>
-                      ))}
-                    </div>
-                  </div>
-                </AnalyticsPanel>
-              )}
-            </CardContent>
-          </Card>
+          <ChannelAnalytics channels={channels} history={history} days={days}
+            selected={selectedChannel} onSelect={id => update({ channel_id: id, run_id: null })} />
         </TabsContent>
-        
       </Tabs>
     </div>
   )
+}
+
+function StreamMeasurements({ update }) {
+  const [open, setOpen] = useState(false)
+  const [providerMetric, setProviderMetric] = useState('quality')
+  const mask = useNetworkText()
+  const providers = useAnalyticsRows(open ? '/telemetry/providers?days=7' : null)
+  const providerData = (providers.data ?? []).map(item => ({ ...item,
+    provider_name: mask(item.provider_name) + (item.provider_id ? ' (#' + item.provider_id + ')' : '') }))
+  const pickProvider = event => {
+    const id = providerData[event?.activeTooltipIndex]?.provider_id
+    if (id) {
+      update({ provider_id: id, compare_id: null, date: null, run_id: null })
+      document.getElementById('history-range')?.focus()
+    }
+  }
+  return <details className="space-y-4 rounded-xl border p-4" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary className="cursor-pointer font-semibold">All accounts · Bitrate, resolution and score over seven days</summary>
+    {open && <AnalyticsPanel request={providers} subject="provider stream measurements over the last seven days">
+    <Card className="border-none shadow-md bg-card/50 backdrop-blur-xs">
+      <CardHeader>
+        <CardTitle>Distinct streams</CardTitle>
+        <CardDescription>Distinct sources and sources with a recorded failure in the last seven days.</CardDescription>
+      </CardHeader>
+      <CardContent className="h-[400px]">
+        <ResponsiveContainer width="100%" height="100%">
+          <BarChart onClick={pickProvider} className="cursor-pointer" data={providerData} margin={{ top: 20, right: 30, left: 20, bottom: 5 }}>
+            <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
+            <XAxis dataKey="provider_name" />
+            <YAxis />
+            <RechartsTooltip contentStyle={{borderRadius: '8px', border: 'none', boxShadow: '0 4px 12px rgba(0,0,0,0.1)'}} />
+            <Legend />
+            <Bar dataKey="total_streams" name="Total Streams" fill="#4f46e5" radius={[4, 4, 0, 0]} animationDuration={1000} />
+            <Bar dataKey="dead_streams" name="Dead Streams" fill="#ef4444" radius={[4, 4, 0, 0]} animationDuration={1000} />
+          </BarChart>
+        </ResponsiveContainer>
+      </CardContent>
+    </Card>
+
+    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+      <Card className="border-none shadow-md bg-card/50 backdrop-blur-xs">
+        <CardHeader className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <CardTitle>{providerMetric === 'quality' ? 'Average Quality Score' : 'Resolution Distribution'}</CardTitle>
+            <CardDescription>
+              {providerMetric === 'quality' ? 'Calculated quality index per provider' : 'Count of streams by resolution class'}
+            </CardDescription>
+          </div>
+          <Tabs value={providerMetric} onValueChange={setProviderMetric} className="w-[180px]">
+            <TabsList className="grid w-full grid-cols-2">
+              <TabsTrigger value="quality">Quality</TabsTrigger>
+              <TabsTrigger value="resolution">Res</TabsTrigger>
+            </TabsList>
+          </Tabs>
+        </CardHeader>
+        <CardContent className="h-[300px]">
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart onClick={pickProvider} className="cursor-pointer" layout="vertical" data={providerData} margin={{ top: 5, right: 30, left: 50, bottom: 5 }}>
+              <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
+              <XAxis type="number" domain={[0, 'auto']} />
+              <YAxis dataKey="provider_name" type="category" width={100} />
+              <RechartsTooltip cursor={{fill: 'rgba(255,255,255,0.05)'}} contentStyle={{borderRadius: '8px', border: 'none'}} />
+              {providerMetric === 'quality' ? (
+                <Bar dataKey="avg_quality_score" name="Avg Score" fill="#10b981" radius={[0, 4, 4, 0]} barSize={20} animationDuration={1000} />
+              ) : (
+                <>
+                  <Legend />
+                  <Bar dataKey="res_2160p" name="2160p (4K)" fill="#a855f7" stackId="res" />
+                  <Bar dataKey="res_1080p" name="1080p" fill="#4f46e5" stackId="res" />
+                  <Bar dataKey="res_720p" name="720p" fill="#22c55e" stackId="res" />
+                  <Bar dataKey="res_576p" name="576p" fill="#eab308" stackId="res" />
+                  <Bar dataKey="res_SD" name="SD" fill="#ef4444" stackId="res" />
+                </>
+              )}
+            </BarChart>
+          </ResponsiveContainer>
+        </CardContent>
+      </Card>
+
+      <Card className="border-none shadow-md bg-card/50 backdrop-blur-xs">
+        <CardHeader>
+          <CardTitle>Average Bitrate</CardTitle>
+          <CardDescription>Average kbps by provider</CardDescription>
+        </CardHeader>
+        <CardContent className="h-[300px]">
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart onClick={pickProvider} className="cursor-pointer" layout="vertical" data={providerData} margin={{ top: 5, right: 30, left: 50, bottom: 5 }}>
+              <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
+              <XAxis type="number" />
+              <YAxis dataKey="provider_name" type="category" width={100} />
+              <RechartsTooltip cursor={{fill: 'rgba(255,255,255,0.05)'}} contentStyle={{borderRadius: '8px', border: 'none'}} />
+              <Bar dataKey="avg_bitrate_kbps" name="Avg Bitrate (kbps)" fill="#3b82f6" radius={[0, 4, 4, 0]} barSize={20} animationDuration={1000} />
+            </BarChart>
+          </ResponsiveContainer>
+        </CardContent>
+      </Card>
+    </div>
+  </AnalyticsPanel>}
+  </details>
 }

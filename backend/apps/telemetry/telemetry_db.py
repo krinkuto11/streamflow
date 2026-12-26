@@ -1,6 +1,6 @@
 import os
 import json
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from sqlalchemy.orm import sessionmaker
 
 from apps.core.logging_config import setup_logging
@@ -10,6 +10,8 @@ logger = setup_logging(__name__)
 from apps.database.connection import get_session
 from apps.database.models import Run, ChannelHealth, StreamTelemetry
 from apps.telemetry.run_classification import classify_run_metadata
+from apps.telemetry.check_results import provider_id
+from apps.telemetry.provider_totals import ProviderTotals, prune_provider_totals
 
 CHANGELOG_RETENTION_DAYS = 7
 TELEMETRY_CLEANUP_BATCH_SIZE = 500
@@ -21,6 +23,7 @@ def _cleanup_old_telemetry(days: int = CHANGELOG_RETENTION_DAYS) -> int:
     deleted = 0
     session = get_session()
     try:
+        prune_provider_totals(session, datetime.utcnow().date())
         while True:
             old_runs = (
                 session.query(Run)
@@ -85,16 +88,16 @@ def _sanitize_resolution(res_str):
     except ValueError:
         return None, None
 
-def _get_provider_id(m3u_account_name, session, accounts=None):
-    if accounts is None:
-        from apps.udi import get_udi_manager
-        udi = get_udi_manager()
-        accounts = udi.get_m3u_accounts() if udi else []
-    if accounts:
-        for acc in accounts:
-            if acc.get('name') == m3u_account_name or acc.get('id') == m3u_account_name:
-                return acc.get('id')
-    return None
+def _run_timestamp(timestamp):
+    """Keep SQL timestamps and calendar keys on the same UTC day."""
+    try:
+        instant = datetime.fromisoformat(timestamp)
+        if instant.tzinfo:
+            return instant.astimezone(timezone.utc).replace(tzinfo=None)
+        return instant
+    except (TypeError, ValueError):
+        return datetime.now(timezone.utc).replace(tzinfo=None)
+
 
 def save_automation_run_telemetry(action, details, subentries=None, timestamp=None):
     """
@@ -103,12 +106,7 @@ def save_automation_run_telemetry(action, details, subentries=None, timestamp=No
     """
     session = get_session()
     try:
-        run_ts = datetime.utcnow()
-        if timestamp:
-            try:
-                run_ts = datetime.fromisoformat(timestamp)
-            except:
-                pass
+        run_ts = _run_timestamp(timestamp)
 
         details = details or {}
         job_metadata = classify_run_metadata(action, details, subentries)
@@ -146,6 +144,7 @@ def save_automation_run_telemetry(action, details, subentries=None, timestamp=No
         session.flush() # Get run.id
 
         # Process automation_run structure
+        providers = ProviderTotals()
         periods = details.get('periods', [])
         if not periods and 'summary' in details:
             periods = details.get('summary', {}).get('periods', [])
@@ -159,7 +158,7 @@ def save_automation_run_telemetry(action, details, subentries=None, timestamp=No
                     run_id=run.id,
                     channel_id=channel_id,
                     channel_name=channel_name,
-                    offline=False, # We don't have exactly this logic yet, maybe if available_streams==0
+                    offline=False,
                     available_streams=0,
                     dead_streams=0
                 )
@@ -170,37 +169,21 @@ def save_automation_run_telemetry(action, details, subentries=None, timestamp=No
                         step_details = step.get('details', {})
                         dead_streams = step_details.get('dead_streams', [])
                         checked_streams = step_details.get('checked_streams', [])
+                        working, failed = providers.add_group(step_details, 'checked_streams')
                         
-                        channel_health.dead_streams += len(dead_streams)
-                        channel_health.available_streams += len(checked_streams)
+                        channel_health.dead_streams += failed
+                        channel_health.available_streams += working
                         channel_health.offline = (channel_health.available_streams == 0 and channel_health.dead_streams > 0)
                         
                         # Process dead streams
-                        from apps.udi import get_udi_manager
-                        udi = get_udi_manager()
-                        accounts = udi.get_m3u_accounts() if udi else []
-                        
                         for ds in dead_streams:
                             stream_id = ds.get('id', ds.get('stream_id', 0))
-                            provider_id = None
-                            try:
-                                provider_ident = ds.get('m3u_account')
-                                if provider_ident:
-                                    provider_id = _get_provider_id(
-                                        provider_ident, session, accounts
-                                    )
-                                
-                                if not provider_id and udi:
-                                    stream_obj = udi.get_stream_by_id(stream_id)
-                                    if stream_obj:
-                                        provider_id = stream_obj.get('m3u_account_id')
-                            except: pass
 
                             dtel = StreamTelemetry(
                                 run_id=run.id,
                                 channel_id=channel_id,
                                 stream_id=stream_id,
-                                provider_id=provider_id,
+                                provider_id=provider_id(ds),
                                 is_dead=True
                             )
                             session.add(dtel)
@@ -210,14 +193,11 @@ def save_automation_run_telemetry(action, details, subentries=None, timestamp=No
                             if cs.get('from_cache') or cs.get('provider_limit_skipped'):
                                 continue
                             width, height = _sanitize_resolution(cs.get('resolution'))
-                            provider_ident = cs.get('m3u_account')
                             dtel = StreamTelemetry(
                                 run_id=run.id,
                                 channel_id=channel_id,
                                 stream_id=cs.get('stream_id', 0),
-                                provider_id=_get_provider_id(
-                                    provider_ident, session, accounts
-                                ),
+                                provider_id=provider_id(cs),
                                 bitrate_kbps=_sanitize_bitrate(cs.get('bitrate')),
                                 resolution_width=width,
                                 resolution_height=height,
@@ -230,6 +210,7 @@ def save_automation_run_telemetry(action, details, subentries=None, timestamp=No
                             )
                             session.add(dtel)
                             
+        providers.save(session, run)
         session.commit()
         _cleanup_old_telemetry()
         return True
@@ -247,11 +228,7 @@ def save_generic_telemetry(action, details, subentries=None, timestamp=None):
     """
     session = get_session()
     try:
-        run_ts = datetime.utcnow()
-        if timestamp:
-            try:
-                run_ts = datetime.fromisoformat(timestamp)
-            except: pass
+        run_ts = _run_timestamp(timestamp)
 
         details = details or {}
         job_metadata = classify_run_metadata(action, details, subentries)
@@ -274,6 +251,7 @@ def save_generic_telemetry(action, details, subentries=None, timestamp=None):
         session.add(run)
         session.flush()
 
+        providers = ProviderTotals()
         if subentries:
             for group in subentries:
                 if group.get('group') == 'check':
@@ -282,34 +260,28 @@ def save_generic_telemetry(action, details, subentries=None, timestamp=None):
                         cname = item.get('channel_name')
                         stats = item.get('stats', {})
                         
+                        working, failed = providers.add_group(stats, 'stream_details')
                         ch = ChannelHealth(
                             run_id=run.id,
                             channel_id=cid,
                             channel_name=cname,
-                            available_streams=stats.get('total_streams', 0) - stats.get('dead_streams', 0),
-                            dead_streams=stats.get('dead_streams', 0)
+                            available_streams=working,
+                            dead_streams=failed,
+                            offline=not working and bool(failed)
                         )
                         session.add(ch)
 
                         # Save individual stream stats if present in generic item
                         stream_details = stats.get('stream_details', [])
-                        accounts = None
-                        if stream_details:
-                            from apps.udi import get_udi_manager
-                            udi = get_udi_manager()
-                            accounts = udi.get_m3u_accounts() if udi else []
                         for s_det in stream_details:
                             if s_det.get('from_cache') or s_det.get('provider_limit_skipped'):
                                 continue
                             width, height = _sanitize_resolution(s_det.get('resolution'))
-                            provider_ident = s_det.get('m3u_account')
                             dtel = StreamTelemetry(
                                 run_id=run.id,
                                 channel_id=cid,
                                 stream_id=s_det.get('stream_id', 0),
-                                provider_id=_get_provider_id(
-                                    provider_ident, session, accounts
-                                ),
+                                provider_id=provider_id(s_det),
                                 bitrate_kbps=_sanitize_bitrate(s_det.get('bitrate')),
                                 resolution_width=width,
                                 resolution_height=height,
@@ -322,6 +294,7 @@ def save_generic_telemetry(action, details, subentries=None, timestamp=None):
                             )
                             session.add(dtel)
 
+        providers.save(session, run)
         session.commit()
         _cleanup_old_telemetry()
     except Exception as e:

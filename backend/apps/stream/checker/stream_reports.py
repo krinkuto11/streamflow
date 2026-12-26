@@ -3,6 +3,7 @@
 from apps.core.stream_stats_utils import extract_stream_stats, format_stream_stats_for_display
 from apps.stream.quality_report_fields import VISUAL_PROBE_REPORT_FIELDS
 from apps.stream.silence_policy import SILENT_AUDIO_REPORT_FIELDS
+from .provider_reports import account_fields
 
 
 _FAILED = {"blank", "freeze", "low_quality", "offline", "error", "failed", "timeout"}
@@ -163,6 +164,7 @@ def single_stream_row(service, stream, analyzed, dead_entry, *, profile, udi):
         "score": score,
         "score_breakdown": breakdown,
         "m3u_account": account,
+        **account_fields(stream),
         **probe_fields(analyzed, stored),
     }
     # Viewer-protected sources can remain assigned without a probe result.
