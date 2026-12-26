@@ -9,7 +9,8 @@ export const profileSections = [
 ]
 
 export function ProfileSections({ sections = profileSections, active, isEnabled, onSelect }) {
-  return <div role="group" aria-label="Profile sections" className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+  return <div role="group" aria-label="Profile sections" className={cn("grid gap-2 sm:grid-cols-2",
+    sections.length === 5 ? "lg:grid-cols-3 2xl:grid-cols-5" : "lg:grid-cols-4")}>
     {sections.map(({ id, label, description, status }) => {
       const selected = id === active
       const enabled = isEnabled(id)

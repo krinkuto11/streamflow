@@ -5,6 +5,7 @@ from typing import Any, Callable, Dict, Optional
 from flask import jsonify
 
 from apps.core.logging_config import setup_logging
+from apps.automation.run_actions.plan import InvalidAction, validate_actions
 
 logger = setup_logging(__name__)
 
@@ -64,6 +65,11 @@ def create_automation_profile_legacy_response(
         if not data:
             return jsonify({"error": "No data provided"}), 400
 
+        if "run_actions" in data:
+            try:
+                data = {**data, "run_actions": validate_actions(data["run_actions"])}
+            except InvalidAction as exc:
+                return jsonify({"error": str(exc)}), 400
         manager = get_automation_config_manager()
         profile_id = manager.create_profile(data)
 
@@ -110,6 +116,11 @@ def update_automation_profile_legacy_response(
         if not data:
             return jsonify({"error": "No data provided"}), 400
 
+        if "run_actions" in data:
+            try:
+                data = {**data, "run_actions": validate_actions(data["run_actions"])}
+            except InvalidAction as exc:
+                return jsonify({"error": str(exc)}), 400
         manager = get_automation_config_manager()
         success = manager.update_profile(profile_id, data)
 

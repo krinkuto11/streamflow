@@ -84,6 +84,12 @@ def _ensure_non_empty_list(value: Any, *, field_name: str) -> List[Any]:
 
 
 def _normalize_profile_payload(data: Dict[str, Any]) -> Dict[str, Any]:
+    if "run_actions" in data:
+        from apps.automation.run_actions.plan import validate_actions, InvalidAction
+        try:
+            data = {**data, "run_actions": validate_actions(data["run_actions"])}
+        except InvalidAction as exc:
+            raise ValidationError(str(exc)) from None
     if "scoring_weights" in data:
         try:
             weights = normalize_scoring_weights(data["scoring_weights"], strict=True)
