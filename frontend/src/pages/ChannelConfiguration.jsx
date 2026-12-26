@@ -15,12 +15,13 @@ import { Alert, AlertDescription } from '@/components/ui/alert.jsx'
 import { Separator } from '@/components/ui/separator.jsx'
 import { useToast } from '@/hooks/use-toast.js'
 import { channelsAPI, regexAPI, streamCheckerAPI, channelOrderAPI, automationAPI, m3uAPI } from '@/services/api.js'
-import { CheckCircle, Edit, Plus, Trash2, Loader2, Search, X, Download, Upload, GripVertical, Save, RotateCcw, ArrowUpDown, MoreVertical, ChevronDown, Info, Activity, Edit2, Clock, Calendar, CalendarClock, UserRound } from 'lucide-react'
+import { CheckCircle, Edit, Plus, Trash2, Loader2, Search, X, GripVertical, Save, RotateCcw, ArrowUpDown, MoreVertical, ChevronDown, Info, Activity, Edit2, Clock, Calendar, CalendarClock, UserRound } from 'lucide-react'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, DropdownMenuCheckboxItem } from '@/components/ui/dropdown-menu.jsx'
 import { Switch } from '@/components/ui/switch.jsx'
 import { Tooltip, TooltipContent, TooltipTrigger, TooltipProvider } from '@/components/ui/tooltip.jsx'
 import { REGEX_TABLE_GRID_COLS } from '@/components/channel-configuration/patternUtils.js'
 import { CommonPatternsDialog } from '@/components/channel-configuration/CommonPatternsDialog.jsx'
+import { RegexTransfer } from '@/components/channel-configuration/RegexTransfer.jsx'
 import { changeNotice } from '@/components/channel-configuration/commonRules.js'
 import { ChannelPagination } from '@/components/channel-configuration/ChannelPagination.jsx'
 import { ChannelListControls, ChannelSortButton } from '@/components/channel-configuration/ChannelListControls.jsx'
@@ -1853,84 +1854,6 @@ export default function ChannelConfiguration() {
     })
   }
 
-  const handleExportPatterns = () => {
-    try {
-      // Create a JSON blob with the current patterns
-      const dataStr = JSON.stringify({ patterns }, null, 2)
-      const dataBlob = new Blob([dataStr], { type: 'application/json' })
-
-      // Create download link
-      const url = URL.createObjectURL(dataBlob)
-      const link = document.createElement('a')
-      link.href = url
-      link.download = `channel_regex_patterns_${new Date().toISOString().split('T')[0]}.json`
-      document.body.appendChild(link)
-      link.click()
-      document.body.removeChild(link)
-      URL.revokeObjectURL(url)
-
-      toast({
-        title: "Success",
-        description: "Regex patterns exported successfully"
-      })
-    } catch (err) {
-      console.error('Export error:', err)
-      toast({
-        title: "Error",
-        description: "Failed to export patterns",
-        variant: "destructive"
-      })
-    }
-  }
-
-  const handleImportPatterns = (event) => {
-    const file = event.target.files[0]
-    if (!file) return
-
-    const reader = new FileReader()
-    reader.onload = async (e) => {
-      try {
-        const importedData = JSON.parse(e.target.result)
-
-        // Validate the imported data structure
-        if (!importedData.patterns || typeof importedData.patterns !== 'object') {
-          throw new Error('Invalid file format: missing patterns object')
-        }
-
-        // Import the patterns using the API
-        await regexAPI.importPatterns(importedData)
-
-        toast({
-          title: "Success",
-          description: `Imported ${Object.keys(importedData.patterns).length} channel patterns`
-        })
-
-        // Reload data to show imported patterns
-        await loadData()
-      } catch (err) {
-        console.error('Import error:', err)
-        toast({
-          title: "Error",
-          description: err.response?.data?.error || "Failed to import patterns",
-          variant: "destructive"
-        })
-      }
-    }
-
-    reader.onerror = () => {
-      toast({
-        title: "Error",
-        description: "Failed to read file",
-        variant: "destructive"
-      })
-    }
-
-    reader.readAsText(file)
-
-    // Reset the input so the same file can be imported again
-    event.target.value = ''
-  }
-
   if (loading) {
     return (
       <div className="flex items-center justify-center min-h-[400px]">
@@ -2058,13 +1981,7 @@ export default function ChannelConfiguration() {
                     </summary>
                     <div className="space-y-4 border-t p-3 sm:p-4">
                       <div className="flex flex-wrap items-center gap-2">
-                        <Button variant="outline" size="sm" onClick={handleExportPatterns} className="min-h-11 sm:min-h-0">
-                          <Download className="h-4 w-4" /> Export Regex
-                        </Button>
-                        <Button variant="outline" size="sm" onClick={() => document.getElementById('import-file-input').click()} className="min-h-11 sm:min-h-0">
-                          <Upload className="h-4 w-4" /> Import Regex
-                        </Button>
-                        <input id="import-file-input" type="file" accept=".json" onChange={handleImportPatterns} className="sr-only" tabIndex={-1} />
+                        <RegexTransfer onImported={loadData} />
                       </div>
                       <div className="flex flex-wrap items-center gap-4 sm:gap-6">
                         {/* Section: Sorting */}

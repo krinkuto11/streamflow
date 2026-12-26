@@ -671,6 +671,67 @@ class DatabaseManager:
         finally:
             session.close()
 
+    def _regex_snapshot(self, session, rows):
+        """Read the whole review base in one SQL snapshot, including global defaults."""
+        from sqlalchemy.orm import selectinload
+        from apps.automation.regex_settings import normalize_channel_regex_global_settings
+        from apps.database.models import ChannelRegexConfig, SystemSetting
+
+        connection = session.connection()
+        if connection.dialect.name == "sqlite" and not connection.connection.driver_connection.in_transaction:
+            connection.exec_driver_sql("BEGIN")
+        configs = session.query(ChannelRegexConfig).options(selectinload(ChannelRegexConfig.patterns))
+        # Retain ORM instances for application. Session identity maps use weak
+        # references, so otherwise every update would reload its channel and rules.
+        rows.update((cfg.channel_id, cfg) for cfg in configs)
+        setting = session.get(SystemSetting, "channel_regex_global_settings")
+        return {
+            "patterns": {key: self._regex_config_to_dict(cfg) for key, cfg in rows.items()},
+            "global_settings": normalize_channel_regex_global_settings(setting.value if setting else None),
+        }
+
+    def regex_snapshot(self):
+        with self.session_scope() as session:
+            return self._regex_snapshot(session, {})
+
+    def commit_regex_import(self, expected, updated):
+        """Compare and write an entire reviewed import under one writer reservation."""
+        from apps.database.models import ChannelRegexConfig, ChannelRegexPattern, SystemSetting
+
+        with self.session_scope() as session:
+            self._reserve_regex_write(session)
+            rows = {}
+            if self._regex_snapshot(session, rows) != expected:
+                raise StaleRegexSelection(None)
+            if updated == expected:
+                return
+            old, new = expected["patterns"], updated["patterns"]
+            # Leave unchanged SQL rows alone. Removing parents via the ORM also
+            # removes their rules on SQLite without foreign-key cascades.
+            for cid in old.keys() - new.keys():
+                session.delete(rows[cid])
+            for cid, config in new.items():
+                if old.get(cid) == config:
+                    continue
+                cfg = rows.get(cid)
+                if cfg is None:
+                    cfg = ChannelRegexConfig(channel_id=cid)
+                    session.add(cfg)
+                cfg.name = config["name"]
+                cfg.enabled = config["enabled"]
+                cfg.match_by_tvg_id = config["match_by_tvg_id"]
+                cfg.patterns = [
+                    ChannelRegexPattern(pattern=item["pattern"], m3u_accounts=item["m3u_accounts"],
+                                        step_order=item["priority"])
+                    for item in config["regex_patterns"]
+                ]
+            if updated["global_settings"] != expected["global_settings"]:
+                session.merge(SystemSetting(key="channel_regex_global_settings", value=updated["global_settings"]))
+            # Prevent deleted rules reappearing via one-time legacy migration.
+            legacy = session.get(SystemSetting, "channel_regex_config")
+            if legacy:
+                session.delete(legacy)
+
     def import_channel_regex_configs_from_json(
         self, data: Dict[str, Any], merge: bool = False
     ) -> Tuple[int, List[str]]:
