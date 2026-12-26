@@ -143,6 +143,9 @@ def _outcomes(results):
 
 @pytest.mark.parametrize('manual', [True, False])
 def test_shared_round_preserves_order_scores_and_probe_windows(batch, manual):
+    if manual:
+        for account in batch.accounts.values():
+            account['profiles'][0].update(search_pattern='^(.*)$', replace_pattern='$1')
     batch.barrier = threading.Barrier(2)
     original = batch.run(force_check=manual)
     assert batch.peak == 2 and batch.commits == [1, 2]

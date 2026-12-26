@@ -66,9 +66,13 @@ def _routes(udi, limiter, streams):
             raise ValueError('ambiguous_profile')
         if profiles:
             profile = profiles[0]
+            # Dispatcharr creates this identity transformation on every new
+            # account. Never infer that an arbitrary rewrite preserves a login.
+            rewrite = (profile.get('search_pattern') or '', profile.get('replace_pattern') or '')
             if (not _positive(profile.get('id')) or profile.get('is_active') is not True
                     or profile.get('is_default') is not True
-                    or profile.get('search_pattern') or profile.get('replace_pattern')):
+                    or rewrite not in (('', ''), ('^(.*)$', '$1'))
+                    or udi.apply_profile_url_transformation(row, profile) != row['url']):
                 raise ValueError('ambiguous_route')
             profile_ids.add(profile['id'])
         can_run, _ = udi.check_stream_can_run(row)
