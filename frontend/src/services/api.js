@@ -50,6 +50,9 @@ export const automationAPI = {
   start: () => api.post('/automation/start'),
   stop: () => api.post('/automation/stop'),
   abortRun: () => api.post('/automation/abort-run'),
+  pauseRun: run_id => api.post('/automation/pause-run', { run_id }),
+  resumeRun: run_id => api.post('/automation/resume-run', { run_id }),
+  discardRun: run_id => api.post('/automation/discard-run', { run_id }),
   runCycle: (data) => api.post('/automation/trigger', data),  // Trigger immediate automation cycle
   trigger: () => api.post('/automation/trigger'),
 
@@ -63,6 +66,7 @@ export const automationAPI = {
 
   // Profiles
   getProfiles: (options) => api.get('/automation/profiles', options),
+  getProfileImpact: (profileId, options) => api.get('/automation/profiles/' + encodeURIComponent(profileId) + '/impact', options),
   createProfile: (profile) => api.post('/automation/profiles', profile),
   getProfile: (profileId) => api.get(`/automation/profiles/${profileId}`),
   updateProfile: (profileId, profile) => api.put(`/automation/profiles/${profileId}`, profile),

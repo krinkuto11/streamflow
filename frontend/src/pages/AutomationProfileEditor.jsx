@@ -18,7 +18,10 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert.jsx'
 import { Badge } from '@/components/ui/badge.jsx'
 import { Separator } from '@/components/ui/separator.jsx'
 import { Checkbox } from '@/components/ui/checkbox.jsx'
-import { Loader2, ArrowLeft, Save, AlertCircle, ArrowUp, ArrowDown, Check, GripVertical } from 'lucide-react'
+import { Loader2, ArrowLeft, Save, AlertCircle, ArrowUp, ArrowDown, GripVertical } from 'lucide-react'
+import { profileSections, ProfileSections } from '@/components/Automation/ProfileSections.jsx'
+import { ProfileImpact } from '@/components/Automation/ProfileTools.jsx'
+import { duplicateProfile, profileCreatedId } from '@/lib/profile-tools.js'
 import { automationAPI, m3uAPI, playbackStabilityAPI } from '@/services/api.js'
 import { AudioCodecScoring } from '@/components/AudioCodecScoring.jsx'
 import { PlaybackStabilityScoring } from '@/components/PlaybackStability.jsx'
@@ -79,12 +82,6 @@ const DEFAULT_PROFILE = {
     }
 }
 
-const STEPS = [
-    { id: 'm3u_update', label: 'Playlist Updating', sublabel: 'M3U Updates' },
-    { id: 'stream_matching', label: 'Stream Matching', sublabel: 'Regex Pattern matching' },
-    { id: 'stream_checking', label: 'Stream Checking', sublabel: 'Quality & Scoring' },
-    { id: 'channel_visibility_automation', label: 'Channel Visibility', sublabel: 'Output visibility' }
-]
 
 export default function AutomationProfileEditor() {
     const { profileId } = useParams()
@@ -97,7 +94,10 @@ export default function AutomationProfileEditor() {
     const [providerAccounts, setProviderAccounts] = useState([])
     const [providerScope, setProviderScope] = useState(null)
     const [providerDraft, setProviderDraft] = useState(null)
-    const target = useLocation().hash.slice(1)
+    const { hash, search } = useLocation()
+    const target = hash.slice(1)
+    const sourceId = profileId === 'new' ? new URLSearchParams(search).get('copy') : null
+    const returnTo = profilesLocation(sourceId || profileId)
     const requestedStep = findSection(profileFields, target)
     const [activeStep, setActiveStep] = useState(requestedStep || 'm3u_update')
     const savedProfile = useRef(null)
@@ -126,7 +126,7 @@ export default function AutomationProfileEditor() {
 
     useEffect(() => {
         loadData()
-    }, [profileId])
+    }, [profileId, sourceId])
 
     const loadData = async () => {
         try {
@@ -138,14 +138,15 @@ export default function AutomationProfileEditor() {
             setProviderScope(m3uResponse.data.provider_scope)
             setProviderDraft(null)
 
-            if (profileId === 'new') {
+            if (profileId === 'new' && !sourceId) {
                 loadProfile({ ...DEFAULT_PROFILE })
             } else {
                 try {
-                    const profileResponse = await automationAPI.getProfile(profileId)
+                    if (sourceId && !/^[a-zA-Z0-9_-]+$/.test(sourceId)) throw new Error('Invalid source')
+                    const profileResponse = await automationAPI.getProfile(sourceId || profileId)
                     if (profileResponse.data) {
                         // Merge with defaults to ensure all config matrices exist for older profiles
-                        const loadedProfile = profileResponse.data
+                        const loadedProfile = sourceId ? duplicateProfile(profileResponse.data) : profileResponse.data
                         loadProfile({
                             ...DEFAULT_PROFILE,
                             ...loadedProfile,
@@ -252,7 +253,7 @@ export default function AutomationProfileEditor() {
             let returnId = profileId
             if (profileId === 'new') {
                 const { data } = await automationAPI.createProfile(payload)
-                returnId = data.id
+                returnId = profileCreatedId(data)
                 toast({ title: "Success", description: "Profile created successfully" })
             } else {
                 await automationAPI.updateProfile(profileId, payload)
@@ -325,14 +326,14 @@ export default function AutomationProfileEditor() {
 
     return (
         <div className="max-w-4xl mx-auto space-y-8">
-            <div className="flex items-center justify-between">
-                <div className="flex items-center gap-4">
-                    <Button variant="ghost" size="icon" aria-label="Return to profiles" onClick={() => navigate(profilesLocation(profileId))}>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex min-w-0 items-center gap-4 wrap-anywhere">
+                    <Button variant="ghost" size="icon" aria-label="Return to profiles" onClick={() => navigate(returnTo)}>
                         <ArrowLeft className="h-5 w-5" />
                     </Button>
                     <div>
                         <h2 className="text-2xl font-bold tracking-tight">
-                            {profileId === 'new' ? 'Create Profile' : `Edit: ${profile.name}`}
+                            {profileId === 'new' ? (sourceId ? 'Duplicate Profile' : 'Create Profile') : `Edit: ${profile.name}`}
                         </h2>
                         <p className="text-muted-foreground">{dirty ? 'Unsaved changes' : 'Configure how automation behaves for assigned channels.'}</p>
                     </div>
@@ -342,6 +343,8 @@ export default function AutomationProfileEditor() {
                     Save Changes
                 </Button>
             </div>
+
+            <ProfileImpact key={profileId} profileId={profileId} />
 
             {/* Profile Header Card */}
             <Card>
@@ -371,53 +374,14 @@ export default function AutomationProfileEditor() {
                 </CardContent>
             </Card>
 
-            {/* Progress Line UI */}
-            <div className="relative pt-12 pb-4">
-                <div className="absolute top-17 left-0 w-full h-1 bg-muted -translate-y-1/2 z-0" />
-                <div className="flex justify-between items-center relative z-10">
-                    {STEPS.map((step, index) => {
-                        const enabled = isStepEnabled(step.id)
-                        const active = activeStep === step.id
-                        return (
-                            <div key={step.id} className="flex flex-col items-center">
-                                <button
-                                    id={`configure-${step.id}`}
-                                    aria-label={`Configure ${step.label}`}
-                                    aria-pressed={active}
-                                    onClick={() => setActiveStep(step.id)}
-                                    className={cn(
-                                        "w-10 h-10 rounded-full border-4 flex items-center justify-center transition-all duration-300",
-                                        active ? "ring-4 ring-primary/20 scale-110" : "scale-100",
-                                        enabled
-                                            ? "bg-primary border-primary text-primary-foreground"
-                                            : "bg-background border-muted text-muted-foreground"
-                                    )}
-                                >
-                                    {enabled ? <Check className="h-5 w-5" /> : <span className="text-sm font-bold">{index + 1}</span>}
-                                </button>
-                                <label htmlFor={`configure-${step.id}`} className="mt-3 cursor-pointer text-center">
-                                    <span className={cn(
-                                        "block text-sm font-medium transition-colors",
-                                        active ? "text-primary" : "text-muted-foreground"
-                                    )}>
-                                        {step.label}
-                                    </span>
-                                    <span className="text-[10px] text-muted-foreground uppercase tracking-wider hidden md:block">
-                                        {step.sublabel}
-                                    </span>
-                                </label>
-                            </div>
-                        )
-                    })}
-                </div>
-            </div>
+            <ProfileSections active={activeStep} isEnabled={isStepEnabled} onSelect={setActiveStep} />
 
             {/* Step Content Area */}
             <Card id="profile-active-settings" tabIndex={-1} className={cn("transition-all duration-300", isStepEnabled(activeStep) ? "min-h-[400px]" : "")}>
                 <CardHeader>
-                    <div className="flex items-center justify-between mb-2">
+                    <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
                         <div>
-                            <CardTitle>{STEPS.find(s => s.id === activeStep)?.label}</CardTitle>
+                            <CardTitle>{profileSections.find(s => s.id === activeStep)?.label}</CardTitle>
                             <CardDescription>{requestedStep === activeStep && !isStepEnabled(activeStep)
                                 ? 'Enable this step to configure ' + profileFields[requestedStep][target] + '.'
                                 : 'Configure options for this automation step.'}</CardDescription>
@@ -429,7 +393,8 @@ export default function AutomationProfileEditor() {
                                     : (isStepEnabled(activeStep) ? 'Step Enabled' : 'Step Disabled')}
                             </span>
                             <Switch
-                                checked={isStepEnabled(activeStep)}
+                                aria-label={'Enable ' + profileSections.find(s => s.id === activeStep)?.label}
+                                checked={Boolean(isStepEnabled(activeStep))}
                                 onCheckedChange={handleStepEnabledChange}
                             />
                         </div>
@@ -1012,7 +977,7 @@ export default function AutomationProfileEditor() {
             </Card>
 
             <div className="flex justify-end gap-3 pt-4 border-t">
-                <Button variant="outline" onClick={() => navigate(profilesLocation(profileId))}>Cancel</Button>
+                <Button variant="outline" onClick={() => navigate(returnTo)}>Cancel</Button>
                 <Button onClick={handleSave} disabled={saving}>
                     {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                     {profileId === 'new' ? 'Create Profile' : 'Save Changes'}

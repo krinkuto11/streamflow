@@ -10,10 +10,13 @@ import { Label } from '@/components/ui/label.jsx'
 import { Switch } from '@/components/ui/switch.jsx'
 import { useVisiblePolling } from '@/hooks/use-visible-polling.js'
 import { useToast } from '@/hooks/use-toast.js'
-import { automationAPI, streamCheckerAPI, viewerActivityAPI, m3uAPI, dispatcharrAPI, environmentAPI } from '@/services/api.js'
+import { api, automationAPI, streamCheckerAPI, viewerActivityAPI, m3uAPI, dispatcharrAPI, environmentAPI } from '@/services/api.js'
+import { usePageSettingTarget } from '@/hooks/use-setting-target.js'
+import { useRunStatus } from '@/components/Dashboard/RunStatus.jsx'
+import { SystemSummary, MaintenanceButtons, LiveCheckFacts } from '@/components/Dashboard/Activity.jsx'
+import QualityResults from '@/components/Dashboard/QualityResults.jsx'
 import { getDashboardRunMetrics } from '@/lib/dashboard-run-counts.js'
 import { getInventoryWarning } from '@/lib/udi-sync.js'
-import { getQueueEtaDisplay } from '@/lib/queue-eta-display.js'
 import { getCheckerConcurrencyDisplay } from '@/lib/provider-progress-display.js'
 import {
   getAbortedRunDisplay,
@@ -68,8 +71,6 @@ const AUTOMATION_STAGES = [
   { id: 'finalizing', label: 'Finalizing' },
 ]
 
-const LIVE_STATUS_POLL_MS = 1000
-const IDLE_STATUS_POLL_MS = 5000
 const BACKGROUND_DATA_POLL_MS = 30000
 
 const formatDuration = (seconds) => {
@@ -121,21 +122,18 @@ const formatShadowEvent = (eventType) => {
 }
 
 export default function Dashboard() {
-  const [status, setStatus] = useState(null)
+  const { status, streamCheckerStatus, loading, refresh: loadStatus, now: dashboardNow, view } = useRunStatus()
+  usePageSettingTarget(!loading)
+  const [health, setHealth] = useState(null)
   const [automationConfig, setAutomationConfig] = useState(null)
-  const [streamCheckerStatus, setStreamCheckerStatus] = useState(null)
   const [viewerActivityStatus, setViewerActivityStatus] = useState(null)
   const [playlists, setPlaylists] = useState([])
-  const [loading, setLoading] = useState(true)
   const [actionLoading, setActionLoading] = useState('')
   const [togglingPlaylist, setTogglingPlaylist] = useState(null)
   const [periods, setPeriods] = useState([])
   const udiInterval = useRef(3000)
   const [udiStats, setUdiStats] = useState(null)
   const [udiSyncing, setUdiSyncing] = useState(false)
-  const [dashboardNow, setDashboardNow] = useState(() => Date.now())
-  const statusPollInFlight = useRef(false)
-  const activeRunRef = useRef(false)
   // debug_mode gates the fault injection panel (Phase 5 — not yet built)
   const [debugMode, setDebugMode] = useState(false)
   const { toast } = useToast()
@@ -145,64 +143,18 @@ export default function Dashboard() {
     loadEnvironment()
   }, [])
 
-  useVisiblePolling(async signal => {
-    setDashboardNow(Date.now())
-    await loadStatus(signal)
-  }, () => activeRunRef.current ? LIVE_STATUS_POLL_MS : IDLE_STATUS_POLL_MS)
   useVisiblePolling(signal => Promise.allSettled([
-    loadSecondaryStatus(signal), loadPlaylists(signal),
+    loadSecondaryStatus(signal), loadPlaylists(signal), loadHealth(signal),
   ]), BACKGROUND_DATA_POLL_MS)
   useVisiblePolling(signal => loadLiveContext(signal), 5000)
   useVisiblePolling(signal => loadUdiStats(signal), () => udiInterval.current, !udiSyncing)
 
-  const loadStatus = async (signal) => {
-    if (statusPollInFlight.current) {
-      return
-    }
-    statusPollInFlight.current = true
+  const loadHealth = async signal => {
     try {
-      const [automationResult, streamCheckerResult] = await Promise.allSettled([
-        automationAPI.getStatus(signal ? { signal } : undefined),
-        streamCheckerAPI.getStatus(signal ? { signal } : undefined),
-      ])
-
-      if (signal?.aborted) return
-      if (automationResult.status === 'fulfilled') {
-        setStatus(automationResult.value.data)
-      }
-      if (streamCheckerResult.status === 'fulfilled') {
-        setStreamCheckerStatus(streamCheckerResult.value.data)
-      }
-      const automation = automationResult.status === 'fulfilled' ? automationResult.value.data : null
-      const checker = streamCheckerResult.status === 'fulfilled' ? streamCheckerResult.value.data : null
-      const activeNow = Boolean(
-          ['running', 'queued'].includes(automation?.run_status?.state)
-          || automation?.run_status?.active
-          || checker?.checking || checker?.stream_checking_mode
-          || Number(checker?.queue?.in_progress || 0) > 0
-          || Number(checker?.queue?.queue_size || 0) > 0
-        )
-      if (activeNow || (automation && checker)) {
-        activeRunRef.current = activeNow
-      }
-
-      const failedResults = [
-        automationResult,
-        streamCheckerResult,
-      ].filter(result => result.status === 'rejected')
-
-      if (failedResults.length > 0) {
-        console.warn(
-          'Dashboard status poll had partial failures:',
-          failedResults.map(result => result.reason?.message || result.reason)
-        )
-      }
-    } catch (err) {
-      if (signal?.aborted) return
-      console.error('Failed to load status:', err)
-    } finally {
-      statusPollInFlight.current = false
-      setLoading(false)
+      const { data } = await api.get('/system-health', { signal, timeout: 10000 })
+      if (!signal.aborted) setHealth(data)
+    } catch {
+      if (!signal.aborted) setHealth(null)
     }
   }
 
@@ -218,8 +170,12 @@ export default function Dashboard() {
   }
 
   const loadLiveContext = async (signal) => {
-    const { data } = await viewerActivityAPI.getStatus({ signal })
-    if (!signal.aborted) setViewerActivityStatus(data)
+    try {
+      const { data } = await viewerActivityAPI.getStatus({ signal, timeout: 10000 })
+      if (!signal.aborted) setViewerActivityStatus(data)
+    } catch {
+      if (!signal.aborted) setViewerActivityStatus(null)
+    }
   }
 
   const loadUdiStats = async (signal) => {
@@ -364,28 +320,46 @@ export default function Dashboard() {
     }
   }
 
+  const handleRunCommand = async command => {
+    const run = status?.run_status
+    if (!run?.run_id || !run['can_' + command] || view.unavailable || actionLoading) return
+    if (command === 'discard' && !window.confirm('Discard this paused Full Check and its saved progress? Starting a new check is a separate action.')) return
+    setActionLoading(command)
+    try {
+      await automationAPI[command + 'Run'](run.run_id)
+      toast({ title: { pause: 'Pause requested', resume: 'Resume requested', discard: 'Discard requested' }[command] })
+    } catch (error) {
+      toast({ title: 'Run request failed', variant: 'destructive',
+        description: error.response?.status === 409
+          ? 'The run changed or this action is currently blocked. Review the refreshed status.'
+          : 'Could not change the run. Review its status before trying again.' })
+    } finally {
+      loadStatus()
+      setActionLoading('')
+    }
+  }
+
   const handleStopActiveRun = async () => {
+    const stopAutomation = view.full && status?.run_status?.state !== 'queued'
+    if (view.unavailable || !window.confirm(stopAutomation
+      ? 'Stop the Full Check and cancel pending work? This cannot be resumed.'
+      : 'Stop the current check and clear the Stream Checker queue?')) return
     try {
       setActionLoading('stop-run')
-
-      const activeStreamCheck = Boolean(
-        streamCheckerStatus?.stream_checking_mode ||
-        streamCheckerStatus?.checking ||
-        (streamCheckerStatus?.queue?.queue_size || 0) > 0 ||
-        (streamCheckerStatus?.queue?.in_progress || 0) > 0
-      )
-      const activeAutomationRun = Boolean(status?.running || status?.run_status?.active)
-
-      if (activeStreamCheck) {
+      if (stopAutomation) {
+        const { data } = await automationAPI.abortRun()
+        if (data?.stop_requested === false) {
+          loadStatus()
+          toast({ title: 'Full Check is no longer active' })
+          return
+        }
+      } else {
         await streamCheckerAPI.clearQueue()
-      }
-      if (activeAutomationRun) {
-        await automationAPI.abortRun()
       }
 
       toast({
         title: "Stop Requested",
-        description: "Active automation and stream-check work is being stopped.",
+        description: stopAutomation ? 'The Full Check is stopping.' : 'The Stream Checker queue is being cleared.',
       })
       await loadStatus()
     } catch (err) {
@@ -473,11 +447,10 @@ export default function Dashboard() {
   const completed     = streamCheckerStatus?.queue?.completed  || 0
   const inProgress    = streamCheckerStatus?.queue?.in_progress || 0
   const queueState    = streamCheckerStatus?.queue?.state || 'idle'
-  const streamCheckerEtaDisplay = getQueueEtaDisplay(streamCheckerStatus?.queue)
   const checkerConcurrencyDisplay = getCheckerConcurrencyDisplay(streamCheckerStatus)
-  const totalProcessed = completed
-  const batchTotal    = completed + inProgress + queueSize
-  const queueProgress = batchTotal > 0 ? (completed / batchTotal) * 100 : 0
+  const totalProcessed = completed + (streamCheckerStatus?.queue?.failed || 0)
+  const batchTotal = totalProcessed + inProgress + queueSize
+  const queueProgress = batchTotal > 0 ? (totalProcessed / batchTotal) * 100 : 0
   const streamCheckerRunDisplay = getStreamCheckerRunDisplay({
     streamCheckerStatus,
     runState,
@@ -507,7 +480,7 @@ export default function Dashboard() {
     runStatus,
   })
   const rawRunProgressPercent = Number(runProgress.percent)
-  const runProgressPercent = abortedRunDisplay.progressPercent !== null
+  const runProgressPercent = view.active ? view.percent : abortedRunDisplay.progressPercent !== null
     ? abortedRunDisplay.progressPercent
     : streamQueueActive
     ? queueProgress
@@ -516,7 +489,7 @@ export default function Dashboard() {
     : Number.isFinite(rawRunProgressPercent)
       ? rawRunProgressPercent
       : 0
-  const runProgressCurrent = streamQueueActive ? completed : (singleStreamRunActive ? null : runProgress.current)
+  const runProgressCurrent = streamQueueActive ? totalProcessed : (singleStreamRunActive ? null : runProgress.current)
   const runProgressTotal = streamQueueActive ? batchTotal : (singleStreamRunActive ? null : runProgress.total)
   const hasRunProgressTotal = runProgressTotal !== null && runProgressTotal !== undefined
   const runProgressDetail = abortedRunDisplay.progressDetail || (hasRunProgressTotal
@@ -525,21 +498,23 @@ export default function Dashboard() {
       ? (streamProgress.channel_name || streamProgress.step || 'Single channel check in progress')
       : skippedRunDisplay.progressDetail || runProgress.message || runStatus.message || 'Waiting for progress')
   const showRunProgress = isProcessing || runState !== 'idle' || Object.keys(runProgress).length > 0
-  const showAutomationRunCard = shouldShowAutomationRunCard({
+  const showAutomationRunCard = view.active || shouldShowAutomationRunCard({
     showRunProgress,
     skippedRunDisplay,
   })
   const streamRunDisplayMessage = streamRunActive && queuedRun
     ? `${streamCheckerRunDisplay.displayMessage}; automation queued`
     : streamCheckerRunDisplay.displayMessage
-  const displayRunMessage = streamRunActive
+  const displayRunMessage = view.measuring && !streamRunActive
+    ? 'Checking assigned channels'
+    : streamRunActive
     ? streamRunDisplayMessage
     : abortedRunDisplay.message || skippedRunDisplay.message || runProgress.message || runStatus.message || 'Automation run status'
   const displayRunStageId = normalizeRunStageKey(streamRunActive ? streamCheckerRunDisplay.displayStageId : runStage)
   const displayRunStageLabel = streamRunActive ? streamCheckerRunDisplay.displayStageLabel : runStageLabel
   const displayRunningRun = runningRun || streamRunActive
   const runDisplayStageLabel = skippedRunDisplay.stageLabel || displayRunStageLabel
-  const runDisplayBadgeLabel = streamRunActive
+  const runDisplayBadgeLabel = view.paused ? 'Paused' : streamRunActive
     ? 'Running'
     : skippedRunDisplay.badgeLabel || (skippedRun
       ? 'Waiting'
@@ -683,7 +658,7 @@ export default function Dashboard() {
     batchTotal,
     completed,
     runCounts,
-  })
+  }).filter(metric => !['good', 'dead', 'blank', 'freeze'].includes(metric.key))
   const currentCheckingChannelName = isProcessing && streamProgress?.channel_name
     ? String(streamProgress.channel_name)
     : ''
@@ -724,7 +699,12 @@ export default function Dashboard() {
     udiInitializing: udiRefreshing,
     udiSyncing,
   })
-  const showStopRunAction = displayRunningRun || isProcessing
+  if (view.paused || view.unavailable || view.full) {
+    actionStates.runAutomation.disabled = true
+    actionStates.runAutomation.reason = view.unavailable ? 'Waiting for current check status.'
+      : view.paused ? 'Resume or discard the paused run before starting a new one.' : 'A Full Check is already active.'
+  }
+  const showStopRunAction = !view.paused && (displayRunningRun || isProcessing)
   const shadowMonitorStatus = viewerActivityStatus?.shadow_monitor
   const shadowWatchedCount = shadowMonitorStatus?.watched_count || 0
   const shadowLastEvent = shadowMonitorStatus?.last_event_type
@@ -736,7 +716,6 @@ export default function Dashboard() {
   const visibleViewerChannels = viewerChannels.slice(0, 6)
   const hiddenViewerChannelCount = Math.max(0, viewerChannels.length - visibleViewerChannels.length)
   const latestRecordedRun = runHistoryBaseline.latest
-  const overviewMetrics = displayRunMetrics.filter(metric => ['checked', 'good', 'dead', 'hidden', 'ready'].includes(metric.key))
 
   const syncBadgeClass =
     syncStatus === 'completed' ? 'bg-green-600 text-white border-transparent' :
@@ -792,6 +771,12 @@ export default function Dashboard() {
         </div>
       </div>
 
+      <SystemSummary health={health} viewers={viewerActivityStatus} />
+      <div id="active-check" tabIndex={-1} className="scroll-mt-20 space-y-3">
+      {view.outdated && <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3 text-sm">
+        {view.unavailable ? 'Check status unavailable or out of date. Controls are disabled.' : 'Stream progress is out of date.'}
+        <Button size="sm" variant="outline" onClick={loadStatus}>Refresh status</Button>
+      </div>}
       {!showAutomationRunCard && (
         <Card className="border-primary/20">
           <CardContent className="space-y-4 p-5">
@@ -826,18 +811,20 @@ export default function Dashboard() {
             <div className="space-y-1">
               <CardTitle className="flex items-center gap-2 text-lg">
                 <ListChecks className="h-5 w-5 text-muted-foreground" />
-                {displayRunningRun ? 'Check in progress' : queuedRun ? 'Automation queued' : 'Latest run'}
+                {view.active ? view.label : 'Latest automation run'}
               </CardTitle>
-              <CardDescription>{displayRunMessage}</CardDescription>
+              <CardDescription><NetworkText>{displayRunMessage}</NetworkText></CardDescription>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              {view.active && <Button asChild variant="outline"><Link to="/stream-checker">Details</Link></Button>}
+              <MaintenanceButtons run={runStatus} busy={Boolean(actionLoading) || view.unavailable} onCommand={handleRunCommand} />
               {showStopRunAction && (
                 <Button
                   type="button"
                   variant="destructive"
                   className="min-h-11"
                   onClick={handleStopActiveRun}
-                  disabled={actionLoading === 'stop-run'}
+                  disabled={Boolean(actionLoading) || view.unavailable || runStatus.pause_requested}
                   title="Stop the active automation or stream-check run"
                 >
                   {actionLoading === 'stop-run' ? (
@@ -845,7 +832,7 @@ export default function Dashboard() {
                   ) : (
                     <StopCircle className="mr-2 h-4 w-4" />
                   )}
-                  Stop Run
+                  {view.full && !queuedRun ? 'Stop Full Check' : 'Stop queue'}
                 </Button>
               )}
               <Badge variant="outline" className={`w-fit gap-1 ${runBadgeClass}`}>
@@ -866,10 +853,10 @@ export default function Dashboard() {
 
             <div>
               <div className="mb-2 flex items-center justify-between gap-3 text-sm">
-                <span className="text-muted-foreground">{runProgressDetail}</span>
-                <span className="text-muted-foreground">{Math.round(runProgressPercent)}%</span>
+                <span className="text-muted-foreground">{view.measuring ? view.channels : runProgressDetail}</span>
+                <span className="text-muted-foreground">{runProgressPercent == null ? 'Progress unknown' : Math.round(runProgressPercent) + '%'}</span>
               </div>
-              <Progress value={runProgressPercent} className="h-2" />
+              {runProgressPercent != null && <Progress value={runProgressPercent} className="h-2" aria-label="Run progress" />}
               {currentCheckingChannelName && (
                 <div
                   className="mt-2 flex min-w-0 items-center gap-2 rounded-md border border-border/60 bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
@@ -906,14 +893,7 @@ export default function Dashboard() {
               </div>
             )}
 
-            <div className="grid grid-cols-2 gap-3 border-t pt-4 sm:grid-cols-3 lg:grid-cols-5">
-              {overviewMetrics.map(metric => (
-                <div key={metric.key} className="min-w-0" title={metric.description}>
-                  <div className="text-xs text-muted-foreground">{metric.label}</div>
-                  <div className="mt-1 text-xl font-semibold tabular-nums">{metric.value === null ? 'N/A' : metric.value}</div>
-                </div>
-              ))}
-            </div>
+            {view.active && <LiveCheckFacts view={view} run={runStatus} />}
 
             <details className="rounded-lg border bg-muted/20 p-3">
               <summary className="cursor-pointer text-sm font-semibold marker:text-primary">Stages and performance details</summary>
@@ -980,6 +960,9 @@ export default function Dashboard() {
           </CardContent>
         </Card>
       )}
+
+      </div>
+      <QualityResults active={view.active} />
 
       {/* Background services are separate from the actual check state above. */}
       <div className="flex flex-wrap items-center gap-x-5 gap-y-2 px-1 text-xs text-muted-foreground">
@@ -1219,16 +1202,7 @@ export default function Dashboard() {
                 <div className="pt-2">
                   <div className="flex justify-between items-center mb-2">
                     <Label className="text-xs text-muted-foreground block">Processing Progress</Label>
-                    {streamCheckerEtaDisplay.label ? (
-                      <span
-                        className={`text-xs text-muted-foreground ${streamCheckerEtaDisplay.pulse ? 'animate-pulse text-primary/70' : ''}`}
-                        title={streamCheckerEtaDisplay.title}
-                      >
-                        {streamCheckerEtaDisplay.label}
-                      </span>
-                    ) : (
-                      null
-                    )}
+                    <span className="text-xs text-muted-foreground">{view.timing.remaining}</span>
                   </div>
                   <Progress value={queueProgress} className="h-2" />
                 </div>

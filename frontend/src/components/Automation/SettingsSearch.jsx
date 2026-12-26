@@ -23,7 +23,7 @@ export default function SettingsSearch() {
         {matches.map(item => <li key={item.to + item.name}>
           <Link className="flex items-center justify-between gap-2 rounded-md p-2 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
             to={item.to} onClick={() => setQuery('')}>
-            <span className="min-w-0 wrap-anywhere"><span className="font-medium">{item.name}</span>
+            <span className="min-w-0 wrap-anywhere"><span className="font-medium">{item.name}</span>{' '}
               <span className="ml-2 text-xs text-muted-foreground">{item.section}</span>
             </span>
             <ChevronRight className="h-4 w-4 shrink-0" aria-hidden="true" />

@@ -954,6 +954,40 @@ def _render_changelog_run_export(
     return output.getvalue(), extension, mimetype
 
 
+def dashboard_results_response(*, args):
+    from apps.telemetry.check_results import check_results, CATEGORIES, PROBES, RUN_TYPES
+    from apps.telemetry.telemetry_db import Run, get_session
+
+    category = args.get("category")
+    if category and category not in CATEGORIES and category not in {"unchecked_" + p for p in PROBES}:
+        return jsonify({"error": "Unknown result category"}), 400
+    try:
+        run_id = int(args["run_id"]) if "run_id" in args else None
+        page = int(args.get("page", 1))
+        if not 1 <= page <= 1000000 or (run_id is not None and not 0 < run_id < 2**63):
+            raise ValueError
+        if category and not run_id:
+            raise ValueError
+    except (TypeError, ValueError):
+        return jsonify({"error": "A valid run ID and page are required for details"}), 400
+
+    session = get_session()
+    try:
+        query = session.query(Run).filter(Run.run_type.in_(RUN_TYPES))
+        if run_id is not None:
+            query = query.filter(Run.id == run_id)
+        run = query.order_by(Run.id.desc()).first()
+        if run is None:
+            if run_id is not None:
+                return jsonify({"error": "Run not found"}), 404
+            return jsonify({"run_id": None})
+        return jsonify(check_results(run, category, page))
+    except (TypeError, ValueError, AttributeError):
+        return jsonify({"error": "Saved results unavailable"}), 422
+    finally:
+        session.close()
+
+
 def export_changelog_run_response(*, run_id: int, request_args: Any):
     """Export stream rows captured inside one changelog/telemetry run."""
     try:

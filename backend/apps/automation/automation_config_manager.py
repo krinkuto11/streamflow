@@ -460,7 +460,7 @@ class AutomationConfigManager:
         try:
             extra = {}
             for k,v in profile_data.items():
-                if k not in ['name', 'description', 'enabled', 'parallel_checks']:
+                if k not in ['name', 'description', 'enabled', 'parallel_checks', 'id']:
                     extra[k] = v
             p = AutomationProfile(
                 name=profile_data.get("name", "New Profile"),

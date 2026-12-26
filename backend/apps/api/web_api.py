@@ -1271,6 +1271,12 @@ def get_changelog():
     """Get recent changelog entries from the new telemetry database."""
     return get_changelog_response(request_args=request.args)
 
+@app.route('/api/dashboard/results', methods=['GET'])
+def get_dashboard_results():
+    from apps.api.telemetry_handlers import dashboard_results_response
+    return dashboard_results_response(args=request.args)
+
+
 @app.route('/api/changelog/<int:run_id>/export', methods=['GET'])
 def export_changelog_run(run_id):
     """Export stream rows for one changelog run."""
@@ -2204,6 +2210,21 @@ def bulk_delete_automation_profiles():
         payload=request.get_json(silent=True),
         get_automation_config_manager=get_automation_config_manager,
     )
+
+
+@app.route('/api/automation/profiles/<profile_id>/impact', methods=['GET'])
+def get_profile_impact(profile_id):
+    """Preview assignments from the current inventory without probing providers."""
+    from apps.automation.profile_impact import profile_impact
+
+    config = get_automation_config_manager()
+    if not config.get_profile(profile_id):
+        return jsonify({"error": "Profile not found"}), 404
+    udi = get_udi_manager()
+    if not udi.is_initialized():
+        return jsonify({"error": "Channel inventory unavailable"}), 503
+    return jsonify(profile_impact(profile_id, udi.get_channels(), config.get_all_periods(),
+                                  config.get_bulk_enrichment_data()))
 
 
 @app.route('/api/automation/profiles/<profile_id>', methods=['GET', 'PUT', 'DELETE'])

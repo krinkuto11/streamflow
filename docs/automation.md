@@ -32,7 +32,27 @@ require a full refresh.
 
 ## Automation Profiles
 
-Profiles live in `automation_config.json` under `profiles`. A profile has three sections:
+Open **Settings → Automation → Profiles**. Choose **Edit** beside a profile to
+open **Playlist Updating**, **Stream Matching**, **Stream Checking** or
+**Channel Visibility**. Each card opens its panel even if the feature is
+disabled. Use the switch inside the panel to change its state. Switching
+panels keeps your edits until you save or cancel.
+
+Expand **Assigned channels** above the name to review the current channel list.
+A channel appears once with each assignment beneath it. Direct assignments
+override group assignments of the same kind or period. Disabled periods are
+marked. This preview shows saved links, including EPG overrides. The period
+schedule, priority and enabled settings still determine which profile runs.
+Use **Refresh** to check for changes made in another session.
+
+**Duplicate** opens a new draft with the source settings. Saving creates a
+new profile ID without channel, group, period or EPG assignments. To review
+two saved profiles side by side, open **Compare profiles** and choose each
+one by name and ID. Clear **Only show differences** to see matching settings.
+Provider IDs and priority lists keep their order. A missing setting may use
+a default, so this is a comparison of saved values only.
+
+The following examples show the corresponding profile settings.
 
 ### `m3u_update`
 

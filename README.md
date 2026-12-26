@@ -19,7 +19,7 @@ profiles for individual channels and groups.
 - **Stream Monitoring:** monitoring sessions with source health, reliability, screenshots, speed history and a timeline. Supported AceStream sources can use optional OpenStream API monitoring.
 - **Shadow Monitor:** optional viewer-side monitoring and recovery for active channels, with its own watcher identity and channel scope.
 - **Playback stability history:** optionally record delivery stalls and source switches from existing Dispatcharr viewer sessions without opening another provider connection; persist history and opt selected profiles into stability-based score deductions.
-- **Dashboard and analytics:** run stages, checked/good/dead/hidden/restored counters, schedules, playback status and historical charts.
+- **Dashboard and analytics:** run stages, a shared live progress bar, saved stream results by run, schedules, playback status and historical charts.
 - **Appearance and Help:** responsive desktop/mobile navigation, Light/Dark/Auto/Matrix appearance, and in-app operator guides with setting locations.
 - **Hardware and API:** CPU probing by default, optional supported hardware acceleration with CPU fallback, and a REST API.
 

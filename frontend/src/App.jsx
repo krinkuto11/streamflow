@@ -7,6 +7,7 @@ import { useToast } from '@/hooks/use-toast.js'
 import { api } from '@/services/api.js'
 import { useVisiblePolling } from '@/hooks/use-visible-polling.js'
 import { AppErrorBoundary } from '@/components/AppErrorBoundary.jsx'
+import { RunStatusProvider } from '@/components/Dashboard/RunStatus.jsx'
 import StreamFlowInitializingScreen from '@/components/Dashboard/StreamFlowInitializingScreen.jsx'
 import {
   getInitializationStateFromStatus,
@@ -244,6 +245,7 @@ function App() {
             /></>
           ) : (
             <AppErrorBoundary>
+              <RunStatusProvider enabled={!startupGateActive}>
               <Suspense fallback={<PageLoading />}>
                 <Routes>
                   <Route path="/" element={<Dashboard />} />
@@ -263,6 +265,7 @@ function App() {
                   <Route path="*" element={<Navigate to="/" replace />} />
                 </Routes>
               </Suspense>
+              </RunStatusProvider>
             </AppErrorBoundary>
           )}
         </div>
