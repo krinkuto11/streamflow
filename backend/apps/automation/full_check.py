@@ -65,13 +65,16 @@ _NUMBERS = set("""
     queue_s wait_s analysis_s preempted_s retries preemptions peak_per_channel duration_s
     checking_capacity global_limit provider_capacity viewers global_worker_limit active_viewers shadow_watchers
     viewer_preempted provider_usage_unavailable provider_profile_not_allowed provider_permissions_unverified
+    silent_audio_confirmation_count silent_audio_confirmations silent_audio_track_count
     planned_skipped_count peak_probe_slots planned_streams_count retained_streams_count account_id
     recheck_wait_s recheck_preemptions recheck_queue_s recheck_analysis_s recheck_preempted_s
 """.split())
 _FLAGS = set("""
     success skipped from_cache provider_limit_skipped blank_detected freeze_detected
     silent_audio_detected silent_detected audio_silent is_hdr hdr is_dead changed
-    low_quality_detected was_dead
+    silent_audio_probe_ran silent_audio_confirmed visual_probe_ran visual_probe_completed
+    visual_probe_incomplete blank_probe_ran freeze_probe_ran loop_probe_ran loop_detected
+    low_quality_detected failed_quality_check measurement_incomplete was_dead
 """.split())
 _GROUPS = set("""
     removed_streams streams checked_streams dead_streams revived_streams skipped_streams
@@ -79,12 +82,15 @@ _GROUPS = set("""
     recheck_wait_reasons_s
 """.split())
 _ENUMS = {
-    'status', 'reason', 'skip_reason', 'dead_reason', 'quality_reason_detail',
+    'status', 'reason', 'reason_detail', 'skip_reason', 'dead_reason', 'quality_reason', 'quality_reason_detail',
+    'silent_audio_action', 'measurement_incomplete_reason',
     'action', 'video_codec', 'audio_codec', 'codec', 'silent_audio_status',
 }
 _KNOWN = set("""
     completed failed success skipped incomplete_bitrate dead alive removed retained
     checked revived offline online none blank black freeze frozen low_quality unstable
+    missing_bitrate missing_bitrate_after_recheck viewer_preempted cached probe_failed error
+    report_only demote remove silence loop_detected revival_disabled
     no_audio silent silent_audio audio_missing no_video no_data timeout provider_limit
     max_streams_reached checking_capacity provider_capacity hide show hidden ready
     h264 hevc h265 mpeg2video vp9 av1 aac mp2 mp3 ac3 eac3 opus
