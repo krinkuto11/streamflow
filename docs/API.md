@@ -133,6 +133,8 @@ The default `recent` order still uses `last_seen`.
 | GET | `/api/automation/profiles` | List profiles |
 | POST | `/api/automation/profiles` | Create a profile |
 | GET | `/api/automation/profiles/<profile_id>` | Read a profile |
+| GET | `/api/automation/profiles/<profile_id>/impact` | Preview channel assignments affected by editing this profile |
+| GET | `/api/dashboard/results` | Read the latest saved check summary or pass its numeric `run_id`, a `category` and a `page` for details |
 | PUT | `/api/automation/profiles/<profile_id>` | Update a profile |
 | DELETE | `/api/automation/profiles/<profile_id>` | Delete a profile |
 | GET | `/api/automation/periods` | List periods |

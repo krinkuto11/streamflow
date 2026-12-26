@@ -506,13 +506,29 @@ fallback.
 
 ## Dashboard, Changelog, And Logs
 
-Use the Dashboard for live state:
+The Dashboard separates a **Full Check** from work in the **Stream Checker
+queue**. The progress bar on other pages opens the same live check. Channel
+progress includes completed and failed channels. During a batch, processed
+streams include skipped assignments. The measured count only includes new
+measurements. The estimated finish uses local time. Estimates and wait reasons
+depend on current queue data and may be unavailable early in a run.
 
-- current automation stage
-- queue progress
-- stream checker status
-- Shadow Monitor watched-channel status
-- last update time
+Open **Details** for the Stream Checker. **Pause** appears when the active
+Full Check supports a safe pause. Wait for **Full Check paused** before
+maintenance. **Resume** uses the saved progress. When the saved run is
+incompatible, review the reason and choose **Discard paused run** only if you
+intend to abandon that progress. Start a fresh run separately with
+**Run automation**. **Stop Full Check** and **Stop queue** cancel their
+respective work. A stale status warning calls for a refresh before acting.
+
+**Latest saved check** shows the recorded run number and time separately
+from current activity. Select a count to see the matching channel and stream
+pairs from that exact report. Quality issues can overlap with failures and
+visual or audio findings. A working stream can have report-only silence.
+Choose an unverified count to inspect cached, skipped or inconclusive results.
+Missing detector results give no evidence that a stream passed that test.
+Open **System Health** for local diagnostics and an explicit extended check.
+Viewer counts exclude shadow watcher clients.
 
 Use Changelog for completed actions:
 

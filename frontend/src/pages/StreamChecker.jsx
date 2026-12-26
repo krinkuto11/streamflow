@@ -3,7 +3,7 @@ import { ProviderCheckResult } from '@/components/ProviderCheckResult.jsx'
 import { SilentAudioResult } from '@/components/SilentAudioResult.jsx'
 import { AudioHealthResult } from '@/components/AudioHealthResult.jsx'
 import { NetworkText, useNetworkText } from '@/components/NetworkPrivacy.jsx'
-import { useState, useEffect, useReducer, useRef } from 'react'
+import { useState, useEffect, useReducer } from 'react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
 import { Button } from '@/components/ui/button.jsx'
 import { Badge } from '@/components/ui/badge.jsx'
@@ -17,7 +17,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs.j
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select.jsx'
 import { Pagination, PaginationContent, PaginationItem, PaginationLink, PaginationNext, PaginationPrevious } from '@/components/ui/pagination.jsx'
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion.jsx'
-import { useVisiblePolling } from '@/hooks/use-visible-polling.js'
+import { useRunStatus } from '@/components/Dashboard/RunStatus.jsx'
 import { StreamCountdown } from '@/components/StreamCountdown.jsx'
 import { VirtualStreamRows } from '@/components/VirtualStreamRows.jsx'
 import { useToast } from '@/hooks/use-toast.js'
@@ -26,7 +26,6 @@ import { formatDuration } from '@/lib/time-format.js'
 import { getExternalStaleDiagnosticsDisplay } from '@/lib/external-stale-diagnostics-display.js'
 import { getQueueEtaDisplay } from '@/lib/queue-eta-display.js'
 import { getCurrentProgressDisplay } from '@/lib/stream-checker-progress-display.js'
-import { loadStreamCheckerPoll } from '@/lib/stream-checker-poll.js'
 import { streamCheckerConfigReducer } from '@/lib/stream-checker-config.js'
 import { selectParallelCheckProgress } from '@/lib/parallel-check-progress.js'
 import { getHardwareAnalysisPathDisplay, getHardwareOperatorNote, getHardwareRuntimeDeviceLabel } from '@/lib/hardware-status-display.js'
@@ -69,8 +68,8 @@ import { checkerFields, findSection } from '@/lib/settings-navigation.js'
 
 export default function StreamChecker() {
   const privateText = useNetworkText()
-  const [status, setStatus] = useState(null)
-  const [ordinaryProgress, setProgress] = useState(null)
+  const { streamCheckerStatus: status, refresh, loading: statusLoading, view } = useRunStatus()
+  const ordinaryProgress = status?.progress
   const [selectedCheckChannel, setSelectedCheckChannel] = useState(null)
   const parallelChecks = status?.parallel_checks || []
   const progress = selectParallelCheckProgress(parallelChecks, ordinaryProgress, selectedCheckChannel)
@@ -81,7 +80,7 @@ export default function StreamChecker() {
   const configEditing = draft !== null
   const target = useLocation().hash.slice(1)
   const linkedTab = findSection(checkerFields, target)
-  useSettingTarget(linkedTab && target, !loading && Boolean(config), 'checker-configuration')
+  useSettingTarget(linkedTab && target, !loading && !statusLoading && Boolean(config), 'checker-configuration')
   const editedConfig = draft ?? config
   const cancelConfigEdit = () => dispatchConfig({ type: 'cancel' })
   const [deadStreams, setDeadStreams] = useState([])
@@ -98,33 +97,22 @@ export default function StreamChecker() {
   const [queueStartMode, setQueueStartMode] = useState('first')
   const [queueStartChannelId, setQueueStartChannelId] = useState('')
   const [queueStartInitialized, setQueueStartInitialized] = useState(false)
-  const activeCheckRef = useRef(false)
   const { toast } = useToast()
 
-  const initialPollLoaded = useRef(false)
-  useVisiblePolling(async signal => {
-    await loadData(!initialPollLoaded.current, signal)
-    if (!signal.aborted) initialPollLoaded.current = true
-  }, () => activeCheckRef.current ? 1000 : 5000)
-
   useEffect(() => {
+    const controller = new AbortController()
+    loadData(controller.signal)
     loadStartChannels()
+    return () => controller.abort()
   }, [])
 
-  const loadData = async (includeSettings = true, signal) => {
+  const loadData = async (signal) => {
     try {
-      const { statusResult, progressResult, configResult, hardwareResult } =
-        await loadStreamCheckerPoll(streamCheckerAPI, includeSettings, signal ? { signal } : undefined)
+      if (!signal) refresh()
+      const [configResult, hardwareResult] = await Promise.allSettled([
+        streamCheckerAPI.getConfig({ signal }), streamCheckerAPI.getHardwareStatus({ signal }),
+      ])
       if (signal?.aborted) return
-      if (statusResult.status === 'fulfilled') {
-        const latestStatus = statusResult.value.data
-        setStatus(latestStatus)
-        activeCheckRef.current = Boolean(
-          latestStatus?.stream_checking_mode || latestStatus?.checking
-          || latestStatus?.queue?.queue_size > 0 || latestStatus?.queue?.in_progress > 0
-        )
-      }
-      if (progressResult.status === 'fulfilled') setProgress(progressResult.value.data)
       if (configResult?.status === 'fulfilled') {
         dispatchConfig({ type: 'loaded', config: configResult.value.data })
       }
@@ -138,13 +126,13 @@ export default function StreamChecker() {
         }
         setQueueStartInitialized(true)
       }
-      const failed = [statusResult, progressResult, configResult, hardwareResult]
+      const failed = [configResult, hardwareResult]
         .filter(result => result?.status === 'rejected')
       if (failed.length > 0) console.warn('Stream checker data partially unavailable:', failed.map(result => result.reason))
     } catch (err) {
       console.error('Failed to load stream checker data:', err)
     } finally {
-      setLoading(false)
+      if (!signal?.aborted) setLoading(false)
     }
   }
 
@@ -357,7 +345,7 @@ export default function StreamChecker() {
     }
   }
 
-  if (loading) {
+  if (loading || statusLoading) {
     return (
       <div className="flex items-center justify-center h-64">
         <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
@@ -401,7 +389,7 @@ export default function StreamChecker() {
     : queueStartMode === 'channel'
       ? (selectedStartChannel?.name || 'Select a channel')
       : (firstStartChannel?.name || 'First channel')
-  const queueAllDisabled = isChecking || actionLoading === 'queue-all' || actionLoading === 'queue-start' || (queueStartMode === 'channel' && !queueStartChannelId)
+  const queueAllDisabled = view.unavailable || view.paused || isChecking || actionLoading === 'queue-all' || actionLoading === 'queue-start' || (queueStartMode === 'channel' && !queueStartChannelId)
   const runtimeDeviceLabel = getHardwareRuntimeDeviceLabel(hardwareStatus)
   const ffmpegModeLabel = hardwareStatus?.config?.enabled
     ? (hardwareStatus?.mode_supported ? 'Reported' : 'Not reported')
