@@ -7,6 +7,7 @@ from apps.stream.audio_codec_scoring import audio_codec_points
 from apps.core.log_sanitizer import audit_ref as _audit_ref
 from apps.automation.automation_config_manager import get_automation_config_manager
 from apps.core.stream_stats_utils import calculate_channel_averages, is_stream_dead as utils_is_stream_dead
+from .ranking import sort_fields
 
 logger = logging.getLogger("apps.stream.stream_checker_service")
 
@@ -398,7 +399,7 @@ class CheckerClassificationMixin:
             logger.warning('Playback Stability evidence unavailable; using unchanged quality scoring')
         return prepared
 
-    def _calculate_stream_score(self, stream_data: Dict, priority_m3u_ids: List[int] = None, priority_mode: str = 'absolute', scoring_weights: Dict = None) -> float:
+    def _calculate_stream_score(self, stream_data: Dict, priority_m3u_ids: List[int] = None, priority_mode: str = 'absolute', scoring_weights: Dict = None, *, trace=None) -> float:
         """Calculate a quality score for a stream based on analysis.
 
         Applies M3U account priority matching the order in the channel's Automation Profile.
@@ -503,12 +504,21 @@ class CheckerClassificationMixin:
             contributions['audio'] = audio_codec_points(stream_data, audio_weights)
         total = sum(contributions.values())
         score = self._apply_playback_stability_score(total, stream_data, scoring_weights)
+        after_stability = score
         latency = stream_data.get('startup_time_ms')
         target = profile.get('startup_target_ms')
         if profile.get('use_startup_time') is True and _positive_number(latency):
             target = target if _positive_number(target) else 3000
             score *= 1 - 0.25 * max(0.0, 1 - target / latency)
 
+        if trace is not None:
+            trace.update(
+                weights=weights, contributions=contributions, total=total,
+                bitrate_target=bitrate_target, fps_target=fps_target, prefer_h265=prefer_h265,
+                playback_deduction=total - after_stability, startup_deduction=after_stability - score,
+                startup_target=target if profile.get('use_startup_time') is True else None,
+                before_rounding=score,
+            )
         measured_bitrate = stream_data.get('bitrate_kbps')
         density = None
         if _positive_number(measured_bitrate) and width > 0 and height > 0 and _positive_number(fps):
@@ -648,20 +658,6 @@ class CheckerClassificationMixin:
         # 4. Quality Score (lower is better, so negate the 0-1 scale)
         quality_score = -stream_data.get('score', 0.0)
 
-        if priority_mode == 'same_resolution':
-            return (res_tier, account_rank, quality_score)
-        elif priority_mode == 'playlist_score':
-            # Playlist rank first, then quality score within the same playlist/account.
-            return (account_rank, quality_score)
-        elif priority_mode == 'score_playlist':
-            # Score first, playlist rank only breaks equal-score ties.
-            return (quality_score, account_rank)
-        elif priority_mode == 'equal':
-            # In 'equal' mode, resolution and quality matter, but not M3U account priority
-            return (res_tier, quality_score)
-        elif priority_mode == 'quality':
-            # Score-only mode: sort purely by quality score, ignoring account rank and resolution tier
-            return (quality_score,)
-        else: # 'absolute' mode
-            return (account_rank, res_tier, quality_score)
+        fields = {'playlist': account_rank, 'resolution': res_tier, 'score': quality_score}
+        return tuple(fields[key] for key in sort_fields(priority_mode))
 

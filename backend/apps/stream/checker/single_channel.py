@@ -897,6 +897,8 @@ class CheckerSingleChannelMixin:
                 'stream_details': [],
                 'skipped_streams': check_result.get('skipped_streams', []) if checking_enabled else [],
             }
+            if checking_enabled and check_result.get('score_inputs'):
+                check_stats['score_inputs'] = check_result['score_inputs']
             if checking_enabled and profile_progress_context.get('run_mode') == 'teamarr_preflight':
                 # Keep the bounded public snapshot, including removed candidates and
                 # original measurement times, with the changelog's channel stats.

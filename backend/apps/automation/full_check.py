@@ -127,7 +127,12 @@ def project(data):
         return data if type(data) is int else None
     result = {}
     for key, value in data.items():
-        if key in _GROUPS and isinstance(value, (list, dict)):
+        if key == 'score_inputs':
+            from apps.stream.checker.score_inputs import project_inputs
+            inputs = project_inputs(value)
+            if inputs:
+                result[key] = inputs
+        elif key in _GROUPS and isinstance(value, (list, dict)):
             result[key] = project(value)
         elif key in _NUMBERS and type(value) in (int, float) and math.isfinite(value):
             result[key] = value

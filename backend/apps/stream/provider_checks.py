@@ -125,6 +125,11 @@ class ProbePlan:
         return result
 
 
+def provider_options(rule):
+    """Resolve the same per-account settings for a live probe and an offline replay."""
+    return _BASIC if rule.get("mode") == "basic" else rule
+
+
 def build_plans(streams, checking, profile_id, analysis, thresholds, recheck_enabled):
     """Keep reservation, URL rewriting and viewer preemption in the shared scheduler."""
     overrides = checking.get("provider_overrides", {})
@@ -142,7 +147,7 @@ def build_plans(streams, checking, profile_id, analysis, thresholds, recheck_ena
         if key not in by_account:
             rule = rules.get(key, {})
             mode = rule.get("mode", "standard")
-            options = _BASIC if mode == "basic" else rule
+            options = provider_options(rule)
             effective = {**checking, **options}
             recheck = options.get("bitrate_recheck_enabled", recheck_enabled)
             params = {name: options[name] for name in _LIMITS if name in options}

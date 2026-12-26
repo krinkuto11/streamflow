@@ -255,6 +255,7 @@ def build_run_report(
                         'revived_streams': c_result.get('revived_streams', []),
                         'skipped_streams': c_result.get('skipped_streams', []),
                         'checked_streams': c_result.get('checked_streams', []),
+                        **({'score_inputs': c_result['score_inputs']} if c_result.get('score_inputs') else {}),
                         'error': c_result.get('error')
                     }
                 })

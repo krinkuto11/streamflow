@@ -234,6 +234,7 @@ class CheckerChangelogMixin:
                                 "avg_bitrate": entry.get('avg_bitrate', 'N/A'),
                                 "avg_fps": entry.get('avg_fps', 'N/A'),
                                 "stream_details": entry.get('stream_stats', []),
+                                **({'score_inputs': entry['score_inputs']} if entry.get('score_inputs') else {}),
                                 "skipped_streams": entry.get('skipped_streams', []),
                             }
                         }

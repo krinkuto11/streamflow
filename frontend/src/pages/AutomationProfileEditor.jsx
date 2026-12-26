@@ -22,6 +22,7 @@ import { Loader2, ArrowLeft, Save, AlertCircle, ArrowUp, ArrowDown, GripVertical
 import { profileSections, ProfileSections } from '@/components/Automation/ProfileSections.jsx'
 import { RunActions, validateRunActions, runActionStatus } from '@/components/Automation/RunActions.jsx'
 import { ProfileImpact } from '@/components/Automation/ProfileTools.jsx'
+import { ScorePreview } from '@/components/Automation/ScorePreview.jsx'
 import { duplicateProfile, profileCreatedId } from '@/lib/profile-tools.js'
 import { automationAPI, m3uAPI, playbackStabilityAPI } from '@/services/api.js'
 import { AudioCodecScoring } from '@/components/AudioCodecScoring.jsx'
@@ -913,6 +914,10 @@ export default function AutomationProfileEditor() {
                                 </div>
                             )}
                         </div>
+                    )}
+
+                    {activeStep === 'stream_checking' && (
+                        <ScorePreview key={profileId} profileId={profileId} profile={profile} pendingOverrides={providerDraft?.dirty} />
                     )}
 
                     {activeStep === 'channel_visibility_automation' && (
