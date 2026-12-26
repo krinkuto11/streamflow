@@ -39,6 +39,7 @@ class CheckerConcurrentChannelMixin:
         expected_progress_generation: Optional[int] = None,
         preflight_context: Optional[Dict] = None,
         require_selected_profile: bool = False,
+        channel_pair=None,
     ):
         """Check and reorder streams for a specific channel using parallel thread pool.
 
@@ -122,6 +123,7 @@ class CheckerConcurrentChannelMixin:
         batch_enabled = batch_config.get('enabled', True)
         batch_size = batch_config.get('batch_size', 10)
         batch_stats_list = []
+        stats_saved = True
         # Initialised here; built from the resolved profile below so every
         # _is_stream_dead() call uses the correct profile including forced_profile_id.
         _threshold_config: Dict[str, Any] = {}
@@ -279,6 +281,10 @@ class CheckerConcurrentChannelMixin:
             )
 
             streams = self._checker_fetch_channel_streams(channel_id)
+            if channel_pair is not None and channel_pair.started:
+                # This channel's initial probes already ran. Refuse a changed
+                # assignment even if it is now empty or the old URL is cached.
+                channel_pair.validate(self, udi, channel_id, profile)
             # Preserved custom streams (e.g. a plugin's fallback stream) are taken out
             # of the evaluated set up front: never probed, scored, marked dead or
             # counted against the stream limit. They are appended last at write-back.
@@ -563,6 +569,13 @@ class CheckerConcurrentChannelMixin:
             if streams_to_check:
                 logger.info(f"Starting smart parallel analysis of {total_streams} streams with {global_limit} global workers")
 
+                if (channel_pair is not None and channel_id == channel_pair.first
+                        and not custom_stream_ids and not streams_already_checked
+                        and not protected_active_stream_ids and assigned_stream_ids == current_stream_ids):
+                    channel_pair.prepare(
+                        batch, udi, account_limiter, profile, force_check, bitrate_recheck_enabled, global_limit,
+                    )
+
                 update_run_progress(
                     channel_id=channel_id,
                     channel_name=channel_name,
@@ -601,6 +614,7 @@ class CheckerConcurrentChannelMixin:
                         blank_check_enabled=blank_check_enabled,
                         freeze_check_enabled=freeze_check_enabled,
                         bitrate_recheck_enabled=bitrate_recheck_enabled,
+                        channel_pair=channel_pair,
                     )
                 finally:
                     _heartbeat_stop.set()
@@ -629,6 +643,9 @@ class CheckerConcurrentChannelMixin:
                 )
                 if abort_result:
                     return abort_result
+
+                if channel_pair is not None and channel_pair.started:
+                    channel_pair.validate(self, udi, channel_id, profile, refresh=True)
 
                 # Process results - ALL checks are complete at this point
                 # Collect stats for batch update to minimize API calls
@@ -719,6 +736,8 @@ class CheckerConcurrentChannelMixin:
                         stats_item = self._prepare_stream_stats_for_batch(analyzed)
                         if stats_item:
                             batch_stats_list.append(stats_item)
+                        else:
+                            stats_saved = False
 
                     if is_dead and not was_dead:
                         failed_connectivity = self._require_quality_check_connectivity(
@@ -822,8 +841,8 @@ class CheckerConcurrentChannelMixin:
                     analyzed['channel_id'] = channel_id
                     analyzed['channel_name'] = channel_name
                     analyzed_streams.append(analyzed)
-                    if not batch_enabled:
-                        self._update_stream_stats(analyzed)
+                    if not batch_enabled and not self._update_stream_stats(analyzed):
+                        stats_saved = False
 
 
             # Grace preserves measurements. The current profile still controls
@@ -905,9 +924,13 @@ class CheckerConcurrentChannelMixin:
                     stats_item = self._prepare_stream_stats_for_batch(analyzed)
                     if stats_item:
                         batch_stats_list.append(stats_item)
+                    else:
+                        stats_saved = False
             if batch_enabled and batch_stats_list:
                 logger.info(f"Batch updating stats for {len(batch_stats_list)} streams (batch_size={batch_size})")
                 successful, failed = self._checker_batch_update_stream_stats(batch_stats_list, batch_size=batch_size)
+                if failed or successful != len(batch_stats_list):
+                    stats_saved = False
                 logger.info(f"Batch update complete: {successful} successful, {failed} failed")
 
             # Sort streams by score (highest first)
@@ -1264,6 +1287,7 @@ class CheckerConcurrentChannelMixin:
                 'planned_streams_count': planned_streams_count,
                 'planned_skipped_count': batch.planned_skipped_count(planned_streams_count, scheduled_results),
                 'peak_probe_slots': batch.peak_probe_slots,
+                **({'stats_saved': False} if not stats_saved else {}),
                 **assignment_counts,
                 'preflight_inspection': inspection_result(inspection_candidates, reordered_ids, dead_stream_ids),
                 'checked_streams': stream_stats,

@@ -5,7 +5,8 @@ import threading
 import time
 from datetime import datetime
 from typing import Callable, Dict, List, Optional
-from apps.udi import get_udi_manager
+from .batch_forecast import BatchForecast
+from .channel_overlap import ChannelPair
 
 logger = logging.getLogger("apps.stream.stream_checker_service")
 
@@ -110,6 +111,9 @@ class CheckerBatchMixin:
         progress_callback: Optional[Callable[[int, int, Dict], None]] = None,
         run_mode: Optional[str] = None,
         channel_profile_ids: Optional[Dict[int, str]] = None,
+        allow_channel_overlap: bool = False,
+        pause_requested: Optional[Callable[[], bool]] = None,
+        checkpoint_callback: Optional[Callable[[int, Dict], None]] = None,
     ) -> Dict[int, Dict]:
         """Check multiple channels synchronously and return results.
 
@@ -130,6 +134,11 @@ class CheckerBatchMixin:
             channel_profile_ids: Profiles selected by the triggering automation
                                  period, keyed by channel ID. When provided, each
                                  channel requires its selected profile.
+            allow_channel_overlap: Opt in to sharing unused probe slots with
+                                   the next eligible automation channel.
+            pause_requested: Stop admission after the current channel or pair.
+            checkpoint_callback: Persist each completed channel before admission
+                                 continues. Persistence failures stop the batch.
 
         Returns:
             Dict mapping channel_id to result dict (containing dead/revived streams)
@@ -147,6 +156,25 @@ class CheckerBatchMixin:
             stream_count = len(channel.get('streams', [])) if channel else 1
             channel_streams[channel_id] = stream_count
             total_streams += stream_count
+
+        profiles = channel_profile_ids or {}
+        targets = target_stream_ids or {}
+        overlap_enabled = (
+            allow_channel_overlap is True and run_mode == 'automation_quality_check'
+            and bool(profiles) and self.config.get('concurrent_streams.enabled', True) is True
+        )
+
+        def work_key(cid):
+            return (str(profiles.get(cid) or ''), channel_streams[cid], cid in targets)
+
+        def paused():
+            return pause_requested is not None and pause_requested()
+
+        forecast = BatchForecast(
+            (work_key(cid) for cid in channel_ids), getattr(self, 'config', {}),
+            getattr(self, '_sync_batch_history', {}), mode=run_mode, force=force_check,
+            overlap=overlap_enabled,
+        )
 
         with self.lock:
             with self.check_queue.lock:
@@ -230,12 +258,17 @@ class CheckerBatchMixin:
                 sync_generation = self._sync_batch_generation
                 self._sync_batch_execution_active = True
                 self._sync_batch_execution_generation = sync_generation
+                self._sync_batch_forecast = forecast
                 self.sync_batch_state = {
                     'active': True,
                     'total_channels': len(channel_ids),
                     'completed': 0,
                     'failed': 0,
                     'in_progress': 0,
+                    'channel_overlap_enabled': overlap_enabled,
+                    'total_streams_count': total_streams,
+                    'processed_streams_count': 0,
+                    'analyzed_streams_count': 0,
                     'queued_streams_count': total_streams,
                     'in_progress_streams_count': 0,
                     'good_streams_count': 0,
@@ -268,28 +301,41 @@ class CheckerBatchMixin:
 
             self._apply_specialized_queue_deferral()
 
-            # Process each channel
-            for channel_id in channel_ids:
+            pair = None
+            for index, channel_id in enumerate(channel_ids):
                 if self.abort_current_check.is_set():
                     logger.info("Synchronous channel batch aborted before next channel")
                     break
-
-                self._drain_specialized_queue_entries()
-                if self.abort_current_check.is_set():
-                    logger.info("Synchronous channel batch aborted after specialized queue drain")
-                    break
+                consuming = pair is not None and pair.started and pair.second == channel_id
+                if not consuming:
+                    if paused():
+                        break
+                    self._drain_specialized_queue_entries()
+                    if self.abort_current_check.is_set() or paused():
+                        break
+                    pair = None
+                    if overlap_enabled and index + 1 < len(channel_ids):
+                        following = channel_ids[index + 1]
+                        if (channel_id != following and profiles.get(channel_id)
+                                and profiles.get(channel_id) == profiles.get(following)
+                                and channel_id not in targets and following not in targets):
+                            pair = ChannelPair(channel_id, following, channel_streams[following],
+                                               sync_generation, paused)
 
                 stream_count = channel_streams.get(channel_id, 1)
+                channel_started_monotonic = time.monotonic()
 
                 with self.lock:
                     if self.sync_batch_state.get('generation') != sync_generation or not self.sync_batch_state.get('active'):
                         logger.info("Synchronous channel batch was cleared; stopping remaining checks")
                         break
+                    self.sync_batch_state['current_channel'] = channel_id
                     self.sync_batch_state['in_progress'] = 1
-                    self.sync_batch_state['queued_streams_count'] = max(0, self.sync_batch_state['queued_streams_count'] - stream_count)
+                    if not consuming:
+                        self.sync_batch_state['queued_streams_count'] = max(0, self.sync_batch_state['queued_streams_count'] - stream_count)
                     self.sync_batch_state['in_progress_streams_count'] = stream_count
+                    forecast.begin(channel_started_monotonic)
 
-                channel_started_monotonic = time.monotonic()
                 try:
                     # Both modes use the smart scheduler. Sequential mode limits
                     # it to one active basis probe so capacity reservations and
@@ -319,6 +365,8 @@ class CheckerBatchMixin:
                             check_options['require_selected_profile'] = True
                         if not concurrent_enabled:
                             check_options['global_limit_override'] = 1
+                        if pair is not None:
+                            check_options['channel_pair'] = pair
                         channel_result = self._check_channel_concurrent(
                             channel_id,
                             skip_batch_changelog=True,
@@ -373,23 +421,27 @@ class CheckerBatchMixin:
                         if self.sync_batch_state.get('generation') == sync_generation and self.sync_batch_state.get('active'):
                             self.sync_batch_state['failed'] += 1
                 finally:
-                    if progress_callback is not None:
-                        try:
-                            with self.lock:
-                                completed_count = (
-                                    int(self.sync_batch_state.get('completed', 0) or 0)
-                                    + int(self.sync_batch_state.get('failed', 0) or 0)
-                                )
-                            progress_callback(completed_count, len(channel_ids), results.get(channel_id, {}))
-                        except Exception as progress_error:
-                            logger.debug("Synchronous channel progress callback failed: %s", progress_error)
-
                     duration_sec = time.monotonic() - channel_started_monotonic
                     with self.lock:
                         sync_still_active = bool(
                             self.sync_batch_state.get('generation') == sync_generation
                             and self.sync_batch_state.get('active')
                         )
+                        result = results.get(channel_id)
+                        confirmed = (
+                            sync_still_active and isinstance(result, dict)
+                            and result.get('success') is not False and not result.get('skipped')
+                            and not result.get('error') and not result.get('aborted')
+                        )
+                        pending_pair = pair is not None and pair.started and not consuming
+                        if pending_pair:
+                            # Charge the shared measurement time once, split
+                            # between its participants rather than reporting
+                            # an almost instantaneous second channel.
+                            pair.shared_seconds = duration_sec / 2
+                            duration_sec -= pair.shared_seconds
+                        elif consuming:
+                            duration_sec += pair.shared_seconds
                         if sync_still_active and stream_count > 0:
                             time_per_stream = duration_sec / stream_count
                             with self.check_queue.lock:
@@ -400,20 +452,42 @@ class CheckerBatchMixin:
                                     time_per_stream
                                 )
                         if sync_still_active:
-                            self.sync_batch_state['in_progress'] = 0
-                            self.sync_batch_state['in_progress_streams_count'] = 0
-            if not self.abort_current_check.is_set():
+                            forecast.finish(work_key(channel_id), duration_sec if confirmed else None)
+                            state = self.sync_batch_state
+                            state['processed_streams_count'] += stream_count
+                            if confirmed:
+                                planned = result.get('planned_streams_count')
+                                skipped = result.get('planned_skipped_count', 0)
+                                if type(planned) is int and type(skipped) is int and 0 <= skipped <= planned:
+                                    state['analyzed_streams_count'] += planned - skipped
+                            state['in_progress'] = int(pending_pair)
+                            state['in_progress_streams_count'] = pair.stream_count if pending_pair else 0
+                            state['current_channel'] = pair.second if pending_pair else None
+                            state.pop('additional_wait_reasons', None)
+                            completed_count = state['completed'] + state['failed']
+                    if (confirmed and checkpoint_callback is not None and not self.abort_current_check.is_set()
+                            and result.get('stats_saved') is not False):
+                        checkpoint_callback(channel_id, result)
+                    if sync_still_active and progress_callback is not None:
+                        try:
+                            progress_callback(completed_count, len(channel_ids), result or {})
+                        except Exception as progress_error:
+                            logger.debug("Synchronous channel progress callback failed: %s", progress_error)
+            if not self.abort_current_check.is_set() and not paused():
                 self._drain_specialized_queue_entries()
         finally:
             with self.lock:
                 with self.check_queue.lock:
                     if self.sync_batch_state.get('generation') == sync_generation:
                         self.sync_batch_state['active'] = False
+                        if not self.abort_current_check.is_set():
+                            self._sync_batch_history = forecast.remember(getattr(self, '_sync_batch_history', {}))
                     if (
                         getattr(self, '_sync_batch_execution_generation', None)
                         == sync_generation
                     ):
                         self._sync_batch_execution_active = False
+                        self._sync_batch_forecast = None
                         self._sync_batch_execution_generation = None
                         self.check_queue.paused = previous_queue_paused
                         # This execution no longer owns checking state. Queued
