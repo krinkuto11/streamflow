@@ -55,7 +55,7 @@ single-channel and bulk refresh requests for the same Dispatcharr account.
 Other accounts can still refresh. A failed run can remain due without sending
 another POST for the protected account.
 
-Inspect unresolved starts under **Settings → Scheduling → Playlist refresh
+Inspect unresolved starts under **Settings → Run Policy → Playlist refresh
 protection**. Select **Reload refresh status** to read the current account
 status directly from Dispatcharr. A successful or idle live-import status does
 not establish completion of the separately queued VOD work in Dispatcharr 0.33.
@@ -69,9 +69,9 @@ the displayed attempt has changed. Protection does not expire automatically.
 
 The HTTP start acknowledgement still has a 30-second timeout (backend-only).
 Refresh-completion monitoring has a separate timeout; increasing that wait or
-switching **Settings → Scheduling → Automation Run Policy → Retry failed M3U
+switching **Settings → Run Policy → Automation Run Policy → Retry failed M3U
 providers** off does not resolve an ambiguous start. To let Dispatcharr own the
-schedule while investigating, disable **Settings → Profiles → edit profile →
+schedule while investigating, disable **Settings → Automation → Profiles → edit profile →
 Playlist Updating** for the affected profile.
 
 ### `stream_matching`
@@ -204,7 +204,7 @@ Periods define **when** to run. They have no profile attached; the profile is sp
 ### Catch-up policies
 
 Automatic scheduler passes handle only the highest-priority due period by default.
-Enable `Run all due periods` in Settings -> Scheduling -> Automation Run Policy
+Enable `Run all due periods` in Settings -> Run Policy -> Automation Run Policy
 when missed periods should catch up together after downtime.
 
 Use `Catch-up cap` with that option to bound load. A cap of `0` means unlimited

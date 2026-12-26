@@ -85,21 +85,23 @@ Community Applications listing is pending submission and review.
 
 ## First setup
 
-1. Complete StreamFlow's setup wizard with a Dispatcharr **Base URL** and **API Key**, or **User / Pass**. Use an address reachable from the container; `localhost` inside it refers to StreamFlow itself. Later connection changes are under **Settings → Connection → Dispatcharr Connection**.
-2. Configure the steps you need under **Settings → Profiles**. Add schedules under **Settings → Periods** and assign them to channels or groups from **Channels**.
+1. Complete StreamFlow's setup wizard with a Dispatcharr **Base URL** and **API Key**, or **User / Pass**. Use an address reachable from the container; `localhost` inside it refers to StreamFlow itself. Later connection changes are under **Settings → Connections → Dispatcharr Connection**.
+2. Configure the steps you need under **Settings → Automation → Profiles**. Add schedules under **Settings → Automation → Periods** and assign them to channels or groups from **Channels**.
 3. Configure matching patterns if needed, then start a check manually and inspect its results before enabling scheduled removal or other destructive profile actions.
-4. Enable optional integrations only when needed. OpenStream credentials are under **Settings → Connection → OpenStream**; Teamarr is configured on **Teamarr Preflight**.
+4. Enable optional integrations only when needed. OpenStream credentials are under **Settings → Connections → OpenStream**; Teamarr is configured on **Teamarr Preflight**.
 
 Playback stability recording and its use in profile scoring both default to
 **off**. Collection is under **Settings → Monitoring → Playback Stability →
 Record Playback Stability**. To use collected evidence, edit a profile under
-**Settings → Profiles → Stream Checking → Stream Quality Scoring → Use Playback
+**Settings → Automation → Profiles → Edit profile → Stream Checking → Stream Quality Scoring → Use Playback
 Stability**. Sources without enough history retain their existing quality score.
 
 For setup, capacity, hardware and troubleshooting details, use the in-app
 **Help** page or the [operations guide](docs/operations-guide.md).
 
 ## Documentation
+
+- [System Health, support reports and public IP privacy](docs/system-health.md)
 
 | Guide | Contents |
 | --- | --- |

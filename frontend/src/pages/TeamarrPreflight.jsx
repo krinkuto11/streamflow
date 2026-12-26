@@ -1,3 +1,4 @@
+import { usePageSettingTarget } from '@/hooks/use-setting-target.js'
 import { NetworkText, EndpointInput } from '@/components/NetworkPrivacy.jsx'
 import { useEffect, useMemo, useState, useRef } from 'react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
@@ -772,6 +773,7 @@ export default function TeamarrPreflight() {
     }
   }
 
+  usePageSettingTarget(!loading && Boolean(editedConfig))
   if (loading || !editedConfig) {
     return (
       <div className="flex h-64 items-center justify-center">
@@ -876,6 +878,7 @@ export default function TeamarrPreflight() {
             variant="outline"
             onClick={() => runAction('scan', teamarrPreflightAPI.runOnce, 'Candidates refreshed and due checks queued')}
             disabled={actionLoading !== '' || scanning || stopping}
+            id="scan-preflight"
             title="Refresh candidates and queue every preflight check that is currently due"
           >
             {actionLoading === 'scan' || scanning ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}
@@ -1057,26 +1060,28 @@ export default function TeamarrPreflight() {
               </div>
               <div className="flex min-h-[116px] items-start justify-between gap-5 rounded-md border border-border p-4">
                 <div className="min-w-0 space-y-1">
-                  <Label className="text-base">Static Teams</Label>
+                  <Label htmlFor="static-team-preflight" className="text-base">Static Teams</Label>
                   <p className="max-w-md text-sm leading-snug text-muted-foreground">
                     Uses Teamarr teams with matching Dispatcharr channels; queues only when Teamarr shows a real upcoming or live game window
                   </p>
                 </div>
                 <Switch
                   className="mt-1 shrink-0"
+                  id="static-team-preflight"
                   checked={editedConfig.static_team_preflight_enabled === true}
                   onCheckedChange={(value) => updateConfigValue('static_team_preflight_enabled', value)}
                 />
               </div>
               <div className="flex min-h-[116px] items-start justify-between gap-5 rounded-md border border-border p-4">
                 <div className="min-w-0 space-y-1">
-                  <Label className="text-base">Queue Events During Active Checks</Label>
+                  <Label htmlFor="queue-during-active" className="text-base">Queue Events During Active Checks</Label>
                   <p className="max-w-md text-sm leading-snug text-muted-foreground">
                     On queues due Teamarr event checks during Automation or Stream Checker runs; off waits and does not queue new event checks until active work is done
                   </p>
                 </div>
                 <Switch
                   className="mt-1 shrink-0"
+                  id="queue-during-active"
                   checked={Boolean(editedConfig.queue_during_active_checks ?? !(editedConfig.defer_during_active_checks ?? editedConfig.skip_during_quality_check))}
                   onCheckedChange={(value) => updateConfigValue('queue_during_active_checks', value)}
                 />
@@ -1113,12 +1118,12 @@ export default function TeamarrPreflight() {
                 </p>
               </div>
               <div className="space-y-2 md:col-span-2">
-                <Label>Quality Profile</Label>
+                <Label htmlFor="preflight-profile">Quality Profile</Label>
                 <Select
                   value={selectedProfileValue}
                   onValueChange={updateSelectedProfile}
                 >
-                  <SelectTrigger>
+                  <SelectTrigger id="preflight-profile">
                     <SelectValue placeholder="Select profile" />
                   </SelectTrigger>
                   <SelectContent>
@@ -1159,12 +1164,13 @@ export default function TeamarrPreflight() {
             <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
               {numberFields.map(field => (
                 <div key={field.key} className="space-y-2">
-                  <Label>{field.label}</Label>
+                  <Label htmlFor={field.key}>{field.label}</Label>
                   <div className="flex items-center gap-2">
                     <Input
                       type="number"
                       min={field.min}
                       max={field.max}
+                      id={field.key}
                       value={editedConfig[field.key] ?? ''}
                       onChange={(event) => updateConfigValue(field.key, Number(event.target.value))}
                     />
@@ -1174,15 +1180,15 @@ export default function TeamarrPreflight() {
                 </div>
               ))}
               <div className="space-y-2">
-                <Label>Pre-Start Retries</Label>
-                <Input value={retryOffsets} onChange={(event) => setRetryOffsets(event.target.value)} />
+                <Label htmlFor="preflight-retries">Pre-Start Retries</Label>
+                <Input id="preflight-retries" value={retryOffsets} onChange={(event) => setRetryOffsets(event.target.value)} />
                 <p className="text-xs leading-snug text-muted-foreground">
                   One or more minutes before start, for example 3 or 10, 3. Each value is one extra check bucket and should be less than or equal to Preflight Offset.
                 </p>
               </div>
               <div className="space-y-2">
-                <Label>Post-Start Checks</Label>
-                <Input value={postStartOffsets} onChange={(event) => setPostStartOffsets(event.target.value)} />
+                <Label htmlFor="preflight-post-start">Post-Start Checks</Label>
+                <Input id="preflight-post-start" value={postStartOffsets} onChange={(event) => setPostStartOffsets(event.target.value)} />
                 <p className="text-xs leading-snug text-muted-foreground">
                   One or more minutes after start, for example 2 or 2, 4. These only run while the event is still inside Post Start Grace.
                 </p>

@@ -183,6 +183,7 @@ from apps.api.teamarr_preflight_handlers import (
 )
 from apps.api.job_arbiter_handlers import get_job_arbiter_status_response
 from apps.api.viewer_activity_handlers import get_viewer_activity_status_response
+from apps.api.system_health import events as diagnostic_events, system_health_response
 from apps.api.scheduling_handlers import (
     create_auto_create_rule_response,
     create_scheduled_event_response,
@@ -332,6 +333,7 @@ static_folder_local = Path(__file__).parent.parent.parent.parent / 'frontend' / 
 
 static_folder = static_folder_docker if static_folder_docker.exists() else static_folder_local
 app = Flask(__name__, static_folder=None)
+logging.getLogger("apps").addHandler(diagnostic_events)
 from apps.api.status_etags import install_status_etags
 install_status_etags(app)
 CORS(app)  # Enable CORS for React frontend
@@ -878,6 +880,21 @@ def get_version():
 def get_environment():
     """Get environment info including public IP."""
     return get_environment_response()
+
+
+@app.route('/api/system-health', methods=['GET', 'POST'])
+def system_health():
+    if request.headers.get("Sec-Fetch-Site") in ("same-site", "cross-site"):
+        return error_response("Open diagnostics in StreamFlow.", status_code=403)
+    if request.method == 'POST' and (not request.is_json or request.get_json(silent=True) != {}):
+        return error_response("Expected an empty JSON object.")
+    return system_health_response(extended=request.method == 'POST', deps={
+        "readiness": readiness_check, "version": get_version,
+        "config": get_dispatcharr_config, "udi": get_udi_manager, "profiles": get_automation_config_manager,
+        "checker": get_stream_checker_service, "automation": get_automation_manager,
+        "sessions": get_session_manager,
+        "shadow": get_shadow_blank_monitor_service, "teamarr": get_teamarr_preflight_service,
+    })
 
 # Legacy automation endpoints removed. Using newer implementations in 'Automation Service API' section.
 

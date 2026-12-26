@@ -1,4 +1,5 @@
 import { NetworkText, PrivacyToggle } from '@/components/NetworkPrivacy.jsx'
+import { CountryFlag } from '@/components/CountryFlag.jsx'
 import { useEffect, useRef, useState } from 'react'
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { Link, useLocation } from 'react-router-dom'
@@ -55,7 +56,7 @@ export function getNavigationItem(pathname) {
 export function Sidebar({ isCollapsed, setIsCollapsed, navigationDisabled = false }) {
   const [isOpen, setIsOpen] = useState(false)
   const [version, setVersion] = useState(null)
-  const [publicIp, setPublicIp] = useState(null)
+  const [egress, setEgress] = useState(null)
   const navigationOpener = useRef(null)
   const location = useLocation()
   const currentItem = getNavigationItem(location.pathname)
@@ -71,9 +72,13 @@ export function Sidebar({ isCollapsed, setIsCollapsed, navigationDisabled = fals
         console.error('Failed to fetch version:', error)
         setVersion('dev-unknown')
       })
-    environmentAPI.getEnvironment()
-      .then(response => setPublicIp(response.data.public_ip))
-      .catch(error => console.error('Failed to fetch environment:', error))
+    let active = true
+    const refresh = () => environmentAPI.getEnvironment()
+      .then(({ data }) => { if (active) setEgress(data) })
+      .catch(() => { if (active) setEgress(null) })
+    refresh()
+    const timer = setInterval(refresh, 15 * 60 * 1000)
+    return () => { active = false; clearInterval(timer) }
   }, [])
 
   useEffect(() => {
@@ -169,7 +174,14 @@ export function Sidebar({ isCollapsed, setIsCollapsed, navigationDisabled = fals
             <span className={cn('text-xs text-muted-foreground', compact && 'hidden')}>Appearance</span>
             <ThemeToggle />
           </div>
-          {publicIp && <div className={cn('text-[11px] text-muted-foreground', compact && 'hidden')}>Public IP <span className="block truncate font-mono text-foreground"><NetworkText>{publicIp}</NetworkText></span></div>}
+          {egress?.public_ip && (
+            <div className={cn('text-[11px] text-muted-foreground', compact && 'hidden')}>
+              Public IP
+              <span className="block truncate font-mono text-foreground">
+                <NetworkText prefix={<CountryFlag code={egress.country_code} />}>{egress.public_ip}</NetworkText>
+              </span>
+            </div>
+          )}
           {version && <div className="truncate text-[10px] text-muted-foreground" title={version}>v{version}</div>}
         </div>
     </>

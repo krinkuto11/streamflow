@@ -8,7 +8,7 @@ import { Label } from '@/components/ui/label.jsx'
 import { Switch } from '@/components/ui/switch.jsx'
 import { playbackStabilityAPI } from '@/services/api.js'
 import { createVisiblePoller } from '@/lib/visible-poller.js'
-import { useToast } from '@/hooks/use-toast.js'
+import { SettingField } from '@/components/Automation/SettingsFields.jsx'
 
 function providerLabel(row) {
   if (!row.provider_id) return '—'
@@ -191,48 +191,23 @@ function PlaybackHistoryPanel({ revision }) {
   </>
 }
 
-export default function PlaybackStabilitySettings() {
-  const [config, setConfig] = useState(null)
-  const [revision, setRevision] = useState(0)
-  const [error, setError] = useState(null)
-  const [saving, setSaving] = useState(false)
-  const { toast } = useToast()
-  useEffect(() => {
-    const controller = new AbortController()
-    playbackStabilityAPI.getConfig({ signal: controller.signal }).then(({ data }) => {
-      if (!controller.signal.aborted) setConfig(data)
-    }).catch(() => {
-      if (!controller.signal.aborted) setError('Playback Stability settings could not load. Reload before saving.')
-    })
-    return () => controller.abort()
-  }, [])
-  const save = async () => {
-    setSaving(true)
-    try {
-      const { data } = await playbackStabilityAPI.updateConfig(config)
-      setConfig(data)
-      toast({ title: 'Playback Stability settings saved' })
-      setRevision(value => value + 1)
-    } catch {
-      toast({ title: 'Playback Stability settings could not save', variant: 'destructive' })
-    } finally { setSaving(false) }
-  }
+export default function PlaybackStabilitySettings({ config, revision, onChange }) {
   return <Card>
-    <CardHeader><CardTitle>Playback Stability</CardTitle><CardDescription>Observe actual Dispatcharr playback without opening additional provider connections. Recording and profile scoring are off by default.</CardDescription></CardHeader>
+    <CardHeader>
+      <CardTitle>Playback Stability</CardTitle>
+      <CardDescription>Observe actual Dispatcharr playback without opening additional provider connections.</CardDescription>
+    </CardHeader>
     <CardContent className="space-y-4">
-      {error && <p role="alert" className="text-destructive"><NetworkText>{error}</NetworkText></p>}
-      {!config && !error && <p>Loading playback settings…</p>}
-      {config && <>
-        <div className="flex items-center gap-3"><Switch id="record_playback_stability" checked={config.enabled} onCheckedChange={enabled => setConfig({ ...config, enabled })} />
-          <Label htmlFor="record_playback_stability">Record Playback Stability</Label></div>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div className="space-y-2"><Label htmlFor="playback_poll_interval">Poll interval (seconds)</Label><Input id="playback_poll_interval" type="number" min="5" max="60" value={config.poll_interval_seconds} onChange={e => setConfig({ ...config, poll_interval_seconds: Number(e.target.value) })} /></div>
-          <div className="space-y-2"><Label htmlFor="playback_retention">History retention (days)</Label><Input id="playback_retention" type="number" min="1" max="30" value={config.retention_days} onChange={e => setConfig({ ...config, retention_days: Number(e.target.value) })} /></div>
-        </div>
-        <p className="text-sm text-muted-foreground">Scoring is enabled separately for each profile in Stream Checking → Stream Quality Scoring. Normal session endings and API outages are not counted as failures.</p>
-        <PlaybackHistoryPanel revision={revision} />
-        <div className="flex justify-end"><Button onClick={save} disabled={saving}>{saving ? 'Saving…' : 'Save Playback Stability'}</Button></div>
-      </>}
+      <SettingField id="record_playback_stability" label="Record Playback Stability" defaultValue={false} value={config.enabled}
+        onChange={enabled => onChange({ enabled })}
+        hint="Enable scoring separately per profile in Stream Checking → Stream Quality Scoring. Normal session endings and API outages do not count as failures." />
+      <div className="grid gap-4 sm:grid-cols-2">
+        <SettingField id="playback_poll_interval" label="Poll interval (seconds)" min={5} max={60} defaultValue={10}
+          value={config.poll_interval_seconds} onChange={value => onChange({ poll_interval_seconds: value })} />
+        <SettingField id="playback_retention" label="History retention (days)" min={1} max={30} defaultValue={14}
+          value={config.retention_days} onChange={value => onChange({ retention_days: value })} />
+      </div>
+      <PlaybackHistoryPanel revision={revision} />
     </CardContent>
   </Card>
 }

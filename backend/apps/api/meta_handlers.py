@@ -1,6 +1,8 @@
 """System and frontend handler functions extracted from web_api."""
 
+import ipaddress
 import os
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -17,7 +19,8 @@ logger = setup_logging(__name__)
 
 
 # In-memory cache for public IP - refreshed at most once every 15 minutes.
-_env_cache: Dict[str, Any] = {"public_ip": None, "fetched_at": 0.0}
+_env_cache: Dict[str, Any] = {"public_ip": None, "country_code": None, "fetched_at": None}
+_env_lock = threading.Lock()
 _ENV_CACHE_TTL = 900  # seconds
 REQUIRED_SCHEMA_TABLES = {
     "channels",
@@ -190,18 +193,34 @@ def get_version_response(*, current_file: Path):
         return jsonify({"version": "dev-unknown"})
 
 
-def get_environment_response():
-    """Get environment info including cached public IP and debug mode flag."""
-    now = time.time()
-    if _env_cache["public_ip"] is None or (now - _env_cache["fetched_at"]) >= _ENV_CACHE_TTL:
+def _read_egress():
+    # Query the container's own route. A separate Dispatcharr instance can
+    # have a different exit IP. No client or provider addresses are sent.
+    for url in ("https://api.country.is/", "https://api64.ipify.org?format=json"):
         try:
-            resp = requests.get("https://api64.ipify.org?format=json", timeout=5)
-            resp.raise_for_status()
-            _env_cache["public_ip"] = resp.json().get("ip")
-            _env_cache["fetched_at"] = now
-        except requests.RequestException as exc:
-            logger.warning(f"Failed to fetch public IP: {exc}")
-            # Keep existing cache values on transient failures.
+            response = requests.get(url, timeout=2, allow_redirects=False)
+            response.raise_for_status()
+            payload = response.json()
+            if not isinstance(payload["ip"], str) or "%" in payload["ip"]:
+                continue
+            ip = str(ipaddress.ip_address(payload["ip"]))
+            code = str(payload.get("country", "")).upper()
+            return ip, code if len(code) == 2 and code.isascii() and code.isalpha() else None
+        except (requests.RequestException, ValueError, TypeError, KeyError):
+            continue
+    logger.warning("Public IP lookup unavailable")
+    return None, None
+
+
+def get_environment_response():
+    """Cache one IP/country pair, including negative results, across clients."""
+    with _env_lock:
+        fetched = _env_cache.get("fetched_at")
+        if fetched is None or time.monotonic() - fetched >= _ENV_CACHE_TTL:
+            ip, code = _read_egress()
+            _env_cache.update(public_ip=ip, country_code=code, fetched_at=time.monotonic())
+        public_ip = _env_cache["public_ip"]
+        country_code = _env_cache.get("country_code")
 
     # debug_mode is exposed so the frontend can conditionally render dev-only
     # tooling (e.g. the UDI fault injection panel).  It is derived purely from
@@ -211,8 +230,8 @@ def get_environment_response():
 
     return jsonify(
         {
-            "public_ip": _env_cache["public_ip"],
-            "country_code": None,
+            "public_ip": public_ip,
+            "country_code": country_code,
             "country_name": None,
             "debug_mode": debug_mode,
         }

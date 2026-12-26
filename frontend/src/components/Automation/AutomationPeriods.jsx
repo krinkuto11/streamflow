@@ -13,7 +13,9 @@ import { useToast } from '@/hooks/use-toast.js'
 import { automationAPI } from '@/services/api.js'
 import { AlertTriangle, Plus, Trash2, Edit2, Clock, Calendar, Loader2 } from 'lucide-react'
 
-export default function AutomationPeriods() {
+import { useSettingTarget } from '@/hooks/use-setting-target.js'
+
+export default function AutomationPeriods({ destination = {} }) {
   const [periods, setPeriods] = useState([])
   const [profiles, setProfiles] = useState([])
   const [loading, setLoading] = useState(true)
@@ -24,6 +26,8 @@ export default function AutomationPeriods() {
   const [saving, setSaving] = useState(false)
 
   const { toast } = useToast()
+  useSettingTarget(destination.pick, editDialogOpen)
+  useSettingTarget(destination.pick && 'choose-period', !loading && !editDialogOpen)
 
   useEffect(() => {
     loadData()
@@ -187,6 +191,11 @@ export default function AutomationPeriods() {
 
   return (
     <div className="space-y-6">
+      {destination.pick && (
+        <div id="choose-period" tabIndex={-1} className="rounded-lg border border-primary/40 bg-muted/40 p-4 text-sm">
+          Edit a period to configure {destination.label}.
+        </div>
+      )}
       <Card>
         <CardHeader>
           <div className="flex items-center justify-between">
@@ -266,6 +275,7 @@ export default function AutomationPeriods() {
                     <Button
                       variant="ghost"
                       size="sm"
+                      aria-label={'Edit ' + period.name}
                       onClick={() => handleEdit(period)}
                     >
                       <Edit2 className="h-4 w-4" />
@@ -273,6 +283,7 @@ export default function AutomationPeriods() {
                     <Button
                       variant="ghost"
                       size="sm"
+                      aria-label={'Delete ' + period.name}
                       onClick={() => handleDelete(period)}
                     >
                       <Trash2 className="h-4 w-4 text-destructive" />

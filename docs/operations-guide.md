@@ -89,8 +89,8 @@ Important settings:
 | Timeout | `Stream Checker -> Stream Checker Configuration -> Edit -> Stream Analysis tab -> Timeout (seconds)` | Base stream operation timeout |
 | Retry attempts | `Stream Checker -> Stream Checker Configuration -> Edit -> Stream Analysis tab -> Retry Attempts` | Retry count for failed stream probes |
 | Retry delay | `Stream Checker -> Stream Checker Configuration -> Edit -> Stream Analysis tab -> Retry Delay (seconds)` | Delay between retry attempts |
-| Stream limit | `Settings -> Profiles tab -> Edit profile -> Stream Checking -> Stream Limit per Channel` | Maximum streams checked per channel |
-| Check all streams | `Settings -> Profiles tab -> Edit profile -> Stream Checking -> Check All Streams in Channel` | Check every stream instead of only the active one |
+| Stream limit | `Settings -> Automation -> Profiles -> Edit profile -> Stream Checking -> Stream Limit per Channel` | Maximum streams checked per channel |
+| Check all streams | `Settings -> Automation -> Profiles -> Edit profile -> Stream Checking -> Check All Streams in Channel` | Check every stream instead of only the active one |
 | Start selection | `Stream Checker -> Stream Checker Configuration -> Edit -> Queue tab -> Default Run Start` | Choose where the next queue starts |
 
 The start selection setting controls the first channel of the next run. Use

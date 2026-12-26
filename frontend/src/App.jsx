@@ -16,6 +16,7 @@ import {
 } from '@/lib/startup-gate-state.js'
 import { createSequentialPoller } from '@/lib/sequential-poller.js'
 import { getSetupCompleteFromReadiness } from '@/lib/setup-bootstrap.js'
+import { usePageSettingTarget } from '@/hooks/use-setting-target.js'
 
 const Dashboard = lazy(() => import('@/pages/Dashboard'))
 const StreamChecker = lazy(() => import('@/pages/StreamChecker'))
@@ -29,6 +30,11 @@ const SetupWizard = lazy(() => import('@/pages/SetupWizard'))
 const AutomationProfileEditor = lazy(() => import('@/pages/AutomationProfileEditor'))
 const Scheduling = lazy(() => import('@/pages/Scheduling'))
 const StatsDashboard = lazy(() => import('@/pages/StatsDashboard'))
+
+function AnalyticsPage() {
+  usePageSettingTarget()
+  return <StatsDashboard />
+}
 const OperatorHelp = lazy(() => import('@/pages/OperatorHelp'))
 
 function PageLoading() {
@@ -86,6 +92,7 @@ function App() {
   const setupComplete = setupStatus?.setup_complete || false
   const [access, setAccess] = useState(null)
   const connectionPage = location.pathname === '/settings' && location.hash === '#connection'
+  const healthPage = location.pathname === '/settings' && location.hash === '#system-health'
   useVisiblePolling(async signal => {
     const { data } = await api.get('/dispatcharr/access-status', { signal })
     if (!signal.aborted) setAccess(data)
@@ -145,7 +152,7 @@ function App() {
   }, [setupComplete, setupStatus])
 
   useEffect(() => {
-    if (connectionPage) return
+    if (connectionPage || healthPage) return
     if (shouldRedirectForStartupGate({
       setupComplete,
       initializationChecked: udiInitializationChecked,
@@ -154,7 +161,7 @@ function App() {
     })) {
       navigate('/', { replace: true })
     }
-  }, [connectionPage, location.pathname, navigate, setupComplete, udiInitialization, udiInitializationChecked])
+  }, [connectionPage, healthPage, location.pathname, navigate, setupComplete, udiInitialization, udiInitializationChecked])
 
   if (loading) {
     return (
@@ -226,13 +233,15 @@ function App() {
               Dispatcharr is temporarily unavailable. Requests can resume in {access.retry_after} seconds.
             </p>
           )}
-          {startupGateActive && !connectionPage ? (
+          {startupGateActive && !connectionPage && !healthPage ? (
+            <><button type="button" className="mb-3 text-sm font-medium underline"
+              onClick={() => navigate('/settings#system-health')}>Open System Health</button>
             <StreamFlowInitializingScreen
               initialization={udiInitialization || {
                 percentage: 0,
                 message: 'Checking startup status...',
               }}
-            />
+            /></>
           ) : (
             <AppErrorBoundary>
               <Suspense fallback={<PageLoading />}>
@@ -244,10 +253,10 @@ function App() {
                   <Route path="/shadow-monitor" element={<ShadowBlankMonitor />} />
                   <Route path="/teamarr-preflight" element={<TeamarrPreflight />} />
                   <Route path="/channels" element={<ChannelConfiguration />} />
-                  <Route path="/settings" element={<AutomationSettings key={location.hash} connectionPage={connectionPage} />} />
+                  <Route path="/settings" element={<AutomationSettings connectionOnly={startupGateActive} />} />
                   <Route path="/automation/profiles/:profileId" element={<AutomationProfileEditor />} />
                   <Route path="/scheduling" element={<Scheduling />} />
-                  <Route path="/stats" element={<StatsDashboard />} />
+                  <Route path="/stats" element={<AnalyticsPage />} />
                   <Route path="/help" element={<OperatorHelp />} />
                   <Route path="/help/:topicId" element={<OperatorHelp />} />
                   <Route path="/changelog" element={<Changelog />} />

@@ -279,7 +279,8 @@ export const teamarrPreflightAPI = {
 };
 
 export const changelogAPI = {
-  getChangelog: (days = 7, page = 1, limit = 10, filters = {}) => api.get(`/changelog`, { params: { days, page, limit, ...filters } }),
+  getChangelog: (days = 7, page = 1, limit = 10, filters = {}, signal) =>
+    api.get('/changelog', { params: { days, page, limit, ...filters }, signal }),
   exportRun: (runId, options = {}) => api.get(`/changelog/${runId}/export`, {
     params: {
       format: options.format || 'json',

@@ -63,6 +63,10 @@ import {
 const DEAD_STREAMS_PER_PAGE = 20
 const PAGINATION_MAX_VISIBLE_PAGES = 5
 
+import { useLocation } from 'react-router-dom'
+import { useSettingTarget } from '@/hooks/use-setting-target.js'
+import { checkerFields, findSection } from '@/lib/settings-navigation.js'
+
 export default function StreamChecker() {
   const privateText = useNetworkText()
   const [status, setStatus] = useState(null)
@@ -75,6 +79,9 @@ export default function StreamChecker() {
   const [loading, setLoading] = useState(true)
   const [actionLoading, setActionLoading] = useState('')
   const configEditing = draft !== null
+  const target = useLocation().hash.slice(1)
+  const linkedTab = findSection(checkerFields, target)
+  useSettingTarget(linkedTab && target, !loading && Boolean(config), 'checker-configuration')
   const editedConfig = draft ?? config
   const cancelConfigEdit = () => dispatchConfig({ type: 'cancel' })
   const [deadStreams, setDeadStreams] = useState([])
@@ -1093,7 +1100,7 @@ export default function StreamChecker() {
       <Card>
         <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="min-w-0">
-            <CardTitle>Stream Checker Configuration</CardTitle>
+            <CardTitle id="checker-configuration" tabIndex={-1}>Stream Checker Configuration</CardTitle>
             <CardDescription>
               Configure stream analysis and checking parameters
             </CardDescription>
@@ -1124,7 +1131,7 @@ export default function StreamChecker() {
               </div>
 
               {/* Tabs for Configuration Sections */}
-              <Tabs defaultValue="analysis" className="w-full">
+              <Tabs key={target} defaultValue={linkedTab || "analysis"} className="w-full">
                 <TabsList className="grid h-auto min-h-10 w-full grid-cols-1 gap-1 sm:grid-cols-2 lg:grid-cols-5">
                   <TabsTrigger value="analysis">Stream Analysis</TabsTrigger>
                   <TabsTrigger value="queue">Queue</TabsTrigger>

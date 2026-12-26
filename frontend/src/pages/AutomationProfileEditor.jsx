@@ -3,8 +3,11 @@ import { ProviderOverrides } from '@/components/ProviderOverrides.jsx'
 import { SilentAudioSettings } from '@/components/SilentAudioSettings.jsx'
 import { AudioHealthSettings } from '@/components/AudioHealthSettings.jsx'
 import { prepareSilentAudioSettings, silentAudioDefaults } from '@/lib/silent-audio.js'
-import { useState, useEffect } from 'react'
-import { useParams, useNavigate } from 'react-router-dom'
+import { useState, useEffect, useRef } from 'react'
+import { useLocation, useParams, useNavigate } from 'react-router-dom'
+import { useUnsavedNavigation } from '@/hooks/use-unsaved-navigation.js'
+import { useSettingTarget } from '@/hooks/use-setting-target.js'
+import { findSection, profileFields, profilesLocation } from '@/lib/settings-navigation.js'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
 import { Button } from '@/components/ui/button.jsx'
 import { Input } from '@/components/ui/input.jsx'
@@ -94,7 +97,20 @@ export default function AutomationProfileEditor() {
     const [providerAccounts, setProviderAccounts] = useState([])
     const [providerScope, setProviderScope] = useState(null)
     const [providerDraft, setProviderDraft] = useState(null)
-    const [activeStep, setActiveStep] = useState('m3u_update')
+    const target = useLocation().hash.slice(1)
+    const requestedStep = findSection(profileFields, target)
+    const [activeStep, setActiveStep] = useState(requestedStep || 'm3u_update')
+    const savedProfile = useRef(null)
+    const dirty = Boolean(providerDraft?.dirty || (profile && JSON.stringify(profile) !== savedProfile.current))
+    const markSaved = useUnsavedNavigation(dirty, saving)
+    useSettingTarget(requestedStep && target, !loading && requestedStep === activeStep, 'profile-active-settings')
+    useEffect(() => {
+        if (requestedStep) setActiveStep(requestedStep)
+    }, [requestedStep, target])
+    const loadProfile = data => {
+        savedProfile.current = JSON.stringify(data)
+        setProfile(data)
+    }
     const [playbackRecording, setPlaybackRecording] = useState(false)
     const [playbackSettingsError, setPlaybackSettingsError] = useState(false)
 
@@ -123,14 +139,14 @@ export default function AutomationProfileEditor() {
             setProviderDraft(null)
 
             if (profileId === 'new') {
-                setProfile({ ...DEFAULT_PROFILE })
+                loadProfile({ ...DEFAULT_PROFILE })
             } else {
                 try {
                     const profileResponse = await automationAPI.getProfile(profileId)
                     if (profileResponse.data) {
                         // Merge with defaults to ensure all config matrices exist for older profiles
                         const loadedProfile = profileResponse.data
-                        setProfile({
+                        loadProfile({
                             ...DEFAULT_PROFILE,
                             ...loadedProfile,
                             m3u_update: {
@@ -164,7 +180,7 @@ export default function AutomationProfileEditor() {
                         description: "Profile not found or failed to load",
                         variant: "destructive"
                     })
-                    navigate('/settings')
+                    navigate(profilesLocation())
                 }
             }
         } catch (err) {
@@ -233,14 +249,17 @@ export default function AutomationProfileEditor() {
         const payload = { ...profile, stream_checking: settings }
         try {
             setSaving(true)
+            let returnId = profileId
             if (profileId === 'new') {
-                await automationAPI.createProfile(payload)
+                const { data } = await automationAPI.createProfile(payload)
+                returnId = data.id
                 toast({ title: "Success", description: "Profile created successfully" })
             } else {
                 await automationAPI.updateProfile(profileId, payload)
                 toast({ title: "Success", description: "Profile updated successfully" })
             }
-            navigate('/settings')
+            markSaved()
+            navigate(profilesLocation(returnId))
         } catch (err) {
             toast({
                 title: "Error",
@@ -252,6 +271,9 @@ export default function AutomationProfileEditor() {
         }
     }
 
+    if (!loading && !profile) {
+        return <Button onClick={loadData} variant="outline">Retry loading profile</Button>
+    }
     if (loading) {
         return (
             <div className="flex justify-center items-center h-[60vh]">
@@ -305,14 +327,14 @@ export default function AutomationProfileEditor() {
         <div className="max-w-4xl mx-auto space-y-8">
             <div className="flex items-center justify-between">
                 <div className="flex items-center gap-4">
-                    <Button variant="ghost" size="icon" onClick={() => navigate('/settings')}>
+                    <Button variant="ghost" size="icon" aria-label="Return to profiles" onClick={() => navigate(profilesLocation(profileId))}>
                         <ArrowLeft className="h-5 w-5" />
                     </Button>
                     <div>
                         <h2 className="text-2xl font-bold tracking-tight">
                             {profileId === 'new' ? 'Create Profile' : `Edit: ${profile.name}`}
                         </h2>
-                        <p className="text-muted-foreground">Configure how automation behaves for assigned channels.</p>
+                        <p className="text-muted-foreground">{dirty ? 'Unsaved changes' : 'Configure how automation behaves for assigned channels.'}</p>
                     </div>
                 </div>
                 <Button onClick={handleSave} disabled={saving} className="min-w-[120px]">
@@ -391,12 +413,14 @@ export default function AutomationProfileEditor() {
             </div>
 
             {/* Step Content Area */}
-            <Card className={cn("transition-all duration-300", isStepEnabled(activeStep) ? "min-h-[400px]" : "")}>
+            <Card id="profile-active-settings" tabIndex={-1} className={cn("transition-all duration-300", isStepEnabled(activeStep) ? "min-h-[400px]" : "")}>
                 <CardHeader>
                     <div className="flex items-center justify-between mb-2">
                         <div>
                             <CardTitle>{STEPS.find(s => s.id === activeStep)?.label}</CardTitle>
-                            <CardDescription>Configure options for this automation step.</CardDescription>
+                            <CardDescription>{requestedStep === activeStep && !isStepEnabled(activeStep)
+                                ? 'Enable this step to configure ' + profileFields[requestedStep][target] + '.'
+                                : 'Configure options for this automation step.'}</CardDescription>
                         </div>
                         <div className="flex items-center gap-2">
                             <span className="text-sm font-medium">
@@ -681,7 +705,7 @@ export default function AutomationProfileEditor() {
                                             </div>
 
                                             <div className="space-y-2">
-                                                <Label>Minimum Quality Requirements</Label>
+                                                <Label id="minimum-quality" tabIndex={-1}>Minimum Quality Requirements</Label>
                                                 <div className="grid grid-cols-2 gap-4">
                                                     <div className="space-y-2">
                                                         <Label className="text-xs">Resolution</Label>
@@ -988,7 +1012,7 @@ export default function AutomationProfileEditor() {
             </Card>
 
             <div className="flex justify-end gap-3 pt-4 border-t">
-                <Button variant="outline" onClick={() => navigate('/settings')}>Cancel</Button>
+                <Button variant="outline" onClick={() => navigate(profilesLocation(profileId))}>Cancel</Button>
                 <Button onClick={handleSave} disabled={saving}>
                     {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                     {profileId === 'new' ? 'Create Profile' : 'Save Changes'}
