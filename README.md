@@ -113,11 +113,13 @@ Stopping a check cancels pending work and cannot be undone. Use the search in
 **Settings** to find a profile or open **System Health** to preview a support report.
 
 On `dev`, **Settings → Advanced → Run Policy → Automation Run Policy → Channel overlap (experimental)**
-lets a free provider account start checking sources from the next channel while
-another account finishes the current one. The option is off by default. Both
-channels share the same worker and provider limits. Open **Stream Checker →
-Current Progress** to see which sources are pending and how many are measuring
-on each channel. See [Full Check maintenance](docs/full-check-maintenance.md)
+lets free provider slots start sources from the next channel. This also
+works when the current channel uses only one of two logins or has no sources
+from that provider. After the first channel saves, the second can share slots
+with the third. The option is off by default. Playback has priority. Both
+channels share one worker budget and the existing provider limits. Open
+**Stream Checker → Current Progress** to see which accounts are measuring
+on each channel. After a resume the main total includes earlier work. See [Full Check maintenance](docs/full-check-maintenance.md)
 for eligibility and how to switch back.
 
 ## Notifications and mobile views on `dev`

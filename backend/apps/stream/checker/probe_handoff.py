@@ -6,6 +6,26 @@ import threading
 import time
 
 
+class CarriedProbes:
+    """Share pending providers with the new scheduler under its transition lock."""
+
+    def __init__(self):
+        self.accounts = {}
+        self.live = {}
+        self.scheduler = None
+
+    def attach(self, scheduler):
+        self.scheduler = scheduler
+        for sid, aid in self.accounts.items():
+            scheduler.carry(aid, self.live[sid])
+
+    def complete(self, sid):
+        aid = self.accounts.pop(sid, None)
+        if aid is not None and self.scheduler is not None:
+            self.scheduler.primary_released(self.live.pop(sid))
+            self.scheduler.primary_finished(aid)
+
+
 class ProbeHandoff:
     """One bounded pool for spare workers, owned and drained by the channel pair.
 
@@ -50,19 +70,26 @@ class ProbeHandoff:
         kwargs['preempt_check'] = preempt
 
     @contextmanager
-    def measuring(self):
+    def measuring(self, sid=None):
+        live = None
+        if sid is not None:
+            with self._lock:
+                live = self._running[sid][3]
+                live.set()
         with self._meter:
             self._active += 1
             self.peak = max(self.peak, self._active)
         try:
             yield
         finally:
+            if live is not None:
+                live.clear()
             with self._meter:
                 self._active -= 1
 
     def start(self, row, profile):
         with self._lock:
-            self._running[row['id']] = (row, profile, time.time())
+            self._running[row['id']] = (row, profile, time.time(), threading.Event())
 
     def release(self, sid):
         with self._lock:
@@ -112,24 +139,45 @@ class ProbeHandoff:
             self.drain(cancel=True)
             self._confirmed = {sid: value for sid, value in self._confirmed.items() if sid in expected}
         completed = 0
+        carried = CarriedProbes()
+        rolling = bool(options.get('spare_streams'))
 
         def publish(result):
             nonlocal completed
             if result['stream_id'] in expected:
                 with options['capacity_transition_lock']:
+                    carried.complete(result['stream_id'])
                     completed += 1
                     options['progress_callback'](completed, len(expected), result)
+            elif rolling:
+                # The outgoing handoff owns these, never the incoming batch.
+                options['progress_callback'](0, 0, result)
+
+        def release(row, reason):
+            with options['capacity_transition_lock']:
+                if rolling:
+                    options['spare_excluded_accounts'].add(carried.accounts.get(row['id']))
+                carried.complete(row['id'])
+                options['defer_callback'](row, reason)
 
         def measure(**kwargs):
+            if kwargs['stream_id'] not in expected:
+                return options['check_function'](**kwargs)
             with self.measuring():
                 return options['check_function'](**kwargs)
 
-        def regular(ids):
+        def regular(ids, *, retry=False):
             pending = [row for row in batch.streams if row['id'] in ids]
-            if not pending or batch.service.abort_current_check.is_set():
+            if batch.service.abort_current_check.is_set():
+                return []
+            # All primary sources can already be live at handoff. Their real
+            # measurements still create an opportunity for the next channel.
+            if not pending and (retry or not rolling or not carried.accounts):
                 return []
             return schedule(**{
                 **options, 'streams': pending, 'probe_slots': self._slots,
+                **({'carried_probes': carried} if rolling else {}),
+                **({'spare_streams': None} if retry and rolling else {}),
                 'check_function': measure, 'progress_callback': lambda _i, _n, result: publish(result),
             })
 
@@ -138,11 +186,15 @@ class ProbeHandoff:
                 claimed = self.claimed() & expected
                 for result in self._confirmed.values():
                     publish(result)
-                for sid, (row, profile, started) in self._running.items():
+                for sid, (row, profile, started, live) in self._running.items():
                     if sid in expected:
-                        options['start_callback'](row, profile, started_at=started)
+                        if rolling:
+                            carried.accounts[sid] = row.get('m3u_account_id') or row.get('m3u_account')
+                            carried.live[sid] = live
+                        options['start_callback'](row, profile, started_at=started,
+                                                  **({'carried_live': live} if rolling else {}))
                 self._publish = publish
-                self._defer = options['defer_callback']
+                self._defer = release
             # The normal pass can begin before an earlier probe has finished.
             ordinary = regular(expected - claimed)
         except BaseException:
@@ -152,6 +204,6 @@ class ProbeHandoff:
         # A viewer can preempt an early probe even after the channel changes.
         # Only unconfirmed IDs go back through regular admission.
         early = [row for sid, row in self._confirmed.items() if sid in expected]
-        retries = regular(claimed - self._confirmed.keys())
+        retries = regular(claimed - self._confirmed.keys(), retry=True)
         batch.peak_probe_slots = self.peak
         return early + ordinary + retries

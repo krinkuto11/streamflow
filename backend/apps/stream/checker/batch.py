@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Callable, Dict, List, Optional
 from .batch_forecast import BatchForecast
 from .channel_overlap import ChannelPair
+from .constants import SPECIALIZED_QUEUE_SOURCES
 from .reliability_history import ReliabilityWindow, batch_window
 
 logger = logging.getLogger("apps.stream.stream_checker_service")
@@ -290,7 +291,7 @@ class CheckerBatchMixin:
                 self.checking = True
 
         history_token = batch_window.set(ReliabilityWindow(channel_ids))
-        pair = None
+        incoming = pair = None
         try:
             # Connectivity can set the shared abort event, so it must run only
             # after this batch owns the checker reservation.
@@ -322,15 +323,26 @@ class CheckerBatchMixin:
                     self._drain_specialized_queue_entries()
                     if self.abort_current_check.is_set() or paused():
                         break
-                    pair = None
-                    if overlap_enabled and index + 1 < len(channel_ids):
-                        following = channel_ids[index + 1]
-                        if (channel_id != following and profiles.get(channel_id)
-                                and profiles.get(channel_id) == profiles.get(following)
-                                and channel_id not in adaptive and following not in adaptive
-                                and channel_id not in targets and following not in targets):
-                            pair = ChannelPair(channel_id, following, channel_streams[following],
-                                               sync_generation, paused)
+                incoming = pair if consuming else None
+                pair = None
+                # Transfer completed or live work for this channel before opening
+                # the next window. A is committed before B can lend slots to C.
+                priority_waiting = False
+                if consuming:
+                    with self.check_queue.lock:
+                        priority_waiting = any(
+                            (meta or {}).get('source') in SPECIALIZED_QUEUE_SOURCES
+                            for meta in self.check_queue.queued_metadata.values()
+                        )
+                if (overlap_enabled and not priority_waiting and index + 1 < len(channel_ids)
+                        and (not consuming or incoming.handoff is not None) and not paused()):
+                    following = channel_ids[index + 1]
+                    if (channel_id != following and profiles.get(channel_id)
+                            and profiles.get(channel_id) == profiles.get(following)
+                            and channel_id not in adaptive and following not in adaptive
+                            and channel_id not in targets and following not in targets):
+                        pair = ChannelPair(channel_id, following, channel_streams[following],
+                                           sync_generation, paused)
 
                 stream_count = channel_streams.get(channel_id, 1)
                 channel_started_monotonic = time.monotonic()
@@ -377,6 +389,8 @@ class CheckerBatchMixin:
                                 check_options['adaptive_new_ids'] = adaptive[channel_id]
                         if not concurrent_enabled:
                             check_options['global_limit_override'] = 1
+                        if incoming is not None:
+                            check_options['incoming_pair'] = incoming
                         if pair is not None:
                             check_options['channel_pair'] = pair
                         channel_result = self._check_channel_concurrent(
@@ -433,10 +447,12 @@ class CheckerBatchMixin:
                         if self.sync_batch_state.get('generation') == sync_generation and self.sync_batch_state.get('active'):
                             self.sync_batch_state['failed'] += 1
                 finally:
-                    if pair is not None and not consuming:
+                    if incoming is not None:
+                        incoming.close()
+                    if pair is not None:
                         pair.refresh_claims()
-                    if pair is not None and (consuming or not pair.ahead):
-                        pair.close()
+                        if not pair.ahead:
+                            pair.close()
                     duration_sec = time.monotonic() - channel_started_monotonic
                     with self.lock:
                         sync_still_active = bool(
@@ -449,7 +465,7 @@ class CheckerBatchMixin:
                             and result.get('success') is not False and not result.get('skipped')
                             and not result.get('error') and not result.get('aborted')
                         )
-                        pending_pair = pair is not None and pair.started and not consuming
+                        pending_pair = pair is not None and pair.started
                         if pending_pair and pair.spare is not None and not pair.ahead:
                             # No early work to preserve. Restore the second channel
                             # to the ordinary queue so pause and selection still
@@ -464,8 +480,9 @@ class CheckerBatchMixin:
                             ahead = pair.ahead
                             pair.shared_seconds = duration_sec * ahead / max(1, stream_count + ahead)
                             duration_sec -= pair.shared_seconds
-                        elif consuming:
-                            duration_sec += pair.shared_seconds
+                        if incoming is not None:
+                            duration_sec += incoming.shared_seconds
+                            incoming = None
                         if sync_still_active and stream_count > 0:
                             time_per_stream = duration_sec / stream_count
                             with self.check_queue.lock:
@@ -502,6 +519,8 @@ class CheckerBatchMixin:
             if not self.abort_current_check.is_set() and not paused():
                 self._drain_specialized_queue_entries()
         finally:
+            if incoming is not None:
+                incoming.close()
             if pair is not None:
                 pair.close()
             batch_window.reset(history_token)

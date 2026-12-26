@@ -2619,6 +2619,9 @@ class SmartStreamScheduler:
         spare_cancel: Optional[Any] = None,
         spare_release_callback: Optional[Callable] = None,
         spare_executor: Optional[ThreadPoolExecutor] = None,
+        spare_excluded_accounts: Optional[set] = None,
+        spare_params: Optional[dict] = None,
+        carried_probes: Optional[Any] = None,
         **check_params
     ) -> List[Dict[str, Any]]:
         """
@@ -2650,6 +2653,9 @@ class SmartStreamScheduler:
                 are active. Only confirmed results are published and returned.
                 Progress counts for the two sets of streams are independent.
             spare_cancel: Event-like object to withdraw spare probes only.
+            spare_excluded_accounts: Primary retries, updated under the transition lock.
+            spare_params: Full analysis parameters for spare work during a lightweight retry.
+            carried_probes: Reservations transferred from the preceding window.
             spare_release_callback: Undo a spare start without publishing a result.
             spare_executor: Optional caller-owned executor for spare work only.
                 Requires shared probe_slots. The caller joins this executor and
@@ -2660,7 +2666,7 @@ class SmartStreamScheduler:
         Returns:
             List of stream analysis results
         """
-        if not streams:
+        if not streams and not (carried_probes is not None and spare_streams and spare_executor is not None):
             logger.info("No streams to check")
             return []
         if spare_streams and spare_executor is not None and probe_slots is None:
@@ -2714,7 +2720,13 @@ class SmartStreamScheduler:
                 spares = SpareProbes(
                     account_groups, spare_groups, self.global_limit, stagger_delay,
                     abort_event, spare_cancel,
+                    available=(self.account_limiter.get_available_slots
+                               if spare_excluded_accounts is not None else None),
+                    excluded=spare_excluded_accounts,
                 )
+                if carried_probes is not None:
+                    with capacity_transition_lock:
+                        carried_probes.attach(spares)
 
         def capacity_transition_context():
             return (
@@ -2727,7 +2739,7 @@ class SmartStreamScheduler:
         # the scheduling thread from reaching later streams on providers with free
         # capacity. The semaphore below enforces the real global FFmpeg probe limit.
         worker_count = min(
-            total_streams + (spares.total if spares and spare_executor is None else 0),
+            max(1, total_streams + (spares.total if spares and spare_executor is None else 0)),
             max(self.global_limit * 2, self.global_limit + len(account_groups), 16),
             64,
         )
@@ -2838,7 +2850,8 @@ class SmartStreamScheduler:
                             if abort_event and abort_event.is_set():
                                 return False, 'aborted', None
                             if spare:
-                                if (not spares.try_once(account_id, self.account_limiter.get_available_slots)
+                                if ((spare_excluded_accounts and account_id in spare_excluded_accounts)
+                                        or not spares.try_once(account_id, self.account_limiter.get_available_slots)
                                         or not source_is_idle(self.account_limiter.udi_manager, stream['id'])):
                                     return False, 'aborted', None
 
@@ -2918,7 +2931,7 @@ class SmartStreamScheduler:
                                 spare_started = True
                                 spares.spare_started(account_id)
                             elif primary_live is not None:
-                                spares.primary_started(primary_live)
+                                spares.primary_started(primary_live, account_id)
                             return True, None, None
 
                     def finalize_completion(admission):
@@ -3039,7 +3052,7 @@ class SmartStreamScheduler:
                                     logger.info("Yielding stream %s to an active viewer", stream.get('id'))
                             return should_preempt
 
-                        runtime_params = dict(check_params)
+                        runtime_params = dict(spare_params if spare and spare_params is not None else check_params)
                         if acquired_profile or account_id is not None:
                             runtime_params['preempt_check'] = preempt_check
                         timing.start_probe()

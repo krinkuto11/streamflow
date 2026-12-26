@@ -13,6 +13,7 @@ from apps.udi.channel_metadata import source_signature
 
 from .overlap_progress import OverlapProgress
 from .probe_handoff import ProbeHandoff
+from .spare_rechecks import SpareRechecks
 from .spare_capacity import account_id, spare_candidates
 
 
@@ -106,11 +107,11 @@ def _routes(udi, limiter, streams):
 class _CancelSpare:
     def __init__(self, paused):
         self.paused = paused
-        self.retry_needed = threading.Event()
+        self.withdrawn = threading.Event()
         self.transferred = threading.Event()
 
     def is_set(self):
-        return self.retry_needed.is_set() or (not self.transferred.is_set() and self.paused())
+        return self.withdrawn.is_set() or (not self.transferred.is_set() and self.paused())
 
 
 class ChannelPair:
@@ -130,9 +131,9 @@ class ChannelPair:
         self.progress = None
         self.handoff = None
         self.ahead = 0
-        self._cancel = _CancelSpare(paused)
+        self.cancel = _CancelSpare(paused)
 
-    def prepare(self, batch, udi, limiter, profile, force, recheck, limit):
+    def prepare(self, batch, udi, limiter, profile, force, recheck, limit, *, incoming=None):
         """Speculation is optional. Reject uncertain inputs before reserving anything."""
         service = batch.service
         if not _positive(limit) or limit < 2 or self.stream_count < 1 or self.paused():
@@ -168,10 +169,25 @@ class ChannelPair:
                 return
             current_accounts = {account_id(row) for row in batch.streams}
             next_accounts = {account_id(row) for row in following}
-            if current_accounts & next_accounts:
+            if incoming is not None:
+                if incoming.handoff is None:
+                    return
+                if incoming.handoff.count() == len(batch.by_id):
+                    return
+            # A disjoint provider may also have multiple logins or a local
+            # device. Use independent reservations instead of requiring a
+            # single default route for the entire following channel.
+            multi_route = any(
+                len((udi.get_m3u_account_by_id(aid) or {}).get('profiles') or []) > 1
+                for aid in current_accounts | next_accounts
+            )
+            if (incoming is not None or current_accounts & next_accounts or multi_route
+                    or any(row['url'].lower().startswith(('rtsp:', 'rtsps:')) for row in rows)):
                 # The next channel can borrow only idle slots, never an entire
                 # second queue or its own set of worker limits.
-                self.spare = spare_candidates(udi, limiter, batch.streams, following)
+                self.spare = spare_candidates(
+                    udi, limiter, batch.streams, following, rolling=incoming is not None,
+                )
                 if not self.spare:
                     return
             else:
@@ -181,19 +197,20 @@ class ChannelPair:
                 following_routes = _routes(udi, limiter, following)
                 if any(a & b for a, b in zip(routes, following_routes)):
                     return
-            names = {aid: udi.get_m3u_account_by_id(aid).get('name')
+            names = {aid: (udi.get_m3u_account_by_id(aid) or {}).get('name')
                      for aid in current_accounts | next_accounts}
             self.progress = OverlapProgress(
                 self.generation, (self.first, first.get('name'), batch.streams),
                 (self.second, second.get('name'), following), names,
             )
             self.identities = {self.first: identity, self.second: following_identity}
-            self.routes = _route_identity(udi, following) if self.spare is not None else None
+            self.routes = _route_identity(udi, self.spare) if self.spare is not None else None
             self.profile = _fingerprint(profile)
             self.plans = build_plans(following, checking, profile['id'], batch.analysis_params,
                                      batch.threshold_config, recheck)
             self.following = following
             self.limit = limit
+            self.shared_slots = incoming.handoff.options()['probe_slots'] if incoming else None
         except Exception as exc:
             logger.debug("Skipping optional channel overlap (%s)", type(exc).__name__)
             return
@@ -225,7 +242,7 @@ class ChannelPair:
         # A provider policy change alone can be recovered by doing the ordinary
         # second pass with fresh reservations. Never replay the old credentials.
         if cid == self.second and not refresh and self.handoff is not None:
-            if _route_identity(udi, streams) != self.routes:
+            if _route_identity(udi, self.spare) != self.routes:
                 self.handoff.invalidate()
 
     def close(self):
@@ -251,7 +268,7 @@ class ChannelPair:
         if not self.ahead and self.paused():
             return False
         # A pause during the ordinary second channel should let it finish.
-        self._cancel.transferred.set()
+        self.cancel.transferred.set()
         return True
 
     def evidence(self, channel_id):
@@ -297,7 +314,9 @@ class ChannelPair:
             return self._consume(batch, schedule, options)
 
         if self.spare is not None:
-            self.handoff = ProbeHandoff(options, self.limit, len(self.spare), self._cancel.retry_needed)
+            if self.shared_slots is not None:
+                options['probe_slots'] = self.shared_slots
+            self.handoff = ProbeHandoff(options, self.limit, len(self.spare), self.cancel.withdrawn)
 
         active = completed = 0
         lock = threading.Lock()
@@ -312,7 +331,7 @@ class ChannelPair:
             if not plan:
                 return options['check_function'](**kwargs)
             if self.handoff:
-                with self.handoff.measuring():
+                with self.handoff.measuring(kwargs['stream_id']):
                     self.handoff.protect_refresh(kwargs)
                     return plan.run(service._checker_analyze_stream, kwargs)
             with lock:
@@ -325,11 +344,14 @@ class ChannelPair:
                     active -= 1
 
         # The scheduler serializes these callbacks under its transition lock.
-        def start(row, profile):
+        def start(row, profile, *, carried_live=None, **timing):
+            if carried_live is not None:
+                self.progress.carry(carried_live)
             self.progress.start(row['id'])
             if row['id'] not in self.plans:
-                options['start_callback'](row, profile)
+                options['start_callback'](row, profile, **timing)
             elif self.handoff:
+                retries.offered.add(account_id(row))
                 self.handoff.start(row, profile)
 
         def release(row):
@@ -345,16 +367,21 @@ class ChannelPair:
             nonlocal completed
             self.progress.finish(result['stream_id'], result)
             if result['stream_id'] not in self.plans:
-                if service._needs_bitrate_recheck(result, options['retry_missing_bitrate']):
-                    self._cancel.retry_needed.set()
+                if self.handoff and service._needs_bitrate_recheck(result, options['retry_missing_bitrate']):
+                    retries.reserved.add(account_id(batch.by_id[result['stream_id']]))
                 completed += 1
                 options['progress_callback'](completed, len(batch.streams), result)
             elif self.handoff:
                 self.handoff.finish(result)
 
+        if self.handoff:
+            retries = batch.schedule_recheck = SpareRechecks(
+                self, batch.recheck_scheduler, batch.basis_params, options['stagger_delay'], measure, start, release, finish,
+            )
         extra = {'streams': batch.streams + self.following} if self.spare is None else {
+            'spare_excluded_accounts': retries.reserved,
             **self.handoff.options(),
-            'spare_streams': self.spare, 'spare_cancel': self._cancel,
+            'spare_streams': self.spare, 'spare_cancel': self.cancel,
             'spare_release_callback': release,
         }
         try:
@@ -367,7 +394,7 @@ class ChannelPair:
             raise
         if self.handoff:
             self.progress.primary_complete()
-            if self._cancel.is_set() or service.abort_current_check.is_set():
+            if self.cancel.is_set() or service.abort_current_check.is_set():
                 self.handoff.drain(cancel=True)
         else:
             self.progress.close_round()

@@ -39,6 +39,7 @@ def create_bitrate_progress(
     total_streams,
     preview_silence=None,
     plans=None,
+    schedule_recheck=None,
 ):
     """Bind callbacks to existing run values; no copied state or additional locks."""
     self = service
@@ -48,7 +49,8 @@ def create_bitrate_progress(
         def check_source(**kwargs):
             return plans[stream['id']].run(self._checker_analyze_stream, kwargs, recheck=True)
 
-        recheck_results = smart_scheduler.check_streams_with_limits(
+        schedule = schedule_recheck or smart_scheduler.check_streams_with_limits
+        recheck_results = schedule(
             streams=[stream],
             check_function=check_source if plans else self._checker_analyze_stream,
             start_callback=bitrate_recheck_start_callback,

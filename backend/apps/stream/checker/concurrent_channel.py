@@ -27,6 +27,39 @@ from .reliability_history import live_evidence
 logger = logging.getLogger("apps.stream.stream_checker_service")
 
 
+def _carried_ids(pair):
+    """Only results that bypass ordinary admission need a fresh playback guard."""
+    if pair is None or not pair.started:
+        return set()
+    if pair.handoff is not None:
+        return pair.handoff.claimed()
+    return {row['stream_id'] for row in pair.results or ()}
+
+
+def _playing_sources(udi):
+    """Read one shared snapshot. The normal UDI fallback may be stale or empty on failure."""
+    if callable(getattr(type(udi), '_get_authoritative_proxy_status', None)):
+        from apps.udi.manager import _proxy_stream_ids
+
+        playing = set()
+        for status in udi._get_authoritative_proxy_status().values():
+            if not isinstance(status, dict):
+                raise ValueError('invalid_proxy_status')
+            # A connecting viewer may not have a stream ID yet. Treat
+            # positive client counts without an identity as ambiguous.
+            if udi._is_channel_status_active(status) or int(status.get('client_count') or 0) > 0:
+                ids = _proxy_stream_ids(status)
+                if not ids:
+                    raise ValueError('unknown_active_source')
+                playing.update(ids)
+        return playing
+    # Older adapters expose only the public stream-ID snapshot.
+    playing = udi.get_playing_stream_ids()
+    if not isinstance(playing, (set, list)) or any(type(sid) is not int or sid <= 0 for sid in playing):
+        raise ValueError('invalid_playing_stream_ids')
+    return set(playing)
+
+
 class CheckerConcurrentChannelMixin:
     def _check_channel_concurrent(
         self,
@@ -46,6 +79,7 @@ class CheckerConcurrentChannelMixin:
         preflight_context: Optional[Dict] = None,
         require_selected_profile: bool = False,
         channel_pair=None,
+        incoming_pair=None,
         adaptive_new_ids: Optional[List[int]] = None,
     ):
         """Check and reorder streams for a specific channel using parallel thread pool.
@@ -289,10 +323,10 @@ class CheckerConcurrentChannelMixin:
             )
 
             streams = self._checker_fetch_channel_streams(channel_id)
-            if channel_pair is not None and channel_pair.started:
+            if incoming_pair is not None and incoming_pair.started:
                 # This channel's initial probes already ran. Refuse a changed
                 # assignment even if it is now empty or the old URL is cached.
-                channel_pair.validate(self, udi, channel_id, profile)
+                incoming_pair.validate(self, udi, channel_id, profile)
             # Preserved custom streams (e.g. a plugin's fallback stream) are taken out
             # of the evaluated set up front: never probed, scored, marked dead or
             # counted against the stream limit. They are appended last at write-back.
@@ -470,13 +504,31 @@ class CheckerConcurrentChannelMixin:
                 streams,
                 udi,
             )
+            unknown_playback = set()
+
+            def guard_carried(ids):
+                # Another channel may use this exact source, even when the
+                # receiving channel itself has no viewers.
+                pending = ids - protected_active_stream_ids
+                if not pending:
+                    return set()
+                try:
+                    blocked = pending.intersection(_playing_sources(udi))
+                except Exception:
+                    logger.warning("Playback unknown, deferring %s carried probe(s)", len(pending))
+                    unknown_playback.update(pending)
+                    blocked = pending
+                protected_active_stream_ids.update(blocked)
+                return blocked
+
+            guard_carried(_carried_ids(incoming_pair))
             active_viewer_skipped_streams = self._active_viewer_skipped_streams(
                 streams,
                 protected_active_stream_ids,
             )
             if protected_active_stream_ids:
                 logger.info(
-                    "Channel %s has %s active viewer-protected stream(s); "
+                    "Channel %s has %s playback-protected stream(s); "
                     "their slots will be preserved while other streams are checked",
                     channel_name,
                     len(protected_active_stream_ids),
@@ -533,8 +585,8 @@ class CheckerConcurrentChannelMixin:
             # be added to dead_stream_ids. Unchecked streams retain their tracker
             # state unchanged until a future run evaluates them directly.
             checked_stream_id_set = {s['id'] for s in streams_to_check}
-            if channel_pair is not None and channel_pair.handoff is not None and not streams_to_check:
-                channel_pair.handoff.invalidate()
+            if incoming_pair is not None and incoming_pair.handoff is not None and not streams_to_check:
+                incoming_pair.handoff.invalidate()
             positions = {sid: index for index, sid in enumerate(assigned_stream_ids)}
             if reuse_check is not None and force_check and (
                 force_check_override is None or owned_force_generation is not None
@@ -558,7 +610,7 @@ class CheckerConcurrentChannelMixin:
             # inventory. Empty or malformed snapshots must stop this channel
             # before the smart scheduler can invoke an analyzer.
             account_limiter = get_account_limiter()
-            handoff = channel_pair.handoff if channel_pair is not None else None
+            handoff = incoming_pair.handoff if incoming_pair is not None else None
             with handoff.authority if handoff else nullcontext():
                 if streams_to_check and not self._initialize_provider_probe_account_inventory(
                     udi=udi,
@@ -570,7 +622,7 @@ class CheckerConcurrentChannelMixin:
                         'Provider account inventory unavailable for channel probes'
                     )
             if handoff is not None:
-                channel_pair.validate(self, udi, channel_id, profile)
+                incoming_pair.validate(self, udi, channel_id, profile)
                 handoff.apply_limit(global_limit)
 
             # Initialize smart scheduler with account-aware limiting
@@ -585,6 +637,7 @@ class CheckerConcurrentChannelMixin:
             preempted_stream_ids = set()
             deferred_ids = set()
             scheduled_results = []
+            late_protected = set()
             total_streams = len(streams_to_check)
             batch = ChannelProbeBatch(
                 self, streams=streams_to_check, plans=plans,
@@ -603,6 +656,7 @@ class CheckerConcurrentChannelMixin:
                         and not protected_active_stream_ids and assigned_stream_ids == current_stream_ids):
                     channel_pair.prepare(
                         batch, udi, account_limiter, profile, force_check, bitrate_recheck_enabled, global_limit,
+                        incoming=incoming_pair,
                     )
 
                 update_run_progress(
@@ -643,7 +697,7 @@ class CheckerConcurrentChannelMixin:
                         blank_check_enabled=blank_check_enabled,
                         freeze_check_enabled=freeze_check_enabled,
                         bitrate_recheck_enabled=bitrate_recheck_enabled,
-                        channel_pair=channel_pair,
+                        channel_pair=channel_pair, incoming_pair=incoming_pair,
                     )
                 finally:
                     _heartbeat_stop.set()
@@ -663,6 +717,16 @@ class CheckerConcurrentChannelMixin:
                     )
                     results = [item for item in results if item['stream_id'] not in newly_protected]
 
+                # A long ordinary pass may have outlived viewer admission at
+                # takeover. Do not retry an already occupied source.
+                carried = _carried_ids(incoming_pair) & checked_stream_id_set
+                if carried:
+                    late_protected.update(guard_carried({
+                        item['stream_id'] for item in results if item['stream_id'] in carried
+                        and self._needs_bitrate_recheck(item, bitrate_recheck_enabled)
+                    }))
+                    if late_protected:
+                        results = [item for item in results if item['stream_id'] not in late_protected]
                 batch.recheck(smart_scheduler, results)
 
                 abort_result = self._abort_channel_check_if_requested(
@@ -673,8 +737,20 @@ class CheckerConcurrentChannelMixin:
                 if abort_result:
                     return abort_result
 
-                if channel_pair is not None and channel_pair.started:
-                    channel_pair.validate(self, udi, channel_id, profile, refresh=True)
+                validation = incoming_pair or channel_pair
+                if validation is not None and validation.started:
+                    validation.validate(self, udi, channel_id, profile, refresh=True)
+
+                # Rechecks and metadata refresh can take time too. Discard
+                # stale measurements before scoring, dead tracking or writes.
+                late_protected.update(guard_carried(carried))
+                if late_protected:
+                    checked_stream_id_set.difference_update(late_protected)
+                    active_viewer_skipped_streams.extend(
+                        self._active_viewer_skipped_streams(streams, late_protected)
+                    )
+                    results = [item for item in results if item['stream_id'] not in late_protected]
+                    scheduled_results = [item for item in scheduled_results if item['stream_id'] not in late_protected]
 
                 # Process results - ALL checks are complete at this point
                 # Collect stats for batch update to minimize API calls
@@ -1172,6 +1248,10 @@ class CheckerConcurrentChannelMixin:
                 averages = {'avg_resolution': 'N/A', 'avg_bitrate': 'N/A', 'avg_fps': 'N/A'}
                 logo_url = None
 
+            for row in active_viewer_skipped_streams:
+                if row['id'] in unknown_playback:
+                    row.update(status='skipped', skip_reason='provider_usage_unavailable',
+                               reason_detail='provider_usage_unavailable')
             skipped_for_report, filtered_provider_checks = collect_provider_reports(
                 scheduled_results, stream_stats, active_viewer_skipped_streams, plans,
             )
@@ -1182,7 +1262,7 @@ class CheckerConcurrentChannelMixin:
             bind_report_accounts(streams, stream_stats, skipped_for_report)
             visibility_good_streams_count = (
                 self._count_good_checked_streams({'checked_streams': stream_stats})
-                + len(protected_active_stream_ids)
+                + len(protected_active_stream_ids - unknown_playback)
             )
             visibility_failed_streams_count = max(
                 len(dead_stream_ids),
@@ -1192,7 +1272,7 @@ class CheckerConcurrentChannelMixin:
                 self._run_channel_side_effect_if_authorized(
                     channel_id,
                     queue_entry_token,
-                    lambda: self._apply_channel_visibility_after_check(
+                    lambda: None if unknown_playback else self._apply_channel_visibility_after_check(
                         channel_data,
                         good_streams_count=visibility_good_streams_count,
                         dead_streams_count=len(dead_stream_ids),
@@ -1262,7 +1342,7 @@ class CheckerConcurrentChannelMixin:
                 self.update_tracker.mark_channel_checked(
                     channel_id,
                     stream_count=len(streams),
-                    checked_stream_ids=final_stream_ids
+                    checked_stream_ids=[sid for sid in final_stream_ids if sid not in unknown_playback]
                 )
                 if adaptive:
                     adaptive.complete(results, dead_stream_ids | set(revived_stream_ids), stats_saved)
@@ -1289,10 +1369,10 @@ class CheckerConcurrentChannelMixin:
                 {'checked_streams': stream_stats},
                 'freeze',
             )
-            good_streams_count = (
-                self._count_good_checked_streams({'checked_streams': stream_stats})
-                + len(protected_active_stream_ids)
-            )
+            good_streams_count = visibility_good_streams_count
+            incoming_evidence = incoming_pair.evidence(channel_id) if incoming_pair is not None else {}
+            if 'overlap_streams' in incoming_evidence:
+                incoming_evidence['overlap_streams'] = len(_carried_ids(incoming_pair) - protected_active_stream_ids)
 
             # Return statistics for callers that need them
             return {
@@ -1324,9 +1404,11 @@ class CheckerConcurrentChannelMixin:
                 ),
                 'filtered_provider_checks': filtered_provider_checks,
                 'planned_streams_count': planned_streams_count,
-                'planned_skipped_count': batch.planned_skipped_count(planned_streams_count, scheduled_results),
+                'planned_skipped_count': (batch.planned_skipped_count(planned_streams_count, scheduled_results)
+                                          + len(late_protected)),
                 'peak_probe_slots': batch.peak_probe_slots,
                 **(channel_pair.evidence(channel_id) if channel_pair is not None else {}),
+                **incoming_evidence,
                 **({'stats_saved': False} if not stats_saved else {}),
                 **assignment_counts,
                 'preflight_inspection': inspection_result(inspection_candidates, reordered_ids, dead_stream_ids),

@@ -54,6 +54,7 @@ class OverlapProgress:
         self._phase = 'saving'
         self._closed = set()
         self._probing = [0, 0]
+        self._carried = []
         self._overlapped = False
         for owner, (cid, name, streams) in enumerate((first, second)):
             ids = []
@@ -77,15 +78,19 @@ class OverlapProgress:
         with self._lock:
             return self._overlapped
 
+    def carry(self, live):
+        with self._lock:
+            self._carried.append(live)
+
     @contextmanager
     def probing(self, sid):
         """Only overlapping analyzer invocations constitute evidence for the final report."""
         owner = self._owner.get(sid)
         with self._lock:
-            counted = owner is not None and not self._closed
+            counted = owner is not None and (owner not in self._closed or sid in self._followups)
             if counted:
                 self._probing[owner] += 1
-                if all(self._probing):
+                if all(self._probing) or (owner == 1 and any(live.is_set() for live in self._carried)):
                     self._overlapped = True
         try:
             yield
