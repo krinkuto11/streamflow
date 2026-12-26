@@ -342,12 +342,60 @@ def test_history_is_comparable_bounded_and_expires(monkeypatch):
     assert len(run.remember(history)) == 128
 
 
-@pytest.mark.parametrize('overlap, expected', [(False, 840), (True, 720)])
-def test_virtual_elapsed_and_error_against_previous_eta(batch, monkeypatch, overlap, expected):
+def test_confidence_uses_each_remaining_group_instead_of_the_global_sample_count():
+    from apps.stream.checker.batch_forecast import BatchForecast
+
+    fast, slow = ('standard', 1, False), ('retry', 1, False)
+    forecast = BatchForecast([fast] * 10 + [slow] * 10, {}, {}, mode='full', force=True, overlap=False)
+    for _ in range(9):
+        forecast.finish(fast, 30)
+
+    def confidence(*waiting):
+        queue = {'eta_seconds': 1200, 'wait_reasons': waiting}
+        forecast.estimate(queue)
+        return queue['eta_window']['confidence']
+
+    assert confidence() == 'low'
+    for n in range(1, 9):
+        forecast.finish(slow, 90)
+        assert confidence() == ('low' if n < 3 else 'medium' if n < 8 else 'high')
+    assert confidence('viewers') == 'low'
+    forecast.finish(slow, 390)
+    assert confidence() != 'high'
+
+
+def test_prior_evidence_alone_cannot_raise_confidence_for_an_unseen_group():
+    from apps.stream.checker.batch_forecast import BatchForecast
+
+    fast, slow = ('standard', 1, False), ('retry', 1, False)
+    options = dict(mode='full', force=True, overlap=False)
+    prior = BatchForecast([slow] * 8, {}, {}, **options)
+    for _ in range(8):
+        prior.finish(slow, 90)
+    current = BatchForecast([fast] * 8 + [slow], {}, prior.remember({}), **options)
+    for _ in range(8):
+        current.finish(fast, 30)
+    queue = {'eta_seconds': 120, 'wait_reasons': []}
+    current.estimate(queue)
+    assert queue['eta_seconds'] == 90
+    assert queue['eta_window']['confidence'] == 'low'
+
+
+REGULAR = [30, 30, 60, 90] * 4
+IRREGULAR = [30, 33, 60, 85, 31, 32, 46, 99, 29, 30, 101, 93, 33, 28, 76, 121]
+
+
+@pytest.mark.parametrize('durations, overlap, expected, before, after', [
+    (REGULAR, False, 840, [810, 540, 270], [0, 0, 0]),
+    (REGULAR, True, 720, [900, 600, 300], [0, 0, 0]),
+    (IRREGULAR, False, 927, [721, 449, 222], [95, 95, 35]),
+    (IRREGULAR, True, 809, [809, 506, 250], [97, 99, 37]),
+])
+def test_virtual_elapsed_and_error_against_previous_eta(batch, monkeypatch, durations, overlap, expected,
+                                                        before, after):
     """Only intervention is virtual time. Preserve full analyzer arguments and writes."""
     from apps.stream.checker import batch as execution, batch_forecast
 
-    durations = [30, 30, 60, 90] * 4
     names = ['standard', 'standard', 'capacity', 'retry'] * 4
     for cid, name in enumerate(names, 1):
         batch.channels[cid] = dict(id=cid, uuid=f'channel-{cid}', streams=[cid], name=f'Channel {cid}')
@@ -358,6 +406,7 @@ def test_virtual_elapsed_and_error_against_previous_eta(batch, monkeypatch, over
     batch.udi.get_valid_stream_ids.return_value = set(batch.streams)
     batch.service.config.config['stream_analysis'].update(ffmpeg_duration=30, timeout=60, stream_startup_buffer=10)
     elapsed = 0
+    completion_times = []
     clock = SimpleNamespace(monotonic=lambda: elapsed)
     monkeypatch.setattr(execution, 'time', clock)
     monkeypatch.setattr(batch_forecast, 'time', clock)
@@ -368,6 +417,7 @@ def test_virtual_elapsed_and_error_against_previous_eta(batch, monkeypatch, over
         nonlocal elapsed
         rows = schedule(scheduler, **options)
         elapsed += max(durations[row['stream_id'] - 1] for row in rows)
+        completion_times.extend([elapsed] * len(rows))
         return rows
 
     monkeypatch.setattr(limits.SmartStreamScheduler, 'check_streams_with_limits', timed)
@@ -378,10 +428,10 @@ def test_virtual_elapsed_and_error_against_previous_eta(batch, monkeypatch, over
     for n in (4, 8, 12):
         status = batch.status[n - 1]
         old = max(status['eta_stream_seconds'], status['eta_channel_seconds'])
-        actual = expected * (16 - n) / 16
+        actual = elapsed - completion_times[n - 1]
         old_errors.append(abs(old - actual))
         current_errors.append(abs(status['eta_seconds'] - actual))
         assert status['eta_window']['min_seconds'] <= actual <= status['eta_window']['max_seconds']
-    if not overlap:
-        assert old_errors == [810, 540, 270]
-    assert current_errors == [0, 0, 0]
+        assert status['eta_window']['confidence'] != 'high'
+    assert old_errors == before
+    assert current_errors == after
