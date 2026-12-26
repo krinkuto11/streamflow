@@ -26,13 +26,13 @@ export function PrivacyToggle() {
     aria-pressed={masked}><Icon aria-hidden="true" className="h-4 w-4" /></Button>
 }
 
-function RevealText({ value, mask }) {
+function RevealText({ value, mask, prefix }) {
   const [revealed, setRevealed] = useState(false)
   return <button type="button" className="max-w-full truncate align-bottom text-inherit underline decoration-dotted"
     aria-label={revealed ? 'Hide network value' : 'Reveal network value'} aria-pressed={revealed}
     onBlur={() => setRevealed(false)}
     onClick={event => { event.stopPropagation(); setRevealed(!revealed) }}>
-    {revealed ? value : mask}
+    {revealed ? <>{prefix}{value}</> : mask}
   </button>
 }
 
@@ -42,11 +42,11 @@ export function useNetworkText() {
   return useContext(Privacy).masked ? maskNetworkText : unchanged
 }
 
-export function NetworkText({ children, interactive = true }) {
+export function NetworkText({ children, interactive = true, prefix = null }) {
   const { masked } = useContext(Privacy)
   const display = masked ? maskNetworkText(children) : children
-  if (children === display || !interactive) return display
-  return <RevealText key={children} value={children} mask={display} />
+  if (children === display || !interactive) return !masked && prefix ? <>{prefix}{display}</> : display
+  return <RevealText key={children} value={children} mask={display} prefix={prefix} />
 }
 
 function MaskableInput({ value, ...props }) {
