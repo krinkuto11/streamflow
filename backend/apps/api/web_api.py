@@ -884,6 +884,8 @@ def get_environment():
 
 @app.route('/api/system-health', methods=['GET', 'POST'])
 def system_health():
+    if request.headers.get("Sec-Fetch-Site") in ("same-site", "cross-site"):
+        return error_response("Open diagnostics in StreamFlow.", status_code=403)
     if request.method == 'POST' and (not request.is_json or request.get_json(silent=True) != {}):
         return error_response("Expected an empty JSON object.")
     return system_health_response(extended=request.method == 'POST', deps={

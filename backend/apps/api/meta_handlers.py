@@ -201,7 +201,9 @@ def _read_egress():
             response = requests.get(url, timeout=2, allow_redirects=False)
             response.raise_for_status()
             payload = response.json()
-            ip = str(ipaddress.ip_address(str(payload["ip"])))
+            if not isinstance(payload["ip"], str) or "%" in payload["ip"]:
+                continue
+            ip = str(ipaddress.ip_address(payload["ip"]))
             code = str(payload.get("country", "")).upper()
             return ip, code if len(code) == 2 and code.isascii() and code.isalpha() else None
         except (requests.RequestException, ValueError, TypeError, KeyError):

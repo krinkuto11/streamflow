@@ -92,6 +92,7 @@ function App() {
   const setupComplete = setupStatus?.setup_complete || false
   const [access, setAccess] = useState(null)
   const connectionPage = location.pathname === '/settings' && location.hash === '#connection'
+  const healthPage = location.pathname === '/settings' && location.hash === '#system-health'
   useVisiblePolling(async signal => {
     const { data } = await api.get('/dispatcharr/access-status', { signal })
     if (!signal.aborted) setAccess(data)
@@ -151,7 +152,7 @@ function App() {
   }, [setupComplete, setupStatus])
 
   useEffect(() => {
-    if (connectionPage) return
+    if (connectionPage || healthPage) return
     if (shouldRedirectForStartupGate({
       setupComplete,
       initializationChecked: udiInitializationChecked,
@@ -160,7 +161,7 @@ function App() {
     })) {
       navigate('/', { replace: true })
     }
-  }, [connectionPage, location.pathname, navigate, setupComplete, udiInitialization, udiInitializationChecked])
+  }, [connectionPage, healthPage, location.pathname, navigate, setupComplete, udiInitialization, udiInitializationChecked])
 
   if (loading) {
     return (
@@ -232,13 +233,15 @@ function App() {
               Dispatcharr is temporarily unavailable. Requests can resume in {access.retry_after} seconds.
             </p>
           )}
-          {startupGateActive && !connectionPage ? (
+          {startupGateActive && !connectionPage && !healthPage ? (
+            <><button type="button" className="mb-3 text-sm font-medium underline"
+              onClick={() => navigate('/settings#system-health')}>Open System Health</button>
             <StreamFlowInitializingScreen
               initialization={udiInitialization || {
                 percentage: 0,
                 message: 'Checking startup status...',
               }}
-            />
+            /></>
           ) : (
             <AppErrorBoundary>
               <Suspense fallback={<PageLoading />}>

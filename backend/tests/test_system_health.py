@@ -30,8 +30,9 @@ def deps(monkeypatch, tmp_path):
     values["config"]().get_auth_mode.return_value = "api_key"
     values["profiles"]().get_all_profiles.return_value = []
     values["udi"]().is_initialized.return_value = True
+    values["udi"]().is_network_ready.return_value = True
     values["udi"]().is_initialization_pending.return_value = False
-    values["udi"]()._get_proxy_status.return_value = {}
+    values["udi"]().fetcher._process_channels_from_response.return_value = {}
     values["checker"]().get_status.return_value = {
         "checking": False, "stream_checking_mode": False, "queue": {"queue_size": 0, "in_progress": 0},
     }
@@ -122,14 +123,17 @@ def test_idle_guard(deps, busy):
     elif busy == "preflight":
         deps["teamarr"]().get_status.return_value["active_checks"] = [1]
     elif busy == "viewer":
-        deps["udi"]()._get_proxy_status.return_value = {"1": {"client_count": 1}}
+        deps["udi"]().fetcher._process_channels_from_response.return_value = {"1": {"client_count": 1}}
     elif busy == "monitor":
         deps["sessions"]().get_active_sessions.return_value = [1]
     elif busy == "no_proxy":
-        deps["udi"]()._get_proxy_status.side_effect = RuntimeError("no")
+        deps["udi"]().fetcher._process_channels_from_response.side_effect = RuntimeError("no")
     elif busy == "no_udi":
         deps["udi"]().is_initialized.return_value = False
+    deps["config"]().get_base_url.return_value = "https://example.invalid"
     with patch.object(health, "_dispatcharr", return_value=([], True)), \
+            patch("apps.core.auth._get_auth_headers", return_value={}), \
+            patch.object(health.gate, "send", return_value=Mock(status_code=200)), \
             patch.object(health, "_integrity") as database, patch("apps.stream.media_diagnostics.run_media_diagnostics") as media:
         rows = by_id(health.system_health_response(deps=deps, extended=True).get_json())
         assert rows["idle"]["status"] == "skipped"
@@ -141,6 +145,7 @@ def test_verified_extended_check_and_cooldown(deps):
     deps["config"]().get_base_url.return_value = "https://example.invalid"
     with patch("apps.core.auth._get_auth_headers", return_value={}), \
             patch("apps.core.auth._validate_auth_headers", return_value=True), \
+            patch.object(health.gate, "send", return_value=Mock(status_code=200)) as probe, \
             patch.object(health.requests, "get") as version, \
             patch("apps.stream.media_diagnostics.run_media_diagnostics", return_value=[]) as media:
         version.return_value.status_code = 200
@@ -149,6 +154,7 @@ def test_verified_extended_check_and_cooldown(deps):
         assert rows["access"]["status"] == rows["compatibility"]["status"] == rows["integrity"]["status"] == "ok"
         assert health.system_health_response(deps=deps, extended=True)[1] == 429
         media.assert_called_once_with({"config": {"enabled": False}})
+        assert probe.call_count == 2 and probe.call_args.kwargs["timeout"] == 3
         version.assert_called_once_with("https://example.invalid/api/core/version/", allow_redirects=False, timeout=3)
 
 

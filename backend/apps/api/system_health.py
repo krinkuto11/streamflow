@@ -231,9 +231,30 @@ def _policies(manager):
     return _row("policies", "Automation profiles", "ok", "No conflicting silence and revival rules detected.")
 
 
-def _idle(deps):
+def _read_proxy(deps):
+    """Single bounded GET. Do not join the normal UDI refresh/retry queue."""
+    from apps.core.auth import _get_auth_headers
+    config = deps["config"]()
+    udi = deps["udi"]()
+    if not udi.is_initialized() or not udi.is_network_ready() or udi.is_initialization_pending():
+        return None
+    if config.get_auth_mode() != "api_key" and not os.getenv("DISPATCHARR_TOKEN"):
+        return None
+    response = gate.send(requests.get, config.get_base_url().rstrip("/") + "/proxy/ts/status",
+                         headers=_get_auth_headers(), allow_redirects=False, timeout=3)
+    if response.status_code != 200:
+        return None
+    return udi.fetcher._process_channels_from_response(response.json())
+
+
+def _idle(deps, deadline):
     """Fail closed on stale or unavailable playback, queue or automation status."""
     try:
+        # A channel can have only a client count or be starting up. Do not
+        # infer idle from the absence of a full list of identified viewers.
+        proxy = _read_proxy(deps)
+        if not isinstance(proxy, dict) or proxy:
+            return False
         status = deps["checker"]().get_status()
         if status["checking"] or status["stream_checking_mode"] or any(
             status.get(k) for k in ("single_channel_check_active", "sync_batch_execution_active",
@@ -250,26 +271,21 @@ def _idle(deps):
             return False
         if deps["sessions"]().get_active_sessions():
             return False
-        udi = deps["udi"]()
-        if not udi.is_initialized() or udi.is_initialization_pending():
-            return False
-        proxy = udi._get_proxy_status(force_refresh=True, require_authoritative=True)
-        # A channel can have only a client count or be starting up. Do not
-        # infer idle from the absence of a full list of identified viewers.
-        return isinstance(proxy, dict) and not proxy
+        return time.monotonic() < deadline
     except Exception:
         return False
 
 
 def _extended(deps, config):
+    deadline = time.monotonic() + 30
     rows, verified = _dispatcharr(config)
-    if not verified or not _idle(deps):
+    if not verified or not _idle(deps, deadline):
         rows.append(_row("idle", "Media and SQLite tests", "skipped",
                          "Work or playback is active, or idle status could not be verified.",
                          "Verify Dispatcharr access and retry when all checks and viewers are idle."))
         return rows
     rows.append(_integrity())
-    if not _idle(deps):
+    if not _idle(deps, deadline):
         rows.append(_row("idle", "Media tests", "skipped", "Idle status changed. Retry when idle."))
         return rows
     from apps.stream.media_diagnostics import run_media_diagnostics

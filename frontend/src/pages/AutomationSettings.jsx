@@ -56,7 +56,7 @@ export default function AutomationSettings({ connectionOnly = false }) {
     <Tabs value={tab} onValueChange={selectTab} activationMode="manual" className="w-full">
       <TabsList aria-label="Settings" className="grid h-auto w-full grid-cols-2 gap-1 p-1 sm:grid-cols-3 xl:grid-cols-6">
         {Object.entries(settingsTabs).map(([id, label]) => (
-          <TabsTrigger key={id} className="min-h-10" value={id} disabled={connectionOnly && id !== 'connection'}>
+          <TabsTrigger key={id} className="min-h-10" value={id} disabled={connectionOnly && !['connection', 'system-health'].includes(id)}>
             {label}
           </TabsTrigger>
         ))}
@@ -103,7 +103,7 @@ export default function AutomationSettings({ connectionOnly = false }) {
             onChange={values => edit('playback', values)} />}
         </TabsContent>
       </fieldset>
-      <TabsContent value="system-health"><SystemHealth /></TabsContent>
+      <TabsContent value="system-health"><SystemHealth localOnly={connectionOnly} /></TabsContent>
     </Tabs>
     {dirty.length > 0 && <SettingsSaveBar {...state} />}
   </div>

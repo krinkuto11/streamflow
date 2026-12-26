@@ -85,7 +85,7 @@ export function HealthResults({ report }) {
   </>
 }
 
-export default function SystemHealth() {
+export default function SystemHealth({ localOnly = false }) {
   const [report, setReport] = useState(null)
   const [pending, setPending] = useState('')
   const [error, setError] = useState('')
@@ -131,7 +131,7 @@ export default function SystemHealth() {
         with temporary clips when playback and checks are idle. They don't change channel assignments.
       </p>
       <div className="flex flex-wrap gap-2">
-        <Button type="button" disabled={!!pending} onClick={() => inspect(true)}>Run extended checks</Button>
+        <Button type="button" disabled={!!pending || localOnly} onClick={() => inspect(true)}>Run extended checks</Button>
         <Button type="button" variant="outline" disabled={!!pending} onClick={() => inspect(false)}>
           <RefreshCw aria-hidden="true" />Refresh
         </Button>
@@ -139,6 +139,7 @@ export default function SystemHealth() {
           onClick={() => setPreview(supportPreview(report))}><FileSearch aria-hidden="true" />Preview support report</Button>
       </div>
     </div>
+    {localOnly && <p className="text-sm text-muted-foreground">Only local status is available during startup.</p>}
     {pending && <p role="status" className="flex items-center gap-2"><Loader2 className="size-4 animate-spin" />{pending}</p>}
     {error && <p role="alert" className="text-sm text-destructive">{error}{report && ' Showing previous results.'}</p>}
     {report && <HealthResults report={report} />}
