@@ -1,5 +1,5 @@
 """Independent maintenance state and the real period / checker integration."""
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -180,6 +180,46 @@ def test_pause_actual_period_then_resume_without_repeating_work(period_run, monk
     manager.changelog.add_automation_run_entry.assert_called_once()
     assert manager.changelog.add_automation_run_entry.call_args.args[0]['streams_analyzed'] == len(period_run.probed)
     assert FullCheck().load() is None
+
+
+@pytest.mark.integration
+def test_resumed_duration_counts_each_segment_once_and_excludes_pause(period_run, monkeypatch):
+    manager = period_run.manager
+    pid = period_run.add_period('Full', (1, 2, 3), limit=12, due=True)
+    clock = datetime(2026, 1, 1, 12)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock if tz is None else clock.astimezone(tz)
+
+    measure = period_run.checker.check_channels_synchronously
+    segments = iter((17, 23))
+
+    def timed_measure(**kwargs):
+        nonlocal clock
+        clock += timedelta(seconds=next(segments))
+        return measure(**kwargs)
+
+    record = manager.full_check.record
+
+    def pause_after_first(*args, **kwargs):
+        record(*args, **kwargs)
+        manager.full_check.requested.set()
+
+    monkeypatch.setattr(automation, 'datetime', Clock)
+    monkeypatch.setattr(period_run.checker, 'check_channels_synchronously', timed_measure)
+    monkeypatch.setattr(manager.full_check, 'record', pause_after_first)
+    manager.run_automation_cycle(forced=True, forced_period_id=pid)
+    paused = manager.get_run_status()
+    assert paused['state'] == 'paused' and paused['elapsed_seconds'] == 17
+
+    clock += timedelta(hours=2)
+    manager.full_check = FullCheck()
+    assert manager.full_check.claim(paused['run_id'])
+    manager._run_claimed_cycle(True, pid, manager.full_check.checkpoint)
+    assert manager.changelog.add_automation_run_entry.call_args.args[0]['duration'] == '40s'
+    assert manager.get_run_status()['durations']['total_cycle_seconds'] == 40
 
 
 @pytest.mark.integration

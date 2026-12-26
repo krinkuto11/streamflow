@@ -81,7 +81,7 @@ export function liveRun(automation, checker, now, stale = false) {
         : full ? 'Full Check' : single ? 'Single channel check' : 'Stream Checker queue'
 
   const completed = (count(queue.completed) ?? 0) + (count(queue.failed) ?? 0)
-  const total = completed + (count(queue.in_progress) ?? 0) + (count(queue.queue_size) ?? 0)
+  const total = completed + (count(queue.in_progress) ?? 0) + (count(queue.queue_size ?? queue.queued) ?? 0)
   const runProgress = run.progress || run
   const quality = paused || run.stage === 'quality_checking'
   // The synchronous queue contains only the remaining channels after a resume.
@@ -107,13 +107,20 @@ export function liveRun(automation, checker, now, stale = false) {
       : full && count(run.counts?.streams_analyzed) != null ? run.counts.streams_analyzed + ' stream results' : 'Stream count pending'
   const unavailable = stale || !automation || !checker
   const outdated = unavailable || (checking && (checker?.progress_stale || progress.stale))
+  // The automation and checker endpoints can be one callback apart. Keep
+  // their progress numerators independent and use the fixed totals for the offset.
+  const resumedBatch = currentBatchOnly && !outdated && run.state !== 'queued' && !checker?.parallel_checks?.length &&
+    validCount(runProgress.total) && validCount(runProgress.current) && validCount(total) && validCount(completed) &&
+    runProgress.current >= runProgress.total - total && (queue.total_queued == null || queue.total_queued === total)
+    ? { done: completed, total, fullDone: runProgress.current, fullTotal: runProgress.total, before: runProgress.total - total }
+    : null
   const overlap = useQueue && Boolean(queue.channel_overlap_enabled ?? run.channel_overlap_enabled)
   const pairStatus = overlap && full && !outdated && run.state !== 'queued' && !checker?.parallel_checks?.length
     ? activeChannels(queue.active_channels) : null
   return {
     active: Boolean(full || checking), full: Boolean(full), paused, label,
     unavailable, outdated: Boolean(outdated), checking, measuring, selecting,
-    overlap, pairStatus,
+    overlap, pairStatus, resumedBatch,
     channels: channelText, streams: streamText,
     percent: percent == null ? null : Math.max(0, Math.min(100, percent)),
     wait: useQueue ? waitText(queue.wait_reasons) : '',

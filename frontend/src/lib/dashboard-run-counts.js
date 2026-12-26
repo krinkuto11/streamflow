@@ -123,6 +123,7 @@ export const getDashboardRunCounts = ({
 }
 
 export const getDashboardRunMetrics = ({
+  resumedBatch,
   streamCheckerOnlyActive = false,
   streamQueueActive = false,
   streamQueueHistory = false,
@@ -143,7 +144,12 @@ export const getDashboardRunMetrics = ({
     : 'Stream rows currently classified in the active checker view.'
 
   return [
-    {
+    resumedBatch ? {
+      key: 'channels',
+      label: 'Full Check channels',
+      value: resumedBatch.fullTotal,
+      description: 'All channels in this Full Check, including those processed before resuming.',
+    } : {
       key: 'channels',
       label: singleQualityOnlyRun
         ? 'Active Channel'
@@ -175,7 +181,12 @@ export const getDashboardRunMetrics = ({
         ? 'Not part of a quality-only Stream Checker run.'
         : 'Channels that received new stream assignments during matching.',
     },
-    {
+    resumedBatch ? {
+      key: 'checked',
+      label: 'Channels processed',
+      value: resumedBatch.fullDone,
+      description: 'Channels processed across the full run, including failed checks.',
+    } : {
       key: 'checked',
       label: 'Channels Checked',
       value: counts.checked,
