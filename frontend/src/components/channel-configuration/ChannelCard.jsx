@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react'
+import { ChannelDetailsLink } from '@/components/channel-details/ChannelDetailsLink.jsx'
+import { NetworkText } from '@/components/NetworkPrivacy.jsx'
 import { Card, CardContent } from '@/components/ui/card.jsx'
 import { Button } from '@/components/ui/button.jsx'
 import { Label } from '@/components/ui/label.jsx'
@@ -171,7 +173,11 @@ export function ChannelCard({
           </div>
 
           <div className="flex-1 min-w-0">
-            <h3 className="font-semibold text-base truncate">{channel.name}</h3>
+            <h3 className="font-semibold text-base">
+              <ChannelDetailsLink channelId={channel.id}>
+                <NetworkText interactive={false}>{channel.name}</NetworkText>
+              </ChannelDetailsLink>
+            </h3>
             <div className="flex flex-wrap gap-3 mt-1 text-sm">
               {loadingStats ? (
                 <span className="text-muted-foreground">Loading stats...</span>

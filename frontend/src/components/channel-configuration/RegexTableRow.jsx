@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
+import { ChannelDetailsLink } from '@/components/channel-details/ChannelDetailsLink.jsx'
+import { NetworkText } from '@/components/NetworkPrivacy.jsx'
 import { Button } from '@/components/ui/button.jsx'
 import { Checkbox } from '@/components/ui/checkbox.jsx'
 import { Badge } from '@/components/ui/badge.jsx'
@@ -158,7 +160,9 @@ export function RegexTableRow({
             ) : <span className="text-sm font-bold text-muted-foreground">{channel.name?.charAt(0) || '?'}</span>}
           </div>
           <div className="min-w-0">
-            <p className="wrap-break-word text-sm font-semibold">{channel.name}</p>
+            <ChannelDetailsLink channelId={channel.id} className="min-h-9 text-sm font-semibold">
+              <NetworkText interactive={false}>{channel.name}</NetworkText>
+            </ChannelDetailsLink>
             <p className="truncate text-xs text-muted-foreground">#{channel.channel_number || '-'} / {group?.name || 'Ungrouped'}</p>
           </div>
         </div>

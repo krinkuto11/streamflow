@@ -88,6 +88,7 @@ The default `recent` order still uses `last_seen`.
 | GET | `/api/v1/channels` | Versioned channel-list alias |
 | GET | `/api/channels/groups` | List channel groups |
 | GET | `/api/channels/<channel_id>/stats` | Stream count, dead streams, resolution, and bitrate |
+| GET | `/api/channels/<channel_id>/details` | Cached inventory, matching rules and seven recent channel reports. Pass `run_id` to include and select a particular saved check. An unavailable selection returns 404. |
 | GET | `/api/v1/channels/<channel_id>/stats` | Versioned channel-stats alias |
 | GET | `/api/channels/logos/<logo_id>` | Logo metadata |
 | GET | `/api/channels/logos/<logo_id>/cache` | Cached logo image |
@@ -136,6 +137,8 @@ The default `recent` order still uses `last_seen`.
 | GET | `/api/automation/profiles/<profile_id>` | Read a profile |
 | GET | `/api/automation/profiles/<profile_id>/impact` | Preview channel assignments affected by editing this profile |
 | GET | `/api/dashboard/results` | Read the latest saved check summary or pass its numeric `run_id`, a `category` and a `page` for details |
+| GET | `/api/automation/score-preview/channels` | List cached channel IDs and names available for scoring preview |
+| POST | `/api/automation/score-preview` | Replay saved scoring inputs without starting a check. Send `channel_ids` (1–20), optional `run_id`, `profile_id` and a `draft` containing `stream_checking` and `scoring_weights`. |
 | PUT | `/api/automation/profiles/<profile_id>` | Update a profile |
 | DELETE | `/api/automation/profiles/<profile_id>` | Delete a profile |
 | GET | `/api/automation/periods` | List periods |
@@ -266,6 +269,8 @@ Channels outside Monitor Scope are reported separately in `excluded_active_chann
 | Method | Path | Description |
 | ------ | ---- | ----------- |
 | GET | `/api/changelog` | Recent retained changelog entries |
+| GET | `/api/changelog/compare` | Compare saved checks by `run_id` and optional `baseline_id`, or use `scope=range` with UTC dates `from` and `to` (up to 31 days). Filter by `provider_id`, `channel_id`, `profile_id`, `category`, `change` and `page`. |
+| GET | `/api/analytics/providers` | Provider counters for `days=7` or `days=30` in UTC. Filter run rows by `provider_id`, optional `compare_id`, `date`, `issue`, `run_id` and `page`. Check observed days and metric sample counts before comparing. |
 | GET | `/api/changelog/<int:run_id>/export` | Export one run as JSON |
 | GET | `/api/dead-streams` | List tracked dead streams |
 | GET | `/api/dead-streams/export` | Export tracked dead streams |
