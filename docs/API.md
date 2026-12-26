@@ -270,7 +270,10 @@ check IDs with kind, outcome and report time) and `warnings` (latest incident
 per kind with first and last observation times and count). Times in `at` and
 `first` are Unix milliseconds. A `null` runs field means history was unavailable.
 This request reads local state and does not probe Dispatcharr or mark entries
-as read. See [Notifications](CHECK_RESULTS.md#notifications-on-dev).
+as read. Each process reuses only the latest set of check summaries. New and
+pruned reports invalidate it at the next poll. The summary expires after five
+minutes even if IDs and counts are unchanged. Warnings and access state are
+read on every poll. See [Notifications](CHECK_RESULTS.md#notifications-on-dev).
 
 ## Changelog and Dead Streams
 

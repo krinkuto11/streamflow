@@ -8,6 +8,7 @@ import pytest
 import requests
 from sqlalchemy.exc import OperationalError
 
+from apps.api import notification_summary as feed
 from apps.api import web_api
 from apps.core import auth
 from apps.core.dispatcharr_gate import DispatcharrHeaders, _target_id, gate
@@ -32,6 +33,62 @@ def client(monkeypatch):
 
 
 STATUS = "/api/dispatcharr/access-status"
+
+
+def test_cache_shares_immutable_metadata_but_not_warnings_or_response_objects(client, monkeypatch):
+    with connection.get_session() as db:
+        db.add(Run(run_type="automation_run", job_outcome="completed"))
+        db.commit()
+    reads = Mock(wraps=feed._read_checks)
+    monkeypatch.setattr(feed, "_read_checks", reads)
+    first = feed.notification_summary()
+    first["runs"][0]["id"] = 12345
+    warnings_history.record("cooldown")
+    second = client.get(STATUS + "?notifications=1").get_json()["notifications"]
+    assert second["runs"][0]["id"] == 1
+    assert second["warnings"][0]["kind"] == "cooldown"
+    assert reads.call_count == 1
+
+
+def test_cache_notices_appends_and_retention_on_next_poll(client, monkeypatch):
+    reads = Mock(wraps=feed._read_checks)
+    monkeypatch.setattr(feed, "_read_checks", reads)
+
+    def ids():
+        return [r["id"] for r in feed.notification_summary()["runs"]]
+
+    assert ids() == ids() == []
+    with connection.get_session() as db:
+        db.add_all([Run(run_type="batch_stream_check", job_outcome="completed") for _ in range(3)])
+        db.commit()
+        assert ids() == [3, 2, 1]
+        db.query(Run).filter(Run.id == 2).delete()
+        db.commit()
+        assert ids() == [3, 1]
+        db.query(Run).filter(Run.id == 1).delete()
+        db.add(Run(run_type="single_channel_check", job_outcome="failed"))
+        db.commit()
+        assert ids() == [4, 3]
+        db.query(Run).delete()
+        db.commit()
+        assert ids() == []
+    assert reads.call_count == 5
+
+
+def test_cache_expires_and_does_not_hide_read_errors(client, monkeypatch):
+    now = 0
+    monkeypatch.setattr(feed, "time", SimpleNamespace(monotonic=lambda: now))
+    with connection.get_session() as db:
+        db.add(Run(run_type="batch_stream_check", job_outcome="completed"))
+        db.commit()
+        assert feed.notification_summary()["runs"][0]["outcome"] == "completed"
+        db.query(Run).update({"job_outcome": "failed"})
+        db.commit()
+    now = 301
+    with monkeypatch.context() as patch:
+        patch.setattr(feed, "_read_checks", Mock(side_effect=OperationalError("sensitive", {}, None)))
+        assert feed.notification_summary()["runs"] is None
+    assert feed.notification_summary()["runs"][0]["outcome"] == "failed"
 
 
 def test_restored_pause_only_warns_once_for_the_matching_target(client, monkeypatch):
