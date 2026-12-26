@@ -9,7 +9,8 @@ import requests
 from sqlalchemy.exc import OperationalError
 
 from apps.api import web_api
-from apps.core.dispatcharr_gate import DispatcharrHeaders, gate
+from apps.core import auth
+from apps.core.dispatcharr_gate import DispatcharrHeaders, _target_id, gate
 from apps.core.notifications import warnings_history
 from apps.database import connection
 from apps.database.models import Run
@@ -20,6 +21,7 @@ from apps.stream.shadow.discovery import ShadowDiscoveryMixin
 def client(monkeypatch):
     monkeypatch.setattr(warnings_history, "_latest", {})
     monkeypatch.setattr(gate, "_pause", {})
+    monkeypatch.setattr(gate, "_restored_pause", False)
     monkeypatch.setattr(gate, "_cooldowns", {})
     monkeypatch.setattr(gate, "_pending", False)
     monkeypatch.setattr(gate, "_target", None)
@@ -30,6 +32,21 @@ def client(monkeypatch):
 
 
 STATUS = "/api/dispatcharr/access-status"
+
+
+def test_restored_pause_only_warns_once_for_the_matching_target(client, monkeypatch):
+    stored = {"target": _target_id("http://old.test"), "reason": "invalid_api_key"}
+    db = Mock()
+    db.get_system_setting.return_value = stored
+    monkeypatch.setattr("apps.database.manager.get_db_manager", lambda: db)
+    gate._pause = None
+    result = client.get(STATUS + "?notifications=1").get_json()
+    assert not result["paused"] and not result["notifications"]["warnings"]
+    config = SimpleNamespace(get_base_url=lambda: "http://old.test")
+    for _ in range(2):
+        assert gate.status(config)["paused"]
+    entry, = warnings_history.snapshot()
+    assert entry["count"] == 1 and entry["kind"] == "invalid_api_key"
 
 
 def test_status_is_opt_in_and_only_projects_recent_checks(client):
@@ -92,6 +109,27 @@ def test_transient_errors_survive_recovery_but_ignore_previews_and_suppressed_ca
     warning, = response.get_json()["notifications"]["warnings"]
     assert warning["kind"] == "cooldown" and warning["count"] == 1
     assert b"sensitive" not in response.data and b"dispatcharr.test" not in response.data
+
+
+@pytest.mark.parametrize("failure", [requests.Timeout(), requests.ConnectionError(), 401])
+def test_saved_password_login_only_records_the_failed_attempt(client, monkeypatch, failure):
+    config = Mock()
+    config.get_auth_mode.return_value = "password"
+    config.get_base_url.return_value = "http://dispatcharr.test"
+    config.get_username.return_value = config.get_password.return_value = "sensitive"
+    monkeypatch.setattr(auth, "get_dispatcharr_config", lambda: config)
+    if failure == 401:
+        response = requests.Response()
+        response.status_code = 401
+        response._content = b"sensitive"
+        failure = requests.HTTPError(response=response)
+    monkeypatch.setattr(requests, "post", Mock(side_effect=failure))
+    assert not auth._login_once()
+    if gate._cooldowns:
+        assert not auth._login_once()
+    warning, = warnings_history.snapshot()
+    assert warning["kind"] == "login_failed" and warning["count"] == 1
+    assert "sensitive" not in json.dumps(warning)
 
 
 def test_capacity_only_for_skipped_viewers_and_no_viewer_identity(client):

@@ -60,6 +60,7 @@ class DispatcharrGate:
         self._pending = False
         self._probe = threading.Lock()
         self._pause = None
+        self._restored_pause = False
         _key_verifier.cache_clear()
         self._cooldowns = {}
         self.generation = 0
@@ -74,14 +75,14 @@ class DispatcharrGate:
         if self._pause is None:
             from apps.database.manager import get_db_manager
             self._pause = get_db_manager().get_system_setting(SETTING, {}) or {}
-            if self._pause.get("reason") in ("invalid_api_key", "admin_required"):
-                warnings_history.record(self._pause["reason"])
+            self._restored_pause = True
             _key_verifier.cache_clear()
         return self._pause
 
     def _store(self, pause):
         from apps.database.manager import get_db_manager
         self._pause = pause
+        self._restored_pause = False
         if not get_db_manager().set_system_setting(SETTING, pause):
             logger.error("Could not persist Dispatcharr access status")
 
@@ -103,6 +104,9 @@ class DispatcharrGate:
         with self.lock:
             pause = self._load()
             reason = pause.get("reason") if pause.get("target") == _target_id(base) else None
+            if self._restored_pause and reason in ("invalid_api_key", "admin_required"):
+                warnings_history.record(reason)
+                self._restored_pause = False
             return {"paused": bool(reason), "reason": reason,
                     "retry_after": self.retry_after(base)}
 

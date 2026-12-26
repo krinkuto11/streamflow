@@ -1,5 +1,40 @@
 # Investigate a saved check
 
+## Notifications on `dev`
+
+Open the **bell** above the desktop navigation or in the mobile header. The
+badge counts unread items. Opening the list keeps them unread. Follow a link,
+choose **Mark as read** for one item or choose **Mark all as read**. Press
+**Escape** to close the list. Marking a warning as read leaves the condition
+and any active connection banner unchanged.
+
+| Item | Where the link goes |
+| --- | --- |
+| Automation, batch or single-channel check | **View run** opens the saved result in **Changelog → Compare checks** |
+| Rejected key, failed password login, missing administrator access or temporary delay | **Connection settings** opens **Settings → Connections** |
+| Active channels skipped at the watcher limit | **Watcher limit** opens **Shadow Monitor → Configuration → Max concurrent watchers** |
+
+The list includes up to 20 retained check reports, including failed and stopped
+checks. The most recent warning of each kind stays in memory until restart.
+Observations less than five minutes apart update the same warning. Its count
+measures observations, not the number of viewers or skipped channels. Check
+the current status before changing a setting. A saved access pause can appear
+again after restart.
+
+The list refreshes with connection status when the page is visible. It omits
+network addresses, credentials, channel names and raw errors in both privacy
+modes. Only read markers are stored in the browser. If local storage is
+unavailable, those markers last until the page reloads.
+
+## Small screens on `dev`
+
+In **Stream Checker**, **Changelog**, **Analytics** and the lists under
+**Settings → Automation**, narrow screens show cards in place of wide tables.
+Look at the status and reason first. Select a detail heading such as **Run
+details** or **Compare measurements** to expand it. With a keyboard, use
+**Tab** to focus the heading, then **Enter** or **Space** to toggle it.
+Expanding a card leaves the check and its settings untouched.
+
 ## Follow a result
 
 1. Open **Dashboard → Latest saved check**. Choose a count to see the channel and stream pairs behind it. A stream assigned to two channels counts once in each channel. Image and sound problems can overlap.

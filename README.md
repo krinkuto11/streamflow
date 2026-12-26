@@ -112,6 +112,18 @@ For eligible Full Checks, the **Dashboard** offers **Pause** and **Resume**.
 Stopping a check cancels pending work and cannot be undone. Use the search in
 **Settings** to find a profile or open **System Health** to preview a support report.
 
+## Notifications and mobile views on `dev`
+
+Select the **bell** in the sidebar or the phone header to see recent checks,
+Dispatcharr connection warnings and channels skipped at the Shadow Monitor
+limit. **View run** opens the saved check. Warning links take you to the
+relevant setting. **Mark all as read** applies to this browser.
+
+On narrow screens, **Stream Checker**, **Changelog**, **Analytics**, automation
+profiles and schedules show cards. Expand a card to inspect measurements or
+limits. The [check results guide](docs/CHECK_RESULTS.md#notifications-on-dev)
+explains what the bell retains and how to use the cards with a keyboard.
+
 ## Tune checks on `dev`
 
 In **Settings**, the **profile editor** and **Stream Checker**, choose **Basic**

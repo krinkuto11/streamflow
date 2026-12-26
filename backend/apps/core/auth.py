@@ -21,7 +21,8 @@ from dotenv import load_dotenv, set_key
 
 from apps.config.dispatcharr_config import get_dispatcharr_config
 from apps.core.logging_config import setup_logging, log_api_request, log_api_response
-from apps.core.dispatcharr_gate import DispatcharrHeaders, cache_identity, gate
+from apps.core.dispatcharr_gate import DispatcharrHeaders, DispatcharrPaused, cache_identity, gate
+from apps.core.notifications import warnings_history
 from apps.core.retry_after import retry_after_seconds
 from apps.core.dispatcharr_access import DispatcharrAccessError, probe_admin_access
 
@@ -189,10 +190,14 @@ def _login_once() -> bool:
                 logger.info("Login successful — token stored in memory (no .env file).")
             return True
 
+        warnings_history.record("login_failed")
         logger.error("Login failed: no access token in response.")
         return False
 
     except requests.exceptions.RequestException as e:
+        # Saved password login bypasses the API-key gate. Count only real attempts.
+        if not isinstance(e, DispatcharrPaused):
+            warnings_history.record("login_failed")
         if e.response is not None and e.response.status_code == 429:
             global _login_retry_deadline
             delay = retry_after_seconds(e.response)
@@ -207,6 +212,7 @@ def _login_once() -> bool:
             logger.error(f"Login request failed: {e}")
         return False
     except json.JSONDecodeError:
+        warnings_history.record("login_failed")
         logger.error("Login failed: invalid JSON response from server.")
         return False
 

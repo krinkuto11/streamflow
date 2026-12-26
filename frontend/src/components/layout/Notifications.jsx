@@ -24,7 +24,7 @@ export function useNotifications(feed) {
     unavailable: Boolean(feed) && !Array.isArray(feed.runs),
     stale: feed?.stale,
     unread: items.filter(item => !item.read).length,
-    mark: keys => setRead(markRead(read, keys)),
+    mark: keys => setRead(markRead(read, keys, items.map(item => item.key))),
   }
 }
 
@@ -84,7 +84,7 @@ export function NotificationDialog({ center, navigationDisabled }) {
         if (opener.current?.getClientRects().length) opener.current.focus()
       }}>
       <DialogTitle className="pr-10">Notifications</DialogTitle>
-      <DialogDescription>Recent checks and warnings since startup. Repeated warnings are grouped.</DialogDescription>
+      <DialogDescription>Recent checks and grouped warnings. Warning history resets on restart.</DialogDescription>
       <div className="flex flex-wrap items-center justify-between gap-1">
         <span className="text-sm font-medium" role="status">{unread} unread</span>
         <Button type="button" variant="outline" className="h-11" disabled={!unread}

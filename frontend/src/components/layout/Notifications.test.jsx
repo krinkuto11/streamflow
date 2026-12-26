@@ -49,6 +49,16 @@ describe('Notifications', () => {
     expect(readMarkers()).toEqual([])
   })
 
+  it('retains a visible read warning across more than 48 new runs and keeps unread ones unread', () => {
+    vi.stubGlobal('localStorage', null)
+    const visible = ['cooldown:1500', 'watcher_limit:2000']
+    let read = [visible[0]]
+    for (let i = 1; i < 80; i++) read = markRead(read, ['run:' + i + ':1234'], visible)
+    expect(read).toHaveLength(48)
+    expect(read).toContain(visible[0])
+    expect(read).not.toContain(visible[1])
+  })
+
   it('has a named trigger in both layouts and keeps startup links limited to connection settings', () => {
     for (const compact of [false, true]) {
       const bell = renderToStaticMarkup(<NotificationBell center={{ unread: 2 }} compact={compact} />)

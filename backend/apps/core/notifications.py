@@ -4,7 +4,7 @@ import time
 
 
 class WarningHistory:
-    KINDS = ("invalid_api_key", "admin_required", "cooldown", "watcher_limit")
+    KINDS = ("invalid_api_key", "admin_required", "login_failed", "cooldown", "watcher_limit")
     QUIET_SECONDS = 300
 
     def __init__(self):
