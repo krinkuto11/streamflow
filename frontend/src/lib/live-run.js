@@ -72,7 +72,7 @@ export function liveRun(automation, checker, now, stale = false) {
       (count(queue.analyzed_streams_count) != null ? ' · ' + queue.analyzed_streams_count + ' measured' : '')
     : measuring && count(progress.total_streams) != null
       ? (count(progress.current_stream) ?? '—') + '/' + progress.total_streams + ' streams this channel'
-      : full && count(run.counts?.streams_analyzed) != null ? run.counts.streams_analyzed + ' streams measured' : 'Stream count pending'
+      : full && count(run.counts?.streams_analyzed) != null ? run.counts.streams_analyzed + ' stream results' : 'Stream count pending'
   const waits = useQueue && Array.isArray(queue.wait_reasons)
     ? queue.wait_reasons.filter(reason => Object.hasOwn(reasons, reason)).map(reason => reasons[reason]) : []
   const unavailable = stale || !automation || !checker
