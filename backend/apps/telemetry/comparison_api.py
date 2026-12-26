@@ -18,9 +18,19 @@ FIELDS = ('channel', 'provider', 'profile')
 
 
 class InvalidComparison(ValueError):
-    def __init__(self, message, status=400):
-        super().__init__(message)
-        self.status = status
+    """Malformed filter or scope."""
+
+
+class InvalidWindow(InvalidComparison):
+    """The supplied UTC calendar interval cannot be queried."""
+
+
+class MissingCheck(InvalidComparison):
+    """A pinned report is unavailable."""
+
+
+class InvalidBaseline(InvalidComparison):
+    """The selected reference cannot be compared to this check."""
 
 
 def _positive(args, name, default=None, maximum=2**63 - 1):
@@ -29,7 +39,7 @@ def _positive(args, name, default=None, maximum=2**63 - 1):
         return default
     text = str(raw)
     if not text.isascii() or not text.isdecimal() or len(text) > 19 or not 1 <= int(text) <= maximum:
-        raise InvalidComparison('Enter a valid positive number for ' + name.replace('_', ' ') + '.')
+        raise InvalidComparison()
     return int(text)
 
 
@@ -42,9 +52,9 @@ def _window(args):
         start = (datetime.combine(date.fromisoformat(args['from']), datetime.min.time())
                  if args.get('from') else until - timedelta(days=days))
     except (ValueError, TypeError, OverflowError):
-        raise InvalidComparison('Use valid calendar dates.') from None
+        raise InvalidWindow() from None
     if not start < until or until - start > timedelta(days=31):
-        raise InvalidComparison('Select an ordered date range up to 31 days.')
+        raise InvalidWindow()
     return start, until
 
 
@@ -60,7 +70,7 @@ def _references(db, args):
     baseline_id = _positive(args, 'baseline_id')
     scope = args.get('scope', 'run')
     if scope not in ('run', 'range') or (scope == 'range' and (run_id or baseline_id)):
-        raise InvalidComparison('Choose either a single check or a date range.')
+        raise InvalidComparison()
     start, until = _window(args)
     query = db.query(Run).filter(Run.run_type.in_(RUN_TYPES), Run.timestamp >= start, Run.timestamp < until)
     query = query.order_by(Run.timestamp.desc(), Run.id.desc())
@@ -72,7 +82,7 @@ def _references(db, args):
     if run_id:
         run = db.get(Run, run_id)
         if run is None or run.run_type not in RUN_TYPES:
-            raise InvalidComparison('This check is not available in retained history.', 404)
+            raise MissingCheck()
         current = RunView(run)
     else:
         completed = query.filter(Run.run_type == 'automation_run',
@@ -83,7 +93,7 @@ def _references(db, args):
         baseline = db.get(Run, baseline_id)
         if (not current or not baseline
                 or (baseline.timestamp, baseline.id) >= (current.run.timestamp, current.run.id)):
-            raise InvalidComparison('Choose an earlier, retained Full Check as the baseline.', 409)
+            raise InvalidBaseline()
     return recent, [current] if current else [], baseline
 
 
@@ -91,7 +101,7 @@ def _comparison(db, current, chosen):
     if chosen:
         baseline = RunView(chosen)
         if not current.comparable(baseline):
-            raise InvalidComparison('These checks have different scopes or lack completed measurements.', 409)
+            raise InvalidBaseline()
     else:
         baseline = baseline_view(db, current)
     return baseline
@@ -100,9 +110,9 @@ def _comparison(db, current, chosen):
 def _filters(args):
     category, change = args.get('category'), args.get('change')
     if category and category not in CATEGORIES_ALLOWED:
-        raise InvalidComparison('Choose a supported result category.')
+        raise InvalidComparison()
     if change and change not in (*CHANGES, *FLAGS):
-        raise InvalidComparison('Choose a supported change filter.')
+        raise InvalidComparison()
     ids = {}
     for field in FIELDS:
         key = field + '_id'
@@ -179,7 +189,13 @@ def comparison_response(*, request_args):
             response = jsonify(_results(db, request_args))
             response.headers['Cache-Control'] = 'no-store'
             return response
-    except InvalidComparison as error:
-        return jsonify(error=str(error)), error.status
+    except MissingCheck:
+        return jsonify(error='This check is not available in retained history.'), 404
+    except InvalidBaseline:
+        return jsonify(error='Choose an earlier completed Full Check with a comparable scope.'), 409
+    except InvalidWindow:
+        return jsonify(error='Select valid calendar dates up to 31 days apart.'), 400
+    except InvalidComparison:
+        return jsonify(error='Check the selected filters and choose a single check or a date range.'), 400
     except (ValueError, TypeError, AttributeError, OverflowError):
         return jsonify(error='Saved measurements could not be read.'), 422

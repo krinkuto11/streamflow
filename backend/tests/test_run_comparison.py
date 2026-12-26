@@ -199,3 +199,19 @@ def test_bad_input_and_incompatible_baseline_return_clear_errors(db):
     assert get_run_comparison_response(request_args={'run_id': 999})[1] == 404
     for target, earlier in ((current.id, old.id), (old.id, current.id)):
         assert get_run_comparison_response(request_args={'run_id': target, 'baseline_id': earlier})[1] == 409
+
+
+@pytest.mark.parametrize('kind,expected', [
+    ('InvalidComparison', 400), ('InvalidWindow', 400), ('MissingCheck', 404), ('InvalidBaseline', 409),
+])
+def test_comparison_responses_never_forward_exception_details(db, monkeypatch, kind, expected):
+    from apps.telemetry import comparison_api
+
+    def fail(*args):
+        raise getattr(comparison_api, kind)('private exception details')
+
+    monkeypatch.setattr(comparison_api, '_results', fail)
+    response, status = get_run_comparison_response(request_args={})
+    assert status == expected
+    assert response.get_json()['error']
+    assert 'private exception details' not in response.get_data(as_text=True)
