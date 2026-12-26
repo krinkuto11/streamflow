@@ -88,7 +88,7 @@ The default `recent` order still uses `last_seen`.
 | GET | `/api/v1/channels` | Versioned channel-list alias |
 | GET | `/api/channels/groups` | List channel groups |
 | GET | `/api/channels/<channel_id>/stats` | Stream count, dead streams, resolution, and bitrate |
-| GET | `/api/channels/<channel_id>/details` | Cached inventory, matching rules and seven recent channel reports. Pass `run_id` to include and select a particular saved check. An unavailable selection returns 404. |
+| GET | `/api/channels/<int:channel_id>/details` | Cached inventory, matching rules and seven recent channel reports. Pass `run_id` to include and select a particular saved check. An unavailable selection returns 404. |
 | GET | `/api/v1/channels/<channel_id>/stats` | Versioned channel-stats alias |
 | GET | `/api/channels/logos/<logo_id>` | Logo metadata |
 | GET | `/api/channels/logos/<logo_id>/cache` | Cached logo image |
