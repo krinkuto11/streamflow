@@ -1,5 +1,6 @@
 import { lazy, Suspense, useState, useEffect, useRef } from 'react';
-import { Play, Square, Trash2, Plus, Activity, AlertCircle, LayoutGrid, List, X, ArrowRight } from 'lucide-react';
+import { Play, Square, Trash2, Plus, Activity, AlertCircle, LayoutGrid, List, ArrowRight } from 'lucide-react';
+import { BulkSelection, SelectionList, useSelectionScope } from '@/components/BulkSelection.jsx';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -18,6 +19,7 @@ function StreamMonitoring() {
   const [loading, setLoading] = useState(true);
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
   const [sessionToDelete, setSessionToDelete] = useState(null);
   const [selectedSession, setSelectedSession] = useState(null);
   const { toast } = useToast();
@@ -26,6 +28,9 @@ function StreamMonitoring() {
   const [loadError, setLoadError] = useState(false);
 
   const [selectedSessions, setSelectedSessions] = useState(new Set());
+  const visibleSessions = sessionFilter === 'active' ? activeSessions : sessions;
+  const selection = useSelectionScope(selectedSessions, setSelectedSessions, sessions, visibleSessions, 'session_id', 'channel_name');
+  const batchDisabled = !selection.targets.size || loading || loadError;
   const activeSessionCountRef = useRef(0);
 
   useEffect(() => {
@@ -225,16 +230,10 @@ function StreamMonitoring() {
   };
 
   const handleBatchStop = async () => {
-    if (selectedSessions.size === 0) return;
+    if (batchDisabled) return;
 
     try {
-      const standardIds = sessions
-        .filter((s) => selectedSessions.has(s.session_id))
-        .map((s) => s.session_id);
-
-      if (standardIds.length > 0) {
-        await streamSessionsAPI.batchStopSessions(standardIds);
-      }
+      await streamSessionsAPI.batchStopSessions([...selection.targets]);
 
       toast({
         title: 'Batch Operation',
@@ -253,20 +252,10 @@ function StreamMonitoring() {
   };
 
   const handleBatchDelete = async () => {
-    if (selectedSessions.size === 0) return;
-
-    if (!window.confirm(`Are you sure you want to delete ${selectedSessions.size} sessions? This cannot be undone.`)) {
-      return;
-    }
+    if (batchDisabled) return;
 
     try {
-      const standardIds = sessions
-        .filter((s) => selectedSessions.has(s.session_id))
-        .map((s) => s.session_id);
-
-      if (standardIds.length > 0) {
-        await streamSessionsAPI.batchDeleteSessions(standardIds);
-      }
+      await streamSessionsAPI.batchDeleteSessions([...selection.targets]);
 
       toast({
         title: 'Batch Operation',
@@ -284,7 +273,6 @@ function StreamMonitoring() {
     }
   };
 
-  const visibleSessions = sessionFilter === 'active' ? activeSessions : sessions;
   const quarantinedSessions = activeSessions.filter(session => session.quarantined_count > 0);
   const reviewCount = activeSessions.reduce((total, session) => total + (session.review_count || 0), 0);
   const allVisibleSelected = visibleSessions.length > 0 && visibleSessions.every(session => selectedSessions.has(session.session_id));
@@ -354,6 +342,17 @@ function StreamMonitoring() {
             )}
           </div>
 
+          <BulkSelection scope={selection} subject="sessions">
+            <div className="flex flex-wrap gap-2" aria-label="Selected session actions">
+              <Button className="min-h-11" variant="secondary" disabled={batchDisabled} onClick={handleBatchStop}>
+                <Square className="h-4 w-4" aria-hidden="true" />Stop selected
+              </Button>
+              <Button className="min-h-11" variant="destructive" disabled={batchDisabled} onClick={() => setBatchDeleteOpen(true)}>
+                <Trash2 className="h-4 w-4" aria-hidden="true" />Delete selected
+              </Button>
+            </div>
+          </BulkSelection>
+
           {loading ? (
             <div className="py-12 text-center" role="status">
               <div className="mx-auto mb-4 h-8 w-8 animate-spin rounded-full border-b-2 border-primary" />
@@ -370,14 +369,6 @@ function StreamMonitoring() {
             </Card>
           ) : visibleSessions.length > 0 && (
             <section aria-label={sessionFilter === 'active' ? 'Active monitoring sessions' : 'All monitoring sessions'} className="space-y-2">
-              {selectedSessions.size > 0 && (
-                <div className="sticky top-2 z-20 flex flex-wrap items-center gap-2 rounded-lg border bg-popover p-3 shadow-xs" aria-label="Selected session actions">
-                  <span className="mr-auto text-sm font-medium">{selectedSessions.size} selected</span>
-                  <Button className="min-h-11" variant="secondary" onClick={handleBatchStop}><Square className="mr-2 h-4 w-4" aria-hidden="true" />Stop selected</Button>
-                  <Button className="min-h-11" variant="destructive" onClick={handleBatchDelete}><Trash2 className="mr-2 h-4 w-4" aria-hidden="true" />Delete selected</Button>
-                  <Button size="icon" variant="ghost" className="h-11 w-11" aria-label="Clear session selection" onClick={() => setSelectedSessions(new Set())}><X className="h-4 w-4" aria-hidden="true" /></Button>
-                </div>
-              )}
               <div className={viewMode === 'grid' ? 'grid gap-3 md:grid-cols-2 2xl:grid-cols-3' : 'divide-y rounded-lg border bg-card'}>
                 {visibleSessions.map(session => (
                   <SessionCard key={session.session_id} session={session} compact={viewMode === 'list'}
@@ -408,11 +399,28 @@ function StreamMonitoring() {
           </details>
 
           <CreateSessionDialog open={createDialogOpen} onOpenChange={setCreateDialogOpen} onCreateSession={handleCreateSession} />
+          <AlertDialog open={batchDeleteOpen} onOpenChange={setBatchDeleteOpen}>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>Delete selected sessions</AlertDialogTitle>
+                <AlertDialogDescription>
+                  Delete {selectedSessions.size} selected {selectedSessions.size === 1 ? 'session' : 'sessions'} with all metrics and screenshots? This cannot be undone.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <SelectionList entries={selection.entries} />
+              <AlertDialogFooter>
+                <AlertDialogCancel>Cancel</AlertDialogCancel>
+                <AlertDialogAction disabled={batchDisabled} onClick={handleBatchDelete}>Delete selected</AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
           <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
             <AlertDialogContent>
               <AlertDialogHeader>
                 <AlertDialogTitle>Delete session</AlertDialogTitle>
-                <AlertDialogDescription>Delete this session and its metrics and screenshots? This action cannot be undone.</AlertDialogDescription>
+                <AlertDialogDescription>
+                  Delete the session for {sessionToDelete?.channel_name} (#{sessionToDelete?.session_id}), including its metrics and screenshots? This cannot be undone.
+                </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter><AlertDialogCancel>Cancel</AlertDialogCancel><AlertDialogAction onClick={confirmDeleteSession}>Delete</AlertDialogAction></AlertDialogFooter>
             </AlertDialogContent>

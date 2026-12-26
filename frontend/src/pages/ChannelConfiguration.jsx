@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
+import { BulkSelection, SelectionList, useSelectionScope } from '@/components/BulkSelection.jsx'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
 import { Button } from '@/components/ui/button.jsx'
 import { Input } from '@/components/ui/input.jsx'
@@ -436,7 +437,7 @@ export default function ChannelConfiguration() {
   const matchCountRunnerRef = useRef(createMatchCountRunner())
 
   // Multi-select state for bulk regex assignment
-  const [selectedChannels, setSelectedChannels] = useState(new Set())
+  const [checkedChannels, setCheckedChannels] = useState(new Set())
   const [filterByGroup, setFilterByGroup] = useState('all')
   const [sortByGroup, setSortByGroup] = useState(false)
   const [channelListSort, setChannelListSort] = useState({ key: 'custom', direction: 'asc' })
@@ -465,7 +466,7 @@ export default function ChannelConfiguration() {
   const [bulkCheckingChannels, setBulkCheckingChannels] = useState(false)
 
   // Delete confirmation dialog state
-  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false)
+  const [deleteTarget, setDeleteTarget] = useState(null)
 
   // Batch automation period assignment state
   const [batchPeriodsDialogOpen, setBatchPeriodsDialogOpen] = useState(false)
@@ -540,6 +541,8 @@ export default function ChannelConfiguration() {
   const startIndex = (visiblePage - 1) * itemsPerPage
   const endIndex = startIndex + itemsPerPage
   const paginatedChannels = useMemo(() => displayChannels.slice(startIndex, endIndex), [displayChannels, startIndex, endIndex])
+  const selection = useSelectionScope(checkedChannels, setCheckedChannels, orderedChannels, paginatedChannels, 'id', 'name')
+  const selectedChannels = selection.targets
 
   // Calculate pagination for Channel Order
   const orderTotalPages = Math.ceil(visibleOrderedChannels.length / orderItemsPerPage)
@@ -1642,7 +1645,7 @@ export default function ChannelConfiguration() {
 
   // Bulk assignment handlers
   const handleToggleChannel = (channelId) => {
-    setSelectedChannels(prev => {
+    setCheckedChannels(prev => {
       const newSet = new Set(prev)
       if (newSet.has(channelId)) {
         newSet.delete(channelId)
@@ -1651,15 +1654,6 @@ export default function ChannelConfiguration() {
       }
       return newSet
     })
-  }
-
-  const handleSelectAll = () => {
-    const visibleChannelIds = filteredChannels.map(ch => ch.id)
-    setSelectedChannels(new Set(visibleChannelIds))
-  }
-
-  const handleDeselectAll = () => {
-    setSelectedChannels(new Set())
   }
 
   const handleBulkAddPattern = async () => {
@@ -1692,7 +1686,7 @@ export default function ChannelConfiguration() {
 
       // Reload data and clear selection
       await loadData()
-      setSelectedChannels(new Set())
+      setCheckedChannels(new Set())
       setBulkDialogOpen(false)
       setBulkPattern('')
       setBulkSelectedM3uAccounts([])  // Reset bulk M3U account selection
@@ -1724,7 +1718,7 @@ export default function ChannelConfiguration() {
 
       // Reload data and close dialog
       await loadData()
-      setDeleteDialogOpen(false)
+      setDeleteTarget(null)
     } catch (err) {
       toast({
         title: "Error",
@@ -2005,11 +1999,6 @@ export default function ChannelConfiguration() {
                         </SelectContent>
                       </Select>
                     </div>
-                    {selectedChannels.size > 0 && (
-                      <Badge variant="secondary" className="mb-1 whitespace-nowrap text-xs">
-                        {selectedChannels.size} selected
-                      </Badge>
-                    )}
                   </div>
               {searchQuery && (
                 <Badge variant="secondary">
@@ -2053,6 +2042,8 @@ export default function ChannelConfiguration() {
                 setSortByGroup(false)
               }}
             />
+
+            <BulkSelection scope={selection} subject="channels" />
 
             <div className="space-y-3">
               {/* Group filter stays visible; bulk and maintenance actions stay available on demand. */}
@@ -2234,7 +2225,7 @@ export default function ChannelConfiguration() {
                               <Button
                                 size="sm"
                                 variant="destructive"
-                                onClick={() => setDeleteDialogOpen(true)}
+                                onClick={() => setDeleteTarget({ bulk: true })}
                                 disabled={selectedChannels.size === 0}
                                 className="h-11 gap-1 px-2 sm:h-8 sm:w-8 sm:p-0"
                               >
@@ -2308,9 +2299,9 @@ export default function ChannelConfiguration() {
                           <div className="flex items-center">
                             <Checkbox
                               aria-label="Select all filtered channels"
-                              checked={filteredChannels.length > 0 && filteredChannels.every(ch => selectedChannels.has(ch.id))}
+                              checked={filteredChannels.length > 0 && filteredChannels.every(ch => checkedChannels.has(ch.id))}
                               onCheckedChange={(checked) => {
-                                const newSet = new Set(selectedChannels)
+                                const newSet = new Set(checkedChannels)
                                 filteredChannels.forEach(ch => {
                                   if (checked) {
                                     newSet.add(ch.id)
@@ -2318,7 +2309,7 @@ export default function ChannelConfiguration() {
                                     newSet.delete(ch.id)
                                   }
                                 })
-                                setSelectedChannels(newSet)
+                                setCheckedChannels(newSet)
                               }}
                             />
                           </div>
@@ -2347,10 +2338,13 @@ export default function ChannelConfiguration() {
                               groupsConfig={groupsConfig}
                               profiles={profiles}
                               patterns={patterns}
-                              selectedChannels={selectedChannels}
+                              selectedChannels={checkedChannels}
                               onToggleChannel={handleToggleChannel}
                               onEditRegex={handleEditRegex}
-                              onDeletePattern={handleDeletePattern}
+                              onDeletePattern={(id, index) => {
+                                const rules = patterns[id]?.regex_patterns ?? patterns[id]?.regex
+                                setDeleteTarget({ id, index, name: channel.name, lastRule: rules?.length === 1 })
+                              }}
                               expandedRowId={expandedRowId}
                               onToggleExpanded={handleToggleExpanded}
                               onCheckChannel={handleCheckChannel}
@@ -3081,7 +3075,7 @@ export default function ChannelConfiguration() {
               }}>
                 Cancel
               </Button>
-              <Button onClick={handleBulkAddPattern} disabled={!bulkPattern.trim()}>
+              <Button onClick={handleBulkAddPattern} disabled={!selectedChannels.size || !bulkPattern.trim()}>
                 Add to {selectedChannels.size} Channel{selectedChannels.size !== 1 ? 's' : ''}
               </Button>
             </DialogFooter>
@@ -3089,17 +3083,26 @@ export default function ChannelConfiguration() {
         </Dialog>
 
         {/* Delete Confirmation Dialog */}
-        <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
+        <AlertDialog open={Boolean(deleteTarget)} onOpenChange={open => { if (!open) setDeleteTarget(null) }}>
           <AlertDialogContent>
             <AlertDialogHeader>
-              <AlertDialogTitle>Delete Regex Patterns</AlertDialogTitle>
+              <AlertDialogTitle>{deleteTarget?.bulk ? 'Delete Regex Patterns' : 'Delete Regex Pattern'}</AlertDialogTitle>
               <AlertDialogDescription>
-                Are you sure you want to delete all regex patterns from {selectedChannels.size} selected channel{selectedChannels.size !== 1 ? 's' : ''}? This action cannot be undone.
+                {deleteTarget?.bulk
+                  ? `Delete all regex patterns from ${selectedChannels.size} selected channel${selectedChannels.size === 1 ? '' : 's'}?`
+                  : deleteTarget && `Delete pattern ${deleteTarget.index + 1} from ${deleteTarget.name} (#${deleteTarget.id})?`}
+                {deleteTarget?.lastRule && ' This also removes the channel’s regex configuration.'}
+                {' '}This action cannot be undone.
               </AlertDialogDescription>
             </AlertDialogHeader>
+            {deleteTarget?.bulk && <SelectionList entries={selection.entries} />}
             <AlertDialogFooter>
               <AlertDialogCancel>Cancel</AlertDialogCancel>
-              <AlertDialogAction onClick={handleBulkDelete} className="bg-destructive text-destructive-foreground hover:bg-destructive/90">
+              <AlertDialogAction
+                disabled={!deleteTarget || (deleteTarget.bulk && !selectedChannels.size)}
+                onClick={() => deleteTarget.bulk ? handleBulkDelete() : handleDeletePattern(deleteTarget.id, deleteTarget.index)}
+                className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              >
                 Delete
               </AlertDialogAction>
             </AlertDialogFooter>

@@ -36,6 +36,12 @@ const SCHEDULE_TYPE_INFO = {
 }
 const DEFAULT_AUTO_CREATE_MAX_EVENTS_PER_RUN = 10
 
+export function ruleRemovalDescription(rule, events) {
+  const count = events.filter(event => event.auto_create_rule_id === rule.id).length
+  const linked = count === 1 ? '1 linked event' : `${count} linked events`
+  return `Delete “${rule.name}”? This also deletes all scheduled events created by this rule (${linked} in the current schedule). This cannot be undone.`
+}
+
 export default function Scheduling() {
   const [events, setEvents] = useState([])
   const [channels, setChannels] = useState([])
@@ -75,7 +81,6 @@ export default function Scheduling() {
   const [testingRegex, setTestingRegex] = useState(false)
   const [regexMatches, setRegexMatches] = useState([])
   const [regexTestResult, setRegexTestResult] = useState(null)
-  const [deleteRuleDialogOpen, setDeleteRuleDialogOpen] = useState(false)
   const [ruleToDelete, setRuleToDelete] = useState(null)
   const [editingRuleId, setEditingRuleId] = useState(null)
 
@@ -250,7 +255,6 @@ export default function Scheduling() {
     }
   }
 
-  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false)
   const [eventToDelete, setEventToDelete] = useState(null)
 
   const validateMinutesBefore = (value) => {
@@ -445,7 +449,6 @@ export default function Scheduling() {
         description: "Auto-create rule deleted"
       })
       await loadData()
-      setDeleteRuleDialogOpen(false)
       setRuleToDelete(null)
     } catch (err) {
       console.error('Failed to delete rule:', err)
@@ -517,7 +520,6 @@ export default function Scheduling() {
         description: "Scheduled event deleted"
       })
       await loadData()
-      setDeleteDialogOpen(false)
       setEventToDelete(null)
     } catch (err) {
       console.error('Failed to delete event:', err)
@@ -1070,10 +1072,8 @@ export default function Scheduling() {
                           <Button
                             variant="ghost"
                             size="sm"
-                            onClick={() => {
-                              setEventToDelete(event.id)
-                              setDeleteDialogOpen(true)
-                            }}
+                            aria-label={`Delete ${event.program_title} on ${event.channel_name} at ${formatDateTime(event.check_time)}`}
+                            onClick={() => setEventToDelete(event)}
                           >
                             <Trash2 className="h-4 w-4 text-destructive" />
                           </Button>
@@ -1800,6 +1800,7 @@ export default function Scheduling() {
                             <Button
                               variant="ghost"
                               size="sm"
+                              aria-label={`Edit rule ${rule.name}`}
                               onClick={() => handleEditRule(rule)}
                             >
                               <Edit className="h-4 w-4" />
@@ -1807,10 +1808,8 @@ export default function Scheduling() {
                             <Button
                               variant="ghost"
                               size="sm"
-                              onClick={() => {
-                                setRuleToDelete(rule.id)
-                                setDeleteRuleDialogOpen(true)
-                              }}
+                              aria-label={`Delete rule ${rule.name}`}
+                              onClick={() => setRuleToDelete(rule)}
                             >
                               <Trash2 className="h-4 w-4 text-destructive" />
                             </Button>
@@ -1848,27 +1847,24 @@ export default function Scheduling() {
       </Card>
 
       {/* Delete Confirmation Dialog */}
-      <Dialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
+      <Dialog open={Boolean(eventToDelete)} onOpenChange={open => { if (!open) setEventToDelete(null) }}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Delete Scheduled Event</DialogTitle>
             <DialogDescription>
-              Are you sure you want to delete this scheduled event? This action cannot be undone.
+              {eventToDelete && `Delete “${eventToDelete.program_title}” on ${eventToDelete.channel_name} scheduled for ${formatDateTime(eventToDelete.check_time)}? This removes only this event and cannot be undone.`}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
             <Button
               variant="outline"
-              onClick={() => {
-                setDeleteDialogOpen(false)
-                setEventToDelete(null)
-              }}
+              onClick={() => setEventToDelete(null)}
             >
               Cancel
             </Button>
             <Button
               variant="destructive"
-              onClick={() => handleDeleteEvent(eventToDelete)}
+              onClick={() => handleDeleteEvent(eventToDelete.id)}
             >
               Delete
             </Button>
@@ -1877,27 +1873,24 @@ export default function Scheduling() {
       </Dialog>
 
       {/* Delete Rule Confirmation Dialog */}
-      <Dialog open={deleteRuleDialogOpen} onOpenChange={setDeleteRuleDialogOpen}>
+      <Dialog open={Boolean(ruleToDelete)} onOpenChange={open => { if (!open) setRuleToDelete(null) }}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Delete Auto-Create Rule</DialogTitle>
             <DialogDescription>
-              Are you sure you want to delete this rule? This will also delete all scheduled events that were automatically created by this rule.
+              {ruleToDelete && ruleRemovalDescription(ruleToDelete, events)}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
             <Button
               variant="outline"
-              onClick={() => {
-                setDeleteRuleDialogOpen(false)
-                setRuleToDelete(null)
-              }}
+              onClick={() => setRuleToDelete(null)}
             >
               Cancel
             </Button>
             <Button
               variant="destructive"
-              onClick={() => handleDeleteRule(ruleToDelete)}
+              onClick={() => handleDeleteRule(ruleToDelete.id)}
             >
               Delete
             </Button>

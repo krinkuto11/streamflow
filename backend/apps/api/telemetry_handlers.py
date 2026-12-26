@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from flask import Response, jsonify
+from sqlalchemy import or_
 
 from apps.core.logging_config import setup_logging
 
@@ -144,15 +145,45 @@ _RUN_SNAPSHOT_PRIVATE_KEY_FRAGMENTS = (
 _SNAPSHOT_EXPORT_OMIT = object()
 
 
+_SOURCE_ACTIONS = {
+    "single_checks": ("single_channel_check",),
+    "full_runs": ("automation_run", "global_check", "batch_stream_check"),
+}
+_SOURCE_MARKERS = {
+    "dead_revive": ("dead_stream", "revived_stream", "streams_revived"),
+    "blank_freeze_loop": ("blank", "freeze", "loop"),
+    "teamarr_preflight": ("teamarr", "preflight"),
+}
+
+
+def _filter_changelog_source(query, run, source):
+    """Preserve the UI's historical marker search, including nested legacy entries."""
+    if source in _SOURCE_ACTIONS:
+        return query.filter(run.run_type.in_(_SOURCE_ACTIONS[source]))
+    if source in _SOURCE_MARKERS:
+        columns = (
+            run.run_type, run.job_category, run.job_outcome, run.job_subject_ref,
+            run.job_correlation_id, run.raw_details, run.raw_subentries,
+        )
+        return query.filter(or_(*(
+            column.icontains(marker, autoescape=True)
+            for column in columns for marker in _SOURCE_MARKERS[source]
+        )))
+    return query
+
+
 def get_changelog_response(*, request_args: Any):
-    """Handle changelog listing with in-memory pagination over telemetry runs."""
+    """Filter the whole date range and deserialize only the requested page."""
     try:
         days = request_args.get("days", 7, type=int)
-        page = request_args.get("page", 1, type=int)
+        page = max(1, request_args.get("page", 1, type=int))
         limit = request_args.get("limit", 10, type=int)
         job_category = (request_args.get("job_category") or request_args.get("category") or "").strip()
         job_outcome = (request_args.get("job_outcome") or request_args.get("outcome") or "").strip()
         action_filter = (request_args.get("action") or "").strip()
+        source = (request_args.get("source") or "").strip()
+        if source and source != "all" and source not in _SOURCE_ACTIONS and source not in _SOURCE_MARKERS:
+            return jsonify({"error": "Unsupported changelog source"}), 400
 
         from apps.telemetry.telemetry_db import Run, get_session
 
@@ -165,13 +196,17 @@ def get_changelog_response(*, request_args: Any):
                 query = query.filter(Run.job_category == job_category)
             if job_outcome:
                 query = query.filter(Run.job_outcome == job_outcome)
-            if action_filter:
+            if action_filter and action_filter != "all":
                 query = query.filter(Run.run_type == action_filter)
+            query = _filter_changelog_source(query, Run, source)
+            total = query.with_entities(Run.id).count()
+            total_pages = (total + limit - 1) // limit if limit > 0 else 0
+            query = query.order_by(Run.timestamp.desc(), Run.id.desc())
+            if limit > 0:
+                query = query.offset((page - 1) * limit).limit(limit)
 
-            runs = query.order_by(Run.timestamp.desc()).all()
-
-            merged_changelog = []
-            for run in runs:
+            paginated_data = []
+            for run in query:
                 details = {}
                 raw_details = getattr(run, "raw_details", None)
                 if raw_details:
@@ -182,7 +217,7 @@ def get_changelog_response(*, request_args: Any):
                 if raw_subentries:
                     subentries = json.loads(raw_subentries)
 
-                merged_changelog.append(
+                paginated_data.append(
                     {
                         "id": run.id,
                         "timestamp": run.timestamp.isoformat(),
@@ -195,12 +230,6 @@ def get_changelog_response(*, request_args: Any):
                         "subentries": subentries,
                     }
                 )
-
-            total = len(merged_changelog)
-            total_pages = (total + limit - 1) // limit if limit > 0 else 0
-            start_idx = (page - 1) * limit
-            end_idx = start_idx + limit
-            paginated_data = merged_changelog[start_idx:end_idx] if limit > 0 else merged_changelog
 
             return jsonify(
                 {

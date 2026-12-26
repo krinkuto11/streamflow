@@ -5,7 +5,8 @@ import { SilentAudioResult } from '@/components/SilentAudioResult.jsx'
 import { AudioHealthResult } from '@/components/AudioHealthResult.jsx'
 import { hasSilentAudioResult } from '@/lib/silent-audio.js'
 import { NetworkText, useNetworkText } from '@/components/NetworkPrivacy.jsx'
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useCallback } from 'react'
+import { useTelemetryRequest } from '@/hooks/use-telemetry-request.js'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
 import { Button } from '@/components/ui/button.jsx'
 import { Badge } from '@/components/ui/badge.jsx'
@@ -100,8 +101,6 @@ function getActionColor(action) {
   }
 }
 
-const entrySearchText = (entry) => JSON.stringify(entry || {}).toLowerCase()
-
 function QualityReasonValue({ stream }) {
   const privateText = useNetworkText()
   const reason = getQualityReasonDisplay(stream)
@@ -113,29 +112,6 @@ function QualityReasonValue({ stream }) {
       <NetworkText>{reason.text}</NetworkText>
     </span>
   )
-}
-
-function entryMatchesSourceFilter(entry, sourceFilter) {
-  if (sourceFilter === 'all') return true
-  const action = entry?.action
-  const text = entrySearchText(entry)
-
-  if (sourceFilter === 'single_checks') {
-    return action === 'single_channel_check'
-  }
-  if (sourceFilter === 'full_runs') {
-    return ['automation_run', 'global_check', 'batch_stream_check'].includes(action)
-  }
-  if (sourceFilter === 'dead_revive') {
-    return text.includes('dead_stream') || text.includes('revived_stream') || text.includes('streams_revived')
-  }
-  if (sourceFilter === 'blank_freeze_loop') {
-    return text.includes('blank') || text.includes('freeze') || text.includes('loop')
-  }
-  if (sourceFilter === 'teamarr_preflight') {
-    return text.includes('teamarr') || text.includes('preflight')
-  }
-  return true
 }
 
 function ChannelItem({ item, groupType, groupIndex, itemIndex, summaryLabel }) {
@@ -1145,61 +1121,31 @@ export function ChangelogEntry({ entry, onExport, exportingScope }) {
   )
 }
 
+export const initialChangelogFilters = { days: 7, action: 'all', source: 'all' }
+
+export async function loadChangelogPage({ days, action, source }, page, signal) {
+  const filters = {}
+  if (action !== 'all') filters.action = action
+  if (source !== 'all') filters.source = source
+  const { data } = await changelogAPI.getChangelog(days, page, 10, filters, signal)
+  const entries = Array.isArray(data) ? data : data?.data
+  if (!Array.isArray(entries)) throw new Error('Invalid changelog response')
+  return { entries, total: data.total ?? entries.length, totalPages: data.total_pages ?? 1 }
+}
+
 export default function Changelog() {
-  const [entries, setEntries] = useState([])
-  const [loading, setLoading] = useState(true)
-  const [days, setDays] = useState(7)
+  const [filters, setFilters] = useState(initialChangelogFilters)
   const [page, setPage] = useState(1)
-  const [totalPages, setTotalPages] = useState(1)
-  const [actionFilter, setActionFilter] = useState('all')
-  const [sourceFilter, setSourceFilter] = useState('all')
   const [exportingRunKey, setExportingRunKey] = useState(null)
   const { toast } = useToast()
-
-  useEffect(() => {
-    // Reset page when filter changes
+  const { days, action: actionFilter, source: sourceFilter } = filters
+  const updateFilters = changes => {
     setPage(1)
-  }, [days, actionFilter, sourceFilter])
-
-  useEffect(() => {
-    loadChangelog()
-  }, [days, page, actionFilter])
-
-  const loadChangelog = async () => {
-    try {
-      setLoading(true)
-      const response = await changelogAPI.getChangelog(days, page, 10)
-
-      const responseData = response.data || {};
-      const dataArray = Array.isArray(responseData) ? responseData : (responseData.data || []);
-
-      // If we got the new paginated format, use it
-      if (responseData.total_pages !== undefined) {
-        setTotalPages(responseData.total_pages)
-      } else {
-        // Fallback array handling
-        setTotalPages(1)
-      }
-
-      setEntries(dataArray)
-    } catch (err) {
-      console.error('Failed to load changelog:', err)
-      toast({
-        title: "Error",
-        description: "Failed to load changelog",
-        variant: "destructive"
-      })
-    } finally {
-      setLoading(false)
-    }
+    setFilters(current => ({ ...current, ...changes }))
   }
-
-  const filteredEntries = useMemo(() => {
-    const actionFiltered = actionFilter === 'all'
-      ? entries
-      : entries.filter(entry => entry.action === actionFilter)
-    return actionFiltered.filter(entry => entryMatchesSourceFilter(entry, sourceFilter))
-  }, [entries, actionFilter, sourceFilter])
+  const loadPage = useCallback(signal => loadChangelogPage(filters, page, signal), [filters, page])
+  const { data, loading, failed, retry } = useTelemetryRequest(loadPage)
+  const { entries = [], total = 0, totalPages = 0 } = data ?? {}
 
   const handleExportRun = async (entry, scope = 'all') => {
     if (!entry?.id) return
@@ -1248,8 +1194,8 @@ export default function Changelog() {
         </div>
 
         <div className="grid w-full min-w-0 grid-cols-1 gap-3 sm:grid-cols-3 lg:flex lg:w-auto">
-          <Select value={sourceFilter} onValueChange={setSourceFilter}>
-            <SelectTrigger className="w-full lg:w-[190px]">
+          <Select value={sourceFilter} onValueChange={source => updateFilters({ source })}>
+            <SelectTrigger aria-label="Filter by source" className="w-full lg:w-[190px]">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -1262,8 +1208,8 @@ export default function Changelog() {
             </SelectContent>
           </Select>
 
-          <Select value={actionFilter} onValueChange={setActionFilter}>
-            <SelectTrigger className="w-full lg:w-[200px]">
+          <Select value={actionFilter} onValueChange={action => updateFilters({ action })}>
+            <SelectTrigger aria-label="Filter by action" className="w-full lg:w-[200px]">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -1279,8 +1225,8 @@ export default function Changelog() {
             </SelectContent>
           </Select>
 
-          <Select value={days.toString()} onValueChange={(value) => setDays(Number(value))}>
-            <SelectTrigger className="w-full lg:w-[150px]">
+          <Select value={days.toString()} onValueChange={value => updateFilters({ days: Number(value) })}>
+            <SelectTrigger aria-label="Date range" className="w-full lg:w-[150px]">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -1292,26 +1238,36 @@ export default function Changelog() {
         </div>
       </div>
 
-      {loading && entries.length === 0 ? (
+      <div className="flex items-center justify-between gap-2 text-sm text-muted-foreground">
+        <span role="status">{loading ? 'Loading activity…' : !failed && `${total} ${total === 1 ? 'entry' : 'entries'}`}</span>
+        <Button size="sm" variant="outline" onClick={() => updateFilters(initialChangelogFilters)}>
+          Reset filters
+        </Button>
+      </div>
+      {failed ? (
+        <div role="alert" className="flex items-center justify-center gap-3 py-8">
+          Could not load the changelog.
+          <Button variant="outline" onClick={retry}>Try again</Button>
+        </div>
+      ) : loading ? (
         <Card>
           <CardContent className="flex items-center justify-center py-12">
             <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
           </CardContent>
         </Card>
-      ) : filteredEntries.length === 0 ? (
+      ) : entries.length === 0 ? (
         <Card>
           <CardContent className="flex flex-col items-center justify-center py-12">
             <Activity className="h-12 w-12 text-muted-foreground mb-4" />
             <p className="text-muted-foreground">
-              {actionFilter === 'all'
-                ? 'No changelog entries found for the selected period'
-                : `No ${getActionLabel(actionFilter)} entries found for the selected period`}
+              {page > 1 ? 'This page is no longer available.' : 'No entries match the selected filters.'}
             </p>
+            {page > 1 && <Button variant="outline" onClick={() => setPage(1)}>First page</Button>}
           </CardContent>
         </Card>
       ) : (
         <div className="min-w-0 space-y-4">
-          {filteredEntries.map((entry, index) => (
+          {entries.map((entry, index) => (
             <ChangelogEntry
               key={entry.id ?? index}
               entry={entry}
