@@ -2215,6 +2215,24 @@ def handle_automation_global_config():
     )
 
 
+@app.route('/api/automation/run-actions', methods=['GET'])
+def get_run_actions():
+    """Return aliases and recent outcomes. Never return operator endpoints."""
+    from apps.automation.run_actions.catalog import public_catalog, read_catalog
+    from apps.automation.run_actions.plan import InvalidAction, validate_actions
+    from apps.automation.run_actions.journal import summary
+    try:
+        profiles = [
+            dict(id=p['id'], name=p['name'], run_actions=validate_actions(p['run_actions']))
+            for p in get_automation_config_manager().get_all_profiles() if p.get('run_actions')
+        ]
+        result = jsonify(catalog=public_catalog(read_catalog()), profiles=profiles, history=summary())
+        result.headers['Cache-Control'] = 'no-store'
+        return result
+    except InvalidAction as exc:
+        return jsonify(error=str(exc)), 409
+
+
 @app.route('/api/automation/profiles', methods=['GET', 'POST'])
 @log_function_call
 def handle_automation_profiles():

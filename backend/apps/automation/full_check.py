@@ -35,7 +35,8 @@ def scope(periods, profiles):
     return fingerprint([
         sorted((str(pid), entry['priority'], sorted(entry['channel_profile_ids'].items()))
                for (pid, _), entry in periods.items()),
-        sorted((str(key), fingerprint(profile)) for key, profile in profiles.items()),
+        sorted((str(key), fingerprint({k: v for k, v in (profile or {}).items()
+                                       if k not in ('name', 'description')})) for key, profile in profiles.items()),
     ])
 
 
@@ -177,7 +178,9 @@ class FullCheck:
                             self.checkpoint['elapsed'] = elapsed.value
                         self.confirmed = {int(key[len(ROWS):]) for key, in db.query(SystemSetting.key)
                                           .filter(SystemSetting.key.startswith(ROWS))}
-                        if self.checkpoint.get('phase') != 'quality_checking':
+                        if self.checkpoint.get('phase') == 'preparing':
+                            self.blocked = 'Playlist refresh or matching was interrupted. Review and discard the run.'
+                        elif self.checkpoint.get('phase') not in ('before_actions', 'quality_checking'):
                             self.blocked = 'Publication may already have started. Check history before discarding.'
                 self.loaded = True
             return self.checkpoint
@@ -234,8 +237,8 @@ class FullCheck:
                           completed_at=None, progress=progress, **progress)
             return status
 
-    def begin(self, status, *, periods, profiles, channels, targets, overlap, report):
-        plan = dict(run_id=status['run_id'], phase='quality_checking', started_at=status['started_at'],
+    def begin(self, status, *, periods, profiles, channels, targets, overlap, report, phase='quality_checking'):
+        plan = dict(run_id=status['run_id'], phase=phase, started_at=status['started_at'],
                     forced=status['forced'], forced_period_id=status['forced_period_id'],
                     elapsed=status.get('duration_seconds') or 0, periods=[str(k[0]) for k in periods],
                     scope=scope(periods, profiles), channels=list(channels),
@@ -243,10 +246,13 @@ class FullCheck:
                     overlap=overlap, report=report)
         with self.lock:
             with get_session() as db, db.begin():
-                db.add(SystemSetting(key=MANIFEST, value=plan))
+                if self.checkpoint and self.checkpoint['run_id'] == plan['run_id']:
+                    db.merge(SystemSetting(key=MANIFEST, value=plan))
+                else:
+                    db.add(SystemSetting(key=MANIFEST, value=plan))
             self.checkpoint = plan
             self.confirmed.clear()
-            self.accepting = True
+            self.accepting = phase == 'quality_checking'
 
     def check_scope(self, periods, profiles):
         if self.checkpoint['scope'] != scope(periods, profiles):
@@ -290,10 +296,10 @@ class FullCheck:
             self.accepting = True
         return valid
 
-    def publishing(self):
+    def publishing(self, phase='publishing'):
         with self.lock:
             if self.checkpoint:
-                plan = dict(self.checkpoint, phase='publishing')
+                plan = dict(self.checkpoint, phase=phase)
                 with get_session() as db, db.begin():
                     db.merge(SystemSetting(key=MANIFEST, value=plan))
                 self.checkpoint = plan
@@ -364,6 +370,8 @@ class FullCheckControl:
                         check.blocked = check.blocked or 'Publication may already have started. Check history before discarding.'
                     elif self._is_manual_stop_requested() or self._run_status.get('state') == 'aborted':
                         check.clear()
+                    elif check.checkpoint['phase'] == 'preparing':
+                        check.blocked = 'Preparation was interrupted. Review the run before discarding.'
                     if check.checkpoint:
                         if self._run_status.get('state') in ('queued', 'skipped'):
                             check.notice = self._run_status.get('message')

@@ -1286,8 +1286,8 @@ class AutomatedStreamManager(FullCheckControl):
             except: pass
         return {}
 
-    def _save_state(self):
-        """Save current automation state to SQL."""
+    def _save_state(self, *, action_result: Optional[Dict[str, Any]] = None) -> bool:
+        """Only acknowledge a schedule update after its transaction commits."""
         from apps.database.connection import get_session
         from apps.database.models import SystemSetting
         try:
@@ -1303,19 +1303,14 @@ class AutomatedStreamManager(FullCheckControl):
                 'scheduler_retry_state': getattr(self, '_scheduler_retry_state', {}),
             }
             
-            session = get_session()
-            setting = session.query(SystemSetting).filter(SystemSetting.key == 'automation_state').first()
-            if not setting:
-                setting = SystemSetting(key='automation_state', value=state)
-                session.add(setting)
-            else:
-                from sqlalchemy.orm.attributes import flag_modified
-                setting.value = state
-                flag_modified(setting, "value")
-            session.commit()
-            session.close()
-        except Exception as e:
-            logger.error(f"Failed to save automation state: {e}")
+            with get_session() as session, session.begin():
+                session.merge(SystemSetting(key='automation_state', value=state))
+                if action_result is not None:
+                    session.merge(SystemSetting(key='automation-action-result:v1', value=action_result))
+            return True
+        except Exception:
+            logger.error("Could not confirm the automation state commit")
+            return False
 
     
     def _load_config(self) -> Dict:
@@ -3057,6 +3052,7 @@ class AutomatedStreamManager(FullCheckControl):
         run_job_outcome: str,
         *,
         manual_stop: bool = False,
+        action_result: Optional[Dict[str, Any]] = None,
     ) -> bool:
         """Advance scheduler timers for completed runs and deliberate manual stops."""
         if not active_periods:
@@ -3080,8 +3076,9 @@ class AutomatedStreamManager(FullCheckControl):
 
         # Keep legacy last_playlist_update synced for legacy backward compatibility if any
         self.last_playlist_update = now
-        self._save_state()
-        return True
+        if action_result is not None:
+            return self._save_state(action_result=action_result)
+        return self._save_state()
 
     @staticmethod
     def _summarize_quality_check_results(check_results, expected_count: int) -> Dict[str, Any]:
@@ -5795,7 +5792,7 @@ class AutomatedStreamManager(FullCheckControl):
 
                         scheduler_retry = (
                             self._get_period_scheduler_retry(p_id)
-                            if not resume and not forced and not forced_period_id
+                            if not forced and not forced_period_id
                             else None
                         )
                         if scheduler_retry and not scheduler_retry.get("exhausted"):
@@ -5834,11 +5831,16 @@ class AutomatedStreamManager(FullCheckControl):
                 global_settings,
                 forced=bool(resume or forced or forced_period_id),
             )
-            scheduler_retry_without_refresh = bool(active_periods) and all(
-                isinstance(entry.get('scheduler_retry'), dict)
-                and not entry['scheduler_retry'].get('exhausted')
-                for entry in active_periods.values()
-            )
+            # A paused mixed cycle still owns its original retry subsets. Never
+            # promote them to fresh work if the scheduler state was lost.
+            retry_stages = {
+                str(pid): entry['scheduler_retry'].get('resume_stage')
+                for (pid, _), entry in active_periods.items()
+                if entry.get('scheduler_retry') and not entry['scheduler_retry'].get('exhausted')
+            }
+            if resume and resume['report'].get('retry_stages', {}) != retry_stages:
+                raise ResumeBlocked('The saved retry state changed. Review and discard the run.')
+            scheduler_retry_without_refresh = bool(active_periods) and len(retry_stages) == len(active_periods)
             scheduler_retry_quality_only = scheduler_retry_without_refresh and all(
                 entry['scheduler_retry'].get('resume_stage') == 'quality_checking'
                 for entry in active_periods.values()
@@ -5938,6 +5940,47 @@ class AutomatedStreamManager(FullCheckControl):
             channels_to_quality_check = list(quality_profile_ids)
             if resume:
                 check.check_scope(active_periods, profiles)
+                if resume['phase'] == 'before_actions':
+                    resume = None
+            actions = None
+            # A retry cannot contribute effects simply because another period
+            # is due. Filter by each winning period, not by profile identity:
+            # the same profile may also legitimately win fresh work.
+            fresh_quality_profiles = {
+                pid for cid, pid in quality_profile_ids.items()
+                if str(quality_periods[cid]) not in retry_stages
+            }
+            if fresh_quality_profiles:
+                from apps.automation.run_actions.runner import Actions, InvalidAction, participating
+                participants = participating(
+                    profiles, fresh_quality_profiles,
+                    (p.get('id') for cid, p in matching_profiles.items()
+                     if str(matching_periods[cid]) not in retry_stages),
+                    (pid for pid in refresh_profiles if profiles[pid].get('m3u_update', {}).get('enabled')),
+                )
+                if any(profile.get('run_actions') for profile in participants.values()):
+                    try:
+                        actions = Actions(self, stream_checker, participants, forced)
+                        if actions.active and not check.checkpoint:
+                            check.begin(self.get_run_status(), periods=active_periods, profiles=profiles,
+                                        channels=channels_to_quality_check, targets={}, overlap=False,
+                                        report={'retry_stages': retry_stages}, phase='before_actions')
+                        actions.run('before')
+                        if actions.active and not resume:
+                            check.publishing('preparing')
+                    except InvalidAction as exc:
+                        if self._abort_run_if_manual_stop_requested(active_periods=active_periods):
+                            return
+                        names = ', '.join(str(p.get('name') or pid) for pid, p in participants.items()
+                                          if p.get('run_actions'))
+                        message = f"Before Run stopped for {names}. {exc}"
+                        if check.checkpoint:
+                            check.notice = message
+                        else:
+                            self._finish_run_status(state='failed', stage='failed', stage_label='Before Run',
+                                                    message=message, error=message)
+                        return
+            if resume:
                 scheduler_retry_without_refresh = scheduler_retry_quality_only = True
                 retry_target_stream_ids = {int(k): v for k, v in resume['targets'].items()}
             for channel_id, profile in checking_only_profiles.items():
@@ -6647,7 +6690,8 @@ class AutomatedStreamManager(FullCheckControl):
                                     self.get_run_status(), periods=active_periods, profiles=profiles,
                                     channels=channels_to_check_sync, targets=selected_target_stream_ids,
                                     overlap=overlap,
-                                    report=dict(validation=project(validation_details), assignment=project(assignment_details),
+                                    report=dict(retry_stages=retry_stages,
+                                                validation=project(validation_details), assignment=project(assignment_details),
                                                 visibility=project(channel_visibility_events), degraded=refresh_degraded,
                                                 failed_count=provider_refresh_failed_count,
                                                 failed_requests=len(failed_refresh_requests),
@@ -6886,20 +6930,53 @@ class AutomatedStreamManager(FullCheckControl):
             elif run_job_outcome in {'completed', 'completed_degraded'} or manual_stop_abort:
                 self._clear_scheduler_retries(active_periods)
             
-            # Add to changelog if there's any work done
+            # Keep the publishing checkpoint until both the result and schedule
+            # are durable. An uncertain commit must never trigger another run.
             check.publishing()
-            has_work = any(len(p['channels']) > 0 for p in run_results['periods'])
-            if has_work and self.config.get("enabled_features", {}).get("changelog_tracking", True):
-                if self.changelog.add_automation_run_entry(run_results) is False:
+            channels_reported = sum(len(p['channels']) for p in run_results['periods'])
+            actions_active = actions is not None and actions.active
+            after_planned = actions_active and bool(actions.plan['after']) and run_job_outcome == 'completed'
+            action_result = None
+            if channels_reported and self.config.get("enabled_features", {}).get("changelog_tracking", True):
+                if not self.changelog.add_automation_run_entry(run_results):
                     check.blocked = 'Could not confirm the saved report. Review the database before discarding.'
                     raise RuntimeError(check.blocked)
-            
-            self._advance_period_run_timestamps(
+            elif channels_reported and after_planned:
+                # With tracking off, keep only the latest completion receipt.
+                # Never store channel, stream or profile details in its place.
+                action_result = {
+                    'run_id': actions.run_id,
+                    'outcome': run_job_outcome,
+                    'channels_reported': channels_reported,
+                    'streams_analyzed': run_results['streams_analyzed'],
+                }
+
+            schedule_saved = self._advance_period_run_timestamps(
                 active_periods,
                 run_job_outcome,
                 manual_stop=manual_stop_abort,
+                action_result=action_result,
             )
+            schedule_due = run_job_outcome in ('completed', 'completed_degraded') or manual_stop_abort
+            if actions_active and schedule_due and not schedule_saved:
+                check.blocked = 'Could not confirm the saved run state. Review the database before discarding.'
+                raise RuntimeError(check.blocked)
             check.clear()
+
+            if after_planned and not self._is_manual_stop_requested():
+                try:
+                    if channels_reported:
+                        after = actions.run('after')
+                    else:
+                        after = 'skipped'
+                        for step in actions.plan['after']:
+                            actions.log.mark('after', step, 'skipped', 'No reportable work in this run.')
+                    self._update_run_status(counts={'after_actions': after})
+                except Exception:
+                    # The saved run and schedule remain valid. Never repeat the
+                    # measurement or an uncertain POST to repair a cleanup failure.
+                    self._update_run_status(counts={'after_actions': 'failed'})
+                    logger.warning('After Run did not complete. Review Run Actions history.')
 
             self._update_run_status(
                 counts={

@@ -20,6 +20,7 @@ import { Separator } from '@/components/ui/separator.jsx'
 import { Checkbox } from '@/components/ui/checkbox.jsx'
 import { Loader2, ArrowLeft, Save, AlertCircle, ArrowUp, ArrowDown, GripVertical } from 'lucide-react'
 import { profileSections, ProfileSections } from '@/components/Automation/ProfileSections.jsx'
+import { RunActions, validateRunActions, runActionStatus } from '@/components/Automation/RunActions.jsx'
 import { ProfileImpact } from '@/components/Automation/ProfileTools.jsx'
 import { duplicateProfile, profileCreatedId } from '@/lib/profile-tools.js'
 import { automationAPI, m3uAPI, playbackStabilityAPI } from '@/services/api.js'
@@ -233,6 +234,12 @@ export default function AutomationProfileEditor() {
 
     const handleSave = async () => {
         if (hasPendingProviderChanges()) return
+        const actionError = validateRunActions(profile.run_actions)
+        if (actionError) {
+            setActiveStep('run_actions')
+            toast({ title: "Check Run Actions", description: actionError, variant: "destructive" })
+            return
+        }
         if (!profile.name) {
             toast({
                 title: "Validation Error",
@@ -287,7 +294,12 @@ export default function AutomationProfileEditor() {
     const noUsableStreamsVisibilityEnabled = channelVisibilityConfig.hide_on_no_streams === true
         || channelVisibilityConfig.hide_on_all_failed === true
 
+    const sections = [...profileSections, {
+        id: 'run_actions', label: 'Run Actions', description: 'Before and after Full Checks',
+        status: runActionStatus(profile?.run_actions),
+    }]
     const isStepEnabled = (stepId) => {
+        if (stepId === 'run_actions') return true
         if (stepId === 'channel_visibility_automation') {
             return channelVisibilityConfig.enabled === true
         }
@@ -374,19 +386,19 @@ export default function AutomationProfileEditor() {
                 </CardContent>
             </Card>
 
-            <ProfileSections active={activeStep} isEnabled={isStepEnabled} onSelect={setActiveStep} />
+            <ProfileSections sections={sections} active={activeStep} isEnabled={isStepEnabled} onSelect={setActiveStep} />
 
             {/* Step Content Area */}
             <Card id="profile-active-settings" tabIndex={-1} className={cn("transition-all duration-300", isStepEnabled(activeStep) ? "min-h-[400px]" : "")}>
                 <CardHeader>
                     <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
                         <div>
-                            <CardTitle>{profileSections.find(s => s.id === activeStep)?.label}</CardTitle>
+                            <CardTitle>{sections.find(s => s.id === activeStep)?.label}</CardTitle>
                             <CardDescription>{requestedStep === activeStep && !isStepEnabled(activeStep)
                                 ? 'Enable this step to configure ' + profileFields[requestedStep][target] + '.'
                                 : 'Configure options for this automation step.'}</CardDescription>
                         </div>
-                        <div className="flex items-center gap-2">
+                        {activeStep !== 'run_actions' && <div className="flex items-center gap-2">
                             <span className="text-sm font-medium">
                                 {activeStep === 'channel_visibility_automation'
                                     ? (isStepEnabled(activeStep) ? 'Profile Enabled' : 'Profile Disabled')
@@ -397,10 +409,12 @@ export default function AutomationProfileEditor() {
                                 checked={Boolean(isStepEnabled(activeStep))}
                                 onCheckedChange={handleStepEnabledChange}
                             />
-                        </div>
+                        </div>}
                     </div>
                 </CardHeader>
                 <CardContent className="space-y-6">
+                    {activeStep === 'run_actions' && <RunActions value={profile.run_actions}
+                        onChange={value => updateProfile('run_actions', value)} profileId={profileId} />}
                     {/* Step 1: Playlist Updating */}
                     {activeStep === 'm3u_update' && (
                         <div className="space-y-4">

@@ -128,6 +128,7 @@ The default `recent` order still uses `last_seen`.
 | POST | `/api/automation/stop` | Stop the automation service |
 | POST | `/api/automation/abort-run` | Abort the active run cleanly |
 | POST | `/api/automation/trigger` | Trigger a configured automation run |
+| GET | `/api/automation/run-actions` | Read [approved action aliases, profile steps and recent outcomes](run-actions.md) |
 | GET | `/api/automation/config` | Read global automation configuration |
 | PUT | `/api/automation/config` | Update global automation configuration |
 | GET | `/api/automation/profiles` | List profiles |
