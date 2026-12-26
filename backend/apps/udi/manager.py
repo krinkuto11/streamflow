@@ -1003,6 +1003,19 @@ class UDIManager(ChannelMetadataMixin):
                 return None
             return [(cid, row.get('name')) for cid, row in self._channels_by_id.items()]
 
+    def cached_reliability_sources(self, channel_id):
+        """Return local source bindings without initializing the UDI or exposing any URLs."""
+        from apps.stream.playback_stability_service import source_fingerprint
+        from apps.telemetry.check_results import provider_id
+
+        with self._lock:
+            if not self._initialized:
+                return {}
+            channel = self._channels_by_id.get(channel_id) or {}
+            return {sid: (provider_id(stream), stream.get('name'), source_fingerprint(stream))
+                    for sid in channel.get('streams') or []
+                    if (stream := self._streams_by_id.get(sid))}
+
     def cached_channel_measurements(self, channel_id):
         """Snapshot only local scoring fields. Keep missing streams visible as unmeasured."""
         with self._lock:

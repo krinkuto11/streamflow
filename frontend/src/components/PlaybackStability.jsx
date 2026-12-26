@@ -191,7 +191,7 @@ function PlaybackHistoryPanel({ revision }) {
   </>
 }
 
-export default function PlaybackStabilitySettings({ config, revision, onChange }) {
+export default function PlaybackStabilitySettings({ config, revision, onChange, basic }) {
   return <Card>
     <CardHeader>
       <CardTitle>Playback Stability</CardTitle>
@@ -201,7 +201,7 @@ export default function PlaybackStabilitySettings({ config, revision, onChange }
       <SettingField id="record_playback_stability" label="Record Playback Stability" defaultValue={false} value={config.enabled}
         onChange={enabled => onChange({ enabled })}
         hint="Enable scoring separately per profile in Stream Checking → Stream Quality Scoring. Normal session endings and API outages do not count as failures." />
-      <div className="grid gap-4 sm:grid-cols-2">
+      <div className="grid gap-4 sm:grid-cols-2" hidden={basic}>
         <SettingField id="playback_poll_interval" label="Poll interval (seconds)" min={5} max={60} defaultValue={10}
           value={config.poll_interval_seconds} onChange={value => onChange({ poll_interval_seconds: value })} />
         <SettingField id="playback_retention" label="History retention (days)" min={1} max={30} defaultValue={14}

@@ -114,7 +114,7 @@ _KNOWN = set("""
     completed failed success skipped incomplete_bitrate dead alive removed retained
     checked revived offline online none blank black freeze frozen low_quality unstable
     missing_bitrate missing_bitrate_after_recheck viewer_preempted cached probe_failed error
-    report_only demote remove silence loop_detected revival_disabled
+    report_only demote remove silence loop_detected revival_disabled adaptive_interval
     no_audio silent silent_audio audio_missing no_video no_data timeout provider_limit
     max_streams_reached checking_capacity provider_capacity hide show hidden ready
     h264 hevc h265 mpeg2video vp9 av1 aac mp2 mp3 ac3 eac3 opus

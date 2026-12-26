@@ -23,6 +23,9 @@ import { profileSections, ProfileSections } from '@/components/Automation/Profil
 import { RunActions, validateRunActions, runActionStatus } from '@/components/Automation/RunActions.jsx'
 import { ProfileImpact } from '@/components/Automation/ProfileTools.jsx'
 import { ScorePreview } from '@/components/Automation/ScorePreview.jsx'
+import { ActivePolicies, existingChannelChecks, profilePayload, SettingsView, useSettingsView } from '@/components/Automation/SettingsView.jsx'
+import { AdaptiveIntervals, intervalError } from '@/components/Automation/AdaptiveIntervals.jsx'
+import { ReliabilitySettings, reliabilityError } from '@/components/Automation/ReliabilitySettings.jsx'
 import { duplicateProfile, profileCreatedId } from '@/lib/profile-tools.js'
 import { automationAPI, m3uAPI, playbackStabilityAPI } from '@/services/api.js'
 import { AudioCodecScoring } from '@/components/AudioCodecScoring.jsx'
@@ -101,6 +104,7 @@ export default function AutomationProfileEditor() {
     const sourceId = profileId === 'new' ? new URLSearchParams(search).get('copy') : null
     const returnTo = profilesLocation(sourceId || profileId)
     const requestedStep = findSection(profileFields, target)
+    const view = useSettingsView(requestedStep && target)
     const [activeStep, setActiveStep] = useState(requestedStep || 'm3u_update')
     const savedProfile = useRef(null)
     const dirty = Boolean(providerDraft?.dirty || (profile && JSON.stringify(profile) !== savedProfile.current))
@@ -109,7 +113,9 @@ export default function AutomationProfileEditor() {
     useEffect(() => {
         if (requestedStep) setActiveStep(requestedStep)
     }, [requestedStep, target])
-    const loadProfile = data => {
+    const [baseline, setBaseline] = useState(null)
+    const loadProfile = (data, original) => {
+        setBaseline(original ? { original, rendered: structuredClone(data) } : null)
         savedProfile.current = JSON.stringify(data)
         setProfile(data)
     }
@@ -154,16 +160,15 @@ export default function AutomationProfileEditor() {
                             ...loadedProfile,
                             m3u_update: {
                                 ...DEFAULT_PROFILE.m3u_update,
+                                enabled: false,
                                 ...(loadedProfile.m3u_update || {})
                             },
                             stream_matching: {
                                 ...DEFAULT_PROFILE.stream_matching,
+                                enabled: false,
                                 ...(loadedProfile.stream_matching || {})
                             },
-                            stream_checking: {
-                                ...DEFAULT_PROFILE.stream_checking,
-                                ...(loadedProfile.stream_checking || {})
-                            },
+                            stream_checking: existingChannelChecks(DEFAULT_PROFILE.stream_checking, loadedProfile.stream_checking),
                             scoring_weights: {
                                 ...DEFAULT_PROFILE.scoring_weights,
                                 ...(loadedProfile.scoring_weights || {})
@@ -172,7 +177,7 @@ export default function AutomationProfileEditor() {
                                 ...DEFAULT_PROFILE.channel_visibility_automation,
                                 ...(loadedProfile.channel_visibility_automation || {})
                             }
-                        })
+                        }, loadedProfile)
                     } else {
                         throw new Error('No profile data received')
                     }
@@ -224,6 +229,7 @@ export default function AutomationProfileEditor() {
 
     const hasPendingProviderChanges = () => {
         if (!providerDraft?.dirty) return false
+        if (view.basic) view.showFields()
         setActiveStep('stream_checking')
         toast({
             title: "Pending provider overrides",
@@ -249,13 +255,25 @@ export default function AutomationProfileEditor() {
             })
             return
         }
-        const { settings, error } = prepareSilentAudioSettings(profile.stream_checking)
+        const checking = profile.stream_checking
+        const intervalsError = checking.adaptive_intervals && intervalError(checking.adaptive_intervals)
+        const policyError = intervalsError || reliabilityError(checking)
+        if (policyError) {
+            if (view.basic) view.showFields()
+            setActiveStep('stream_checking')
+            const id = intervalsError ? 'adaptive-options' : 'reliability-options'
+            requestAnimationFrame(() => (document.getElementById(id) || document.getElementById('profile-active-settings'))?.focus())
+            toast({ title: "Check profile settings", description: policyError, variant: "destructive" })
+            return
+        }
+        const { settings, error } = prepareSilentAudioSettings(checking)
         if (error) {
+            if (view.basic) view.showFields()
             setActiveStep('stream_checking')
             toast({ title: "Check silent audio settings", description: error, variant: "destructive" })
             return
         }
-        const payload = { ...profile, stream_checking: settings }
+        const payload = profilePayload({ ...profile, stream_checking: settings }, baseline)
         try {
             setSaving(true)
             let returnId = profileId
@@ -357,6 +375,12 @@ export default function AutomationProfileEditor() {
                 </Button>
             </div>
 
+            <SettingsView view={view} disabled={saving}>
+                {profile.stream_checking.remove_dead_streams
+                    ? 'Dead stream removal is on. To keep failed sources during tests, turn off Stream Checking → Remove Dead Streams From Channel. '
+                    : 'Dead stream removal is off. '}
+                Use Advanced for provider overrides, intervals and scoring.
+            </SettingsView>
             <ProfileImpact key={profileId} profileId={profileId} />
 
             {/* Profile Header Card */}
@@ -518,7 +542,8 @@ export default function AutomationProfileEditor() {
                             </p>
                             {profile.stream_checking.enabled && (
                                 <div className="grid gap-8">
-                                    <div className="grid md:grid-cols-2 gap-8">
+                                    {view.basic && <ActivePolicies checking={profile.stream_checking} />}
+                                    <div className={cn("grid gap-8", !view.basic && "md:grid-cols-2")}>
                                         <div className="space-y-4">
                                             <div className="flex items-center space-x-3 bg-muted/50 p-3 rounded-md">
                                                 <Switch
@@ -561,7 +586,7 @@ export default function AutomationProfileEditor() {
                                                 <Switch
                                                     id="remove_dead_streams"
                                                     aria-describedby="remove-dead-streams-help"
-                                                    checked={profile.stream_checking.remove_dead_streams ?? true}
+                                                    checked={profile.stream_checking.remove_dead_streams === true}
                                                     onCheckedChange={(checked) => updateProfile('stream_checking.remove_dead_streams', checked)}
                                                 />
                                                 <div className="space-y-0.5">
@@ -623,6 +648,7 @@ export default function AutomationProfileEditor() {
                                                 </div>
                                             </div>
 
+                                            <div hidden={view.basic} className="space-y-4">
                                             <SilentAudioSettings
                                                 settings={profile.stream_checking}
                                                 onChange={(key, value) => updateProfile(`stream_checking.${key}`, value)}
@@ -640,6 +666,7 @@ export default function AutomationProfileEditor() {
                                                 onDraftChange={setProviderDraft}
                                                 onChange={value => updateProfile('stream_checking.provider_overrides', value)}
                                             />
+                                            </div>
 
                                             <div className="space-y-2">
                                                 <Label htmlFor="s_limit">Stream Limit per Channel</Label>
@@ -653,7 +680,7 @@ export default function AutomationProfileEditor() {
                                                 <p className="text-[10px] text-muted-foreground">0 = Unlimited (Keep All Streams)</p>
                                             </div>
 
-                                            <div className="space-y-2">
+                                            <div hidden={view.basic} className="space-y-2">
                                                 <Label htmlFor="provider_stream_limit">Provider Stream Cap</Label>
                                                 <Input
                                                     id="provider_stream_limit"
@@ -668,7 +695,7 @@ export default function AutomationProfileEditor() {
                                                 </p>
                                             </div>
 
-                                            <div className="space-y-2">
+                                            <div hidden={view.basic} className="space-y-2">
                                                 <Label htmlFor="minimum_probe_completion_percent">Minimum Probe Completion (%)</Label>
                                                 <Input
                                                     id="minimum_probe_completion_percent"
@@ -723,7 +750,7 @@ export default function AutomationProfileEditor() {
                                         </div>
 
                                         {/* M3U Priority Settings */}
-                                        <div className="space-y-4">
+                                        <div hidden={view.basic} className="space-y-4">
                                             <Label className="font-semibold block border-b pb-2">M3U Priority Settings</Label>
                                             <div className="space-y-2">
                                                 <Label className="text-xs">Priority Mode</Label>
@@ -805,9 +832,14 @@ export default function AutomationProfileEditor() {
                                         </div>
                                     </div>
 
-                                    {/* Scoring Weights Section */}
-                                    <Separator className="my-6" />
-                                    <div className="space-y-4">
+                                    <div id="adaptive-options" tabIndex={-1} hidden={view.basic}>
+                                        <AdaptiveIntervals profile={profile} onChange={setProfile} />
+                                    </div>
+                                    <div id="reliability-options" tabIndex={-1} hidden={view.basic}>
+                                        <ReliabilitySettings profile={profile} onChange={setProfile} />
+                                    </div>
+                                    {!view.basic && <Separator className="my-6" />}
+                                    <div className="space-y-4" hidden={view.basic}>
                                         <div>
                                             <h4 className="font-semibold mb-1">Stream Quality Scoring</h4>
                                             <p className="text-xs text-muted-foreground">
@@ -917,7 +949,7 @@ export default function AutomationProfileEditor() {
                     )}
 
                     {activeStep === 'stream_checking' && (
-                        <ScorePreview key={profileId} profileId={profileId} profile={profile} pendingOverrides={providerDraft?.dirty} />
+                        <ScorePreview key={profileId} profileId={profileId} profile={profilePayload(profile, baseline)} pendingOverrides={providerDraft?.dirty} />
                     )}
 
                     {activeStep === 'channel_visibility_automation' && (

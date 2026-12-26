@@ -7,7 +7,7 @@ const providerKeys = ['days', 'provider_id', 'compare_id', 'date', 'issue', 'run
 
 export function analyticsTab(params) {
   const tab = params.get('tab')
-  if (['providers', 'channels', 'overview'].includes(tab)) return tab
+  if (['providers', 'channels', 'overview', 'recommendations'].includes(tab)) return tab
   if (params.get('channel_id')) return 'channels'
   if (params.get('days') === '30' || providerKeys.slice(1).some(key => params.get(key))) return 'providers'
   return 'overview'
@@ -28,6 +28,7 @@ export function changeFilters(params, patch) {
       if (next.get('days') === '30') next.set('days', '7')
     } else if (next.get('days') === '1') next.set('days', '7')
     if (patch.tab !== 'channels') next.delete('channel_id')
+    if (patch.tab === 'recommendations') next.delete('days')
   }
   if (!next.get('provider_id') || next.get('provider_id') === next.get('compare_id')) next.delete('compare_id')
   return next

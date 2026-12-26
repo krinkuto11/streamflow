@@ -21,6 +21,33 @@ def overview(**args):
         return provider_analytics_response(args=args).get_json()
 
 
+@pytest.mark.parametrize("offset", [-8, 1, 2, 10])
+@pytest.mark.parametrize("explicit", [True, False])
+def test_local_log_time_uses_utc_for_queries_and_daily_counters(monkeypatch, offset, explicit):
+    from apps.telemetry import telemetry_db
+
+    zone = timezone(timedelta(hours=offset))
+    instant = datetime.now(timezone.utc).replace(hour=23 if offset > 0 else 0, minute=30) - timedelta(days=1)
+    wall = instant.astimezone(zone)
+
+    class LocalTime(datetime):
+        def astimezone(self, tz=None):
+            current = self if self.tzinfo else self.replace(tzinfo=zone)
+            return datetime.astimezone(current, tz)
+
+    monkeypatch.setattr(telemetry_db, 'datetime', LocalTime)
+    local = wall.replace(tzinfo=None).isoformat()
+    # Explicit offsets take precedence over the container's local zone.
+    timestamp = instant.astimezone(timezone(timedelta(hours=-offset))).isoformat() if explicit else local
+    group = dict(group='check', items=[dict(channel_id=1, stats=dict(stream_details=[
+        dict(stream_id=2, m3u_account_id=7, status='completed')]))])
+    save_generic_telemetry('batch_stream_check', {}, [group], timestamp)
+    with get_session() as db:
+        run = db.query(Run).one()
+        assert run.timestamp == instant.replace(tzinfo=None)
+        assert db.get(SystemSetting, f'{PREFIX}{instant.date().isoformat()}:{run.id:019d}') is not None
+
+
 def test_inventory_provider_names_redact_credentials_without_losing_normal_labels(monkeypatch):
     from unittest.mock import Mock
     from apps import udi

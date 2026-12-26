@@ -46,6 +46,36 @@ function Measurements({ stream }) {
   </div>
 }
 
+const reliabilityStates = {
+  eligible: 'History applied',
+  insufficient: 'Too few measured checks',
+  unavailable: 'History unavailable',
+  unverified: 'Unverified source identity',
+  identity_changed: 'Source identity changed',
+  no_measurement: 'No new complete measurement',
+  event: 'Possible event placeholder or scheduled event',
+  outage: 'Possible outage',
+  failed: 'Already failed quality checks',
+}
+
+function ReliabilityEvidence({ value }) {
+  if (!value) return null
+  const coverage = value.first && value.last
+    ? formatTime(value.first * 1000) + ' – ' + formatTime(value.last * 1000) : 'No eligible period'
+  return <div className="my-1 space-y-1 rounded bg-muted/50 p-2">
+    <p className="font-medium">Reliability · {reliabilityStates[value.state]} · −{value.deduction.toFixed(2)}</p>
+    <p>{value.issues || 0} defects in {value.checks || 0} checks · minimum {value.minimum} · maximum {number(value.weight * 100)}%</p>
+    <p>{coverage} · {value.reports || 0} reports{value.capped && ' (limit reached)'}</p>
+    {value.risk != null && <p>Deduction before rounding · {number(value.before)} × {number(value.weight)} × {number(value.risk)}</p>}
+    <p>Excluded · {value.unchecked || 0} unmeasured · {value.outages || 0} possible outages · {value.events || 0} possible event placeholders</p>
+    {value.playback_separate ? <p>Playback Stability already scored separately.</p> : <>
+      <p>Playback · {value.playback_samples || 0} samples in {number(value.playback_seconds || 0)} s</p>
+      {value.playback_used ? <p>Equal blend of defect rate and playback instability
+        ({number((1 - value.playback_score) * 100)}%).</p> : <p>Playback not applied. Requires 600 s and 60 samples.</p>}
+    </>}
+  </div>
+}
+
 function Decision({ row, result, stream }) {
   if (!row) return null
   const { trace, thresholds } = row
@@ -81,8 +111,10 @@ function Decision({ row, result, stream }) {
       {trace.startup_target && <p>Startup beyond {trace.startup_target} ms −{number(trace.startup_deduction)}</p>}
       <p>Rounded quality {trace.rounded.toFixed(2)}</p>
       {trace.loop_deduction != null && <p>Loop deduction −{number(trace.loop_deduction)}</p>}
+      {row.reliability && <p>Before reliability {number(row.reliability.before)}</p>}
       <p className="font-medium">Final score {row.score?.toFixed(2)}</p>
     </>}
+    <ReliabilityEvidence value={row.reliability} />
     {[...row.notes, ...row.missing].map(key => <p key={key} className="text-muted-foreground">{words(key)}</p>)}
   </div>
 }
@@ -90,6 +122,7 @@ function Decision({ row, result, stream }) {
 function Order({ result, title }) {
   const top = result.order?.[0]
   const winner = result.rows.find(row => row.stream_id === top)
+  const reliability = result.rows.filter(row => row.reliability)
   const message = {
     disabled: 'Quality checking disabled.',
     mismatch: 'The available inputs cannot reproduce this decision. Only the recorded order is reliable.',
@@ -97,6 +130,8 @@ function Order({ result, title }) {
   }[result.status]
   return <div className="min-w-0 space-y-1 rounded-md bg-muted/50 p-2 text-xs">
     <h5 className="text-sm font-semibold">{title}{result.profile_id ? ' · Profile #' + result.profile_id : ''}</h5>
+    {!!reliability.length && <p>Reliability evidence for {reliability.filter(row => row.reliability.state === 'eligible').length}
+      {' of '}{reliability.length} candidates. Expand a source for coverage.</p>}
     {message ? <p>{message}</p> : <>
       <p className="text-sm font-medium">{result.order.length ? result.order.map(id => '#' + id).join(' → ') : 'No selected streams'}</p>
       {top && <p>First slot · {winner ? words(winner.decided_by) : 'Preserved assignment'}
@@ -118,7 +153,8 @@ function Overview({ result, row, id, title }) {
 
 export function ScoreReport({ channel, preview = false, saved = false }) {
   const { channel_id: id, before, after, streams, source, timestamp, run_id: runId } = channel
-  const beforeTitle = preview && saved ? 'Saved' : 'Recorded'
+  const beforeTitle = channel.reliability_preview ? 'Reliability off' : preview && saved ? 'Saved' : 'Recorded'
+  const afterTitle = channel.reliability_preview ? 'Reliability on' : 'Draft'
   const byId = new Map(streams.map(stream => [stream.stream_id, stream]))
   const ordered = [...new Set([...(after?.order || before?.order || []), ...byId.keys()])]
   const columns = before && after ? 'grid gap-3 md:grid-cols-2' : 'grid gap-2'
@@ -137,7 +173,7 @@ export function ScoreReport({ channel, preview = false, saved = false }) {
       <p>Recorded order · {channel.recorded_order.map(sid => '#' + sid).join(' → ') || 'Empty'}</p>}
     <div className={columns}>
       {before && <Order result={before} title={beforeTitle} />}
-      {after && <Order result={after} title="Draft" />}
+      {after && <Order result={after} title={afterTitle} />}
     </div>
     <div className="divide-y">
       {ordered.map(sid => {
@@ -151,7 +187,7 @@ export function ScoreReport({ channel, preview = false, saved = false }) {
             {stream.account_id && <span> · Account #{stream.account_id}</span>}
             <span className="mt-1 flex flex-wrap gap-x-4 text-xs tabular-nums">
               <Overview result={before} row={old} id={sid} title={beforeTitle} />
-              <Overview result={after} row={next} id={sid} title="Draft" />
+              <Overview result={after} row={next} id={sid} title={afterTitle} />
               {source === 'legacy' && <span>{stream.outcomes?.join(', ')} · Score {number(stream.sample?.score)}</span>}
             </span>
           </summary>
@@ -162,7 +198,7 @@ export function ScoreReport({ channel, preview = false, saved = false }) {
             </p>}
             <div className={columns}>
               {old && <div><h5 className="font-medium">{beforeTitle}</h5><Decision stream={stream} row={old} result={before} /></div>}
-              {next && <div><h5 className="font-medium">Draft</h5><Decision stream={stream} row={next} result={after} /></div>}
+              {next && <div><h5 className="font-medium">{afterTitle}</h5><Decision stream={stream} row={next} result={after} /></div>}
             </div>
           </div>
         </details>

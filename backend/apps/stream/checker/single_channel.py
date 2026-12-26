@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Dict, List, Optional
 from apps.core.log_sanitizer import stream_ref
 from apps.stream.preflight_inspection import public_inspection
+from .reliability_history import epg_check
 from apps.core.stream_stats_utils import calculate_channel_averages
 from .channel_selection import removes_dead_streams, resolve_single_profile
 from .stream_reports import single_stream_row
@@ -796,7 +797,11 @@ class CheckerSingleChannelMixin:
                     _check_kwargs['preflight_context'] = preflight_context
                 if _queue_entry_token is not None:
                     _check_kwargs['queue_entry_token'] = _queue_entry_token
-                check_result = self._check_channel(channel_id, **_check_kwargs)
+                event_token = epg_check.set(is_epg_scheduled)
+                try:
+                    check_result = self._check_channel(channel_id, **_check_kwargs)
+                finally:
+                    epg_check.reset(event_token)
                 if not check_result or not isinstance(check_result, dict):
                     logger.error("Quality check returned no valid result for channel %s", channel_name)
                     clear_operation_progress()

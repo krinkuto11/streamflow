@@ -22,7 +22,7 @@ export function SettingField({ id, label, value, defaultValue, onChange, hint, t
   </div>
 }
 
-export function RefreshIntervals({ data, edit }) {
+export function RefreshIntervals({ data, edit, basic }) {
   return <Card>
     <CardHeader>
       <CardTitle>Data refresh</CardTitle>
@@ -32,15 +32,15 @@ export function RefreshIntervals({ data, edit }) {
       <SettingField id="refresh-interval" label="EPG refresh interval (minutes)" defaultValue={60}
         min={1} max={1440} value={data.epg_schedule?.value}
         onChange={value => edit('scheduling', { epg_schedule: { type: 'interval', value } })} />
-      <SettingField id="udi-refresh-interval" label="UDI refresh interval (minutes)" defaultValue={240}
+      {!basic && <SettingField id="udi-refresh-interval" label="UDI refresh interval (minutes)" defaultValue={240}
         min={0} max={720} step={15} value={data.udi_refresh_schedule?.value ?? 0}
         hint="Use 15-minute increments. Zero turns off automatic cache refresh."
-        onChange={value => edit('scheduling', { udi_refresh_schedule: value === 0 ? null : { type: 'interval', value } })} />
+        onChange={value => edit('scheduling', { udi_refresh_schedule: value === 0 ? null : { type: 'interval', value } })} />}
     </CardContent>
   </Card>
 }
 
-export function RunPolicy({ data, edit }) {
+export function RunPolicy({ data, edit, basic }) {
   const bind = field => ({ value: data[field], onChange: value => edit('automation', { [field]: value }) })
   return <Card>
     <CardHeader>
@@ -58,9 +58,10 @@ export function RunPolicy({ data, edit }) {
         After downtime every due period may start in one pass. Set a cap to defer extra periods.
       </p>}
       <div className="space-y-3 border-t pt-4">
-        <SettingField id="allow-channel-overlap" label="Channel overlap (experimental)" defaultValue={false}
+        {!basic && <SettingField id="allow-channel-overlap" label="Channel overlap (experimental)" defaultValue={false}
           {...bind('allow_channel_overlap')}
-          hint="Allow independent channels to share spare checking capacity during Full Checks. Turn off to process one channel at a time." />
+          hint="Allow independent channels to share spare checking capacity during Full Checks. Turn off to process one channel at a time." />}
+        {basic && data.allow_channel_overlap && <p className="text-sm">Experimental channel overlap is enabled in Advanced.</p>}
         <SettingField id="maintenance-window-enabled" label="Maintenance window" defaultValue={false} {...bind('maintenance_window_enabled')}
           hint="Pause automatic runs during the same time window each day." />
         <div className="grid gap-4 sm:grid-cols-2">
@@ -80,7 +81,7 @@ export function RunPolicy({ data, edit }) {
             min={0} max={1440} disabled={!data.teamarr_event_window_enabled} {...bind('teamarr_event_window_after_minutes')} />
         </div>
       </div>
-      <div className="border-t pt-4">
+      <div className="border-t pt-4" hidden={basic}>
         <SettingField id="m3u-refresh-retry-failed" label="Retry failed M3U providers" defaultValue={false}
           value={data.m3u_refresh_wait?.retry_failed_providers}
           hint="Retry only providers reported as failed by Dispatcharr once before continuing with a partial warning."

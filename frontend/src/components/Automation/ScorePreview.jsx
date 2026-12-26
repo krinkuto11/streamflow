@@ -5,6 +5,7 @@ import { useNetworkText } from '@/components/NetworkPrivacy.jsx'
 import { automationAPI } from '@/services/api.js'
 import { prepareSilentAudioSettings } from '@/lib/silent-audio.js'
 import { ScoreReport } from './ScoreReport.jsx'
+import { reliabilityError } from './ReliabilitySettings.jsx'
 
 // Each response belongs to exactly one set of channels, profile and draft.
 // Hide a previous result during render, even before effect cleanup has run.
@@ -77,11 +78,13 @@ function ChannelPicker({ channels, selection, setSelection }) {
   </fieldset>
 }
 
-export function draftRequest(profileId, profile, selection) {
+export function draftRequest(profileId, profile, selection, reliability = false) {
   const { settings, error } = prepareSilentAudioSettings(profile.stream_checking)
-  if (error) return { error }
+  const issue = error || reliabilityError(settings)
+  if (issue) return { error: issue }
   return { key: JSON.stringify({
     channel_ids: selection,
+    ...(reliability ? { reliability_preview: true } : {}),
     ...(profileId && profileId !== 'new' ? { profile_id: profileId } : {}),
     draft: { stream_checking: settings, scoring_weights: profile.scoring_weights },
   }) }
@@ -93,12 +96,17 @@ export function ScorePreview({ profileId, profile, pendingOverrides }) {
   const [attempt, setAttempt] = useState(0)
   const [request, setRequest] = useState(null)
   const choices = useScoreRequest(open && 'channels', attempt, true)
-  const { key, error } = draftRequest(profileId, profile, selection)
+  const { key, error } = draftRequest(profileId, profile, selection, request?.reliability)
   const issue = pendingOverrides ? 'Apply or cancel pending provider overrides before previewing.' : error
   const active = open && !issue && selection.length > 0 && request?.key === key
   const report = useScoreRequest(active && key, request?.attempt)
-  const compare = () => setRequest(previous => ({ key, attempt: (previous?.attempt || 0) + 1 }))
-  return <details className="rounded-lg border bg-muted/20 p-4 text-sm" onToggle={event => setOpen(event.currentTarget.open)}>
+  const compare = reliability => setRequest(previous => ({
+    key: draftRequest(profileId, profile, selection, reliability).key,
+    attempt: (previous?.attempt || 0) + 1, reliability,
+  }))
+  const disabled = !selection.length || !!issue || (active && !report)
+  return <details id="score-preview" className="scroll-mt-24 rounded-lg border bg-muted/20 p-4 text-sm"
+    onToggle={event => setOpen(event.currentTarget.open)}>
     <summary className="cursor-pointer font-semibold">Preview scores and stream order</summary>
     {open && <div className="mt-3 space-y-3">
       <p className="text-muted-foreground">Compare saved settings and your draft on the same measurements.
@@ -108,11 +116,15 @@ export function ScorePreview({ profileId, profile, pendingOverrides }) {
         <ChannelPicker channels={choices.channels} selection={selection} setSelection={setSelection} />
         {issue && <p role="alert">{issue}</p>}
         <div className="flex flex-wrap items-center gap-2">
-          <Button type="button" size="sm" onClick={compare}
-            disabled={!selection.length || !!issue || (active && !report)}>Compare scores</Button>
+          <Button type="button" size="sm" onClick={() => compare(false)} disabled={disabled}>Compare scores</Button>
+          <Button type="button" size="sm" variant="outline" onClick={() => compare(true)}
+            disabled={disabled} aria-describedby="reliability-preview-help">Preview reliability</Button>
           {request && !active && !issue && <span role="status">Settings or selection changed. Compare again.</span>}
         </div>
-        {active && <LoadState result={report} retry={compare} />}
+        <p id="reliability-preview-help" className="text-xs text-muted-foreground">
+          Preview reliability compares the same draft with reliability off and on. It leaves the profile switch unchanged.
+        </p>
+        {active && <LoadState result={report} retry={() => compare(request.reliability)} />}
         {report?.channels?.map(channel => <ScoreReport key={channel.channel_id} channel={channel}
           preview saved={profileId !== 'new'} />)}
       </>}

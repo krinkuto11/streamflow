@@ -8,6 +8,7 @@ from .channel_assignment import plan_assignment
 from .channel_selection import removes_dead_streams, retained_check_passed
 from .classification import CheckerClassificationMixin
 from .inventory import CheckerInventoryMixin
+from .reliability import adjust_scores
 from .ranking import decision_key, loop_candidates, penalize_loop, select_candidates, sort_candidates, sort_fields
 
 
@@ -169,7 +170,7 @@ def _compare(rows, positions, mode, order, local):
             row['decision']['missing'].append('unknown_tie_order')
 
 
-def replay(data, profile):
+def replay(data, profile, *, reliability_evidence=None):
     """Compute quality and assignment separately so protected slots are never called winners."""
     checking = profile['stream_checking']
     if not checking.get('enabled'):
@@ -188,6 +189,7 @@ def replay(data, profile):
     rows = [_candidate(checker, data, sample, profile, weights, changed=changed, local=local)
             for sample in rows]
     _apply_loops(rows, checking, weights, changed)
+    adjust_scores(rows, checking, weights, reliability_evidence)
     mode = checking['m3u_priority_mode']
     sort_candidates(checker, rows, checking['m3u_priority'], mode, positions)
     sources = list(checker.streams.values())
@@ -209,7 +211,7 @@ def replay(data, profile):
     by_id = {row['stream_id']: row for row in rows}
     unresolved = set(current) - protected - set(reference)
     unresolved.update(set(data['assigned']) - set(current) - set(data['custom']))
-    mismatch = not changed and (order != data['order'] or any(
+    mismatch = not changed and reliability_evidence is None and (order != data['order'] or any(
         row['score'] != reference[row['stream_id']].get('score') for row in rows))
     if not mismatch:
         _compare(by_id, positions, mode, order, local)

@@ -8,6 +8,8 @@ from apps.stream.audio_codec_scoring import AUDIO_CODEC_GROUPS, normalize_scorin
 from apps.stream.provider_checks import dispatcharr_scope, validate_overrides
 from apps.stream.silence_settings import normalize_silence_settings
 from .ranking import SORT_FIELDS
+from .reliability import project_evidence
+from .reliability_config import RELIABILITY_DEFAULTS, reliability_options
 
 
 _LOG = logging.getLogger(__name__)
@@ -96,6 +98,8 @@ def score_profile(profile, *, recorded=False):
     if not isinstance(checking, dict):
         raise ValueError('Missing stream checks')
     options = _switches(checking, _CHECK_FLAGS)
+    if any(key in checking for key in RELIABILITY_DEFAULTS):
+        options.update(reliability_options(checking, strict=not recorded))
     options.update(_limits(checking, [
         ('stream_limit', 0, 10**8), ('provider_stream_limit', 0, 10**8),
         ('min_bitrate', 0, 10**9), ('min_fps', 0, 10**6), ('minimum_probe_completion_percent', 0, 100),
@@ -142,6 +146,8 @@ def score_profile(profile, *, recorded=False):
 
 def project_sample(row):
     sample = {key: row[key] for key in _NUMBERS if _number(row.get(key))}
+    if 'reliability' in row:
+        sample['reliability'] = project_evidence(row['reliability'])
     sample.update({key: row[key] for key in _FLAGS if type(row.get(key)) is bool})
     for key in ('video_codec', 'audio_codec', 'hdr_format'):
         value = row.get(key)

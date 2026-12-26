@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Callable, Dict, List, Optional
 from .batch_forecast import BatchForecast
 from .channel_overlap import ChannelPair
+from .reliability_history import ReliabilityWindow, batch_window
 
 logger = logging.getLogger("apps.stream.stream_checker_service")
 
@@ -114,6 +115,7 @@ class CheckerBatchMixin:
         allow_channel_overlap: bool = False,
         pause_requested: Optional[Callable[[], bool]] = None,
         checkpoint_callback: Optional[Callable[[int, Dict], None]] = None,
+        adaptive_assignments: Optional[Dict[int, List[int]]] = None,
     ) -> Dict[int, Dict]:
         """Check multiple channels synchronously and return results.
 
@@ -139,6 +141,8 @@ class CheckerBatchMixin:
             pause_requested: Stop admission after the current channel or pair.
             checkpoint_callback: Persist each completed channel before admission
                                  continues. Persistence failures stop the batch.
+            adaptive_assignments: Scheduled channels using adaptive intervals, mapped
+                                  to newly assigned stream IDs that must be measured.
 
         Returns:
             Dict mapping channel_id to result dict (containing dead/revived streams)
@@ -159,13 +163,15 @@ class CheckerBatchMixin:
 
         profiles = channel_profile_ids or {}
         targets = target_stream_ids or {}
+        adaptive = (adaptive_assignments or {}) if run_mode == 'automation_quality_check' and not force_check else {}
         overlap_enabled = (
             allow_channel_overlap is True and run_mode == 'automation_quality_check'
             and bool(profiles) and self.config.get('concurrent_streams.enabled', True) is True
+            and (not adaptive or any(cid not in adaptive for cid in channel_ids))
         )
 
         def work_key(cid):
-            return (str(profiles.get(cid) or ''), channel_streams[cid], cid in targets)
+            return (str(profiles.get(cid) or ''), channel_streams[cid], cid in targets, cid in adaptive)
 
         def paused():
             return pause_requested is not None and pause_requested()
@@ -283,6 +289,7 @@ class CheckerBatchMixin:
                 }
                 self.checking = True
 
+        history_token = batch_window.set(ReliabilityWindow(channel_ids))
         try:
             # Connectivity can set the shared abort event, so it must run only
             # after this batch owns the checker reservation.
@@ -318,6 +325,7 @@ class CheckerBatchMixin:
                         following = channel_ids[index + 1]
                         if (channel_id != following and profiles.get(channel_id)
                                 and profiles.get(channel_id) == profiles.get(following)
+                                and channel_id not in adaptive and following not in adaptive
                                 and channel_id not in targets and following not in targets):
                             pair = ChannelPair(channel_id, following, channel_streams[following],
                                                sync_generation, paused)
@@ -363,6 +371,8 @@ class CheckerBatchMixin:
                         if channel_profile_ids is not None:
                             check_options['forced_profile_id'] = channel_profile_ids.get(channel_id)
                             check_options['require_selected_profile'] = True
+                            if channel_id in adaptive and channel_id not in targets:
+                                check_options['adaptive_new_ids'] = adaptive[channel_id]
                         if not concurrent_enabled:
                             check_options['global_limit_override'] = 1
                         if pair is not None:
@@ -476,6 +486,7 @@ class CheckerBatchMixin:
             if not self.abort_current_check.is_set() and not paused():
                 self._drain_specialized_queue_entries()
         finally:
+            batch_window.reset(history_token)
             with self.lock:
                 with self.check_queue.lock:
                     if self.sync_batch_state.get('generation') == sync_generation:

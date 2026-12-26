@@ -10,6 +10,7 @@ from apps.core.stream_stats_utils import extract_stream_stats
 from apps.database.connection import get_session
 from apps.database.models import Channel, Stream, SystemSetting, channel_streams
 from apps.stream.checker.bitrate import CheckerBitrateMixin
+from apps.stream.checker.reliability_history import ReliabilityWindow
 from apps.stream.checker.score_inputs import global_weights, positive_id, project_inputs, project_sample, score_profile
 from apps.stream.checker.score_replay import replay
 from apps.telemetry.check_results import iter_group_results, provider_id, safe_label
@@ -91,7 +92,23 @@ def _legacy_rows(stats, key):
     return rows
 
 
-def _channel(db, cid, group, saved, draft, pinned, udi):
+def _preview_evidence(window, cid, data, labels, udi, *, event):
+    """Bind playback only when the initialized local inventory confirms this same source."""
+    local = udi.cached_reliability_sources(cid) if udi is not None else {}
+    sources, excluded = {}, {}
+    for sid, pid in data['sources']:
+        label = labels.get(sid, {}).get('name')
+        current_pid, name, fingerprint = local.get(sid, (pid, label, None))
+        if event:
+            excluded[sid] = {'state': 'event'}
+        elif current_pid != pid or (name and label and _label(name) != label):
+            excluded[sid] = {'state': 'identity_changed'}
+        else:
+            sources[sid] = pid, label or name, fingerprint
+    return {**(window.evidence(cid, sources) if sources else {}), **excluded}
+
+
+def _channel(db, cid, group, saved, draft, pinned, udi, *, window=None, compare=False):
     result = {'channel_id': cid, 'source': 'unavailable', 'streams': []}
     data, labels = None, {}
     if group:
@@ -111,15 +128,28 @@ def _channel(db, cid, group, saved, draft, pinned, udi):
         result = {'channel_id': cid, 'source': 'inventory', 'name': name}
     if not data:
         return result
+    evidence = None
+    if window is not None:
+        event = bool(group and (run.job_category == 'event_check' or stats.get('preflight_inspection')
+                                or stats.get('is_epg_scheduled')))
+        evidence = _preview_evidence(window, cid, data, labels, udi, event=event)
+    if compare:
+        result['reliability_preview'] = True
     accounts, samples = dict(data['sources']), {row['stream_id']: row for row in data['samples']}
     result['streams'] = [{
         **labels.get(sid, {}), 'stream_id': sid, 'sample': samples.get(sid),
         'account_id': accounts.get(sid), 'protected': sid in data['protected'], 'custom': sid in data['custom'],
     } for sid in dict.fromkeys([*data['assigned'], *accounts, *data['custom'], *labels])]
+
+    def evaluate(profile):
+        # A normal replay of an unchanged profile must be stable as new history arrives.
+        original = not data.get('inventory') and not compare and profile == data['profile']
+        return replay(data, profile, reliability_evidence=None if original else evidence)
+
     if saved or not data.get('inventory'):
-        result['before'] = replay(data, saved or data['profile'])
+        result['before'] = evaluate(saved or data['profile'])
     if draft:
-        result['after'] = replay(data, draft)
+        result['after'] = evaluate(draft)
     return result
 
 
@@ -135,11 +165,14 @@ def _profile(profile):
 
 def score_preview_response(payload, udi=None):
     try:
-        if (not isinstance(payload, dict) or set(payload) - {'channel_ids', 'run_id', 'profile_id', 'draft'}
+        if (not isinstance(payload, dict) or set(payload) - {'channel_ids', 'run_id', 'profile_id', 'draft', 'reliability_preview'}
                 or not isinstance(payload.get('channel_ids'), list) or not 1 <= len(payload['channel_ids']) <= 20):
             raise ValueError()
         ids = list(dict.fromkeys(positive_id(cid) for cid in payload['channel_ids']))
         run_id = positive_id(payload['run_id']) if 'run_id' in payload else None
+        compare = payload.get('reliability_preview', False)
+        if type(compare) is not bool or (compare and ('draft' not in payload or run_id is not None)):
+            raise ValueError()
         saved = draft = pid = None
         if 'profile_id' in payload:
             pid = positive_id(payload['profile_id'])
@@ -152,14 +185,22 @@ def score_preview_response(payload, udi=None):
             if not isinstance(item, dict) or set(item) - {'stream_checking', 'scoring_weights'}:
                 raise ValueError()
             draft = _profile({**item, 'id': pid})
+            if compare:
+                # Isolate this one rule, keeping every other unsaved profile value constant.
+                saved = {**draft, 'stream_checking': {**draft['stream_checking'], 'reliability_enabled': False}}
+                draft['stream_checking']['reliability_enabled'] = True
     except (AttributeError, ValueError, TypeError, KeyError, OverflowError):
         return jsonify(error='Select up to 20 channels and check the profile values.'), 400
     with get_session() as db:
         groups = latest_channel_groups(db, ids, run_id=run_id)
+        current = draft and not run_id and any(
+            profile and profile['stream_checking'].get('reliability_enabled') for profile in (draft, saved))
+        window = ReliabilityWindow(ids) if current else None
         channels = []
         for cid in ids:
             try:
-                channels.append(_channel(db, cid, groups.get(cid), saved, draft, run_id is not None, udi))
+                channels.append(_channel(db, cid, groups.get(cid), saved, draft, run_id is not None, udi,
+                                         window=window, compare=compare))
             except (AttributeError, KeyError, ValueError, TypeError, OverflowError, StopIteration):
                 channels.append({'channel_id': cid, 'source': 'unavailable', 'streams': []})
         return jsonify(channels=channels)

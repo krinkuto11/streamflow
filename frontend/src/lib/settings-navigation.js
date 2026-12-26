@@ -46,6 +46,8 @@ export const profileFields = {
   },
   stream_checking: {
     'configure-stream_checking': 'Stream Checking / Quality Check',
+    'adaptive-options': 'Adaptive intervals / stable stream age / full checks',
+    'reliability-options': 'Reliability scoring / measurement history and playback stability',
     revive: 'Allow automatic revive', grace_period: 'Grace period',
     remove_dead_streams: 'Remove dead streams from channel', check_all_streams: 'Check all streams in channel',
     require_audio_track: 'Require an audio track', silent_audio_check_enabled: 'Detect silent audio / silence detection',

@@ -3,6 +3,7 @@ import { useInRouterContext, useNavigate, useSearchParams } from 'react-router-d
 import { useNetworkText } from '@/components/NetworkPrivacy.jsx'
 import { analyticsTab, changeFilters, runLocation } from '@/lib/analytics.js'
 import ProviderAnalytics from '@/components/analytics/ProviderAnalytics.jsx'
+import Recommendations from '@/components/analytics/Recommendations.jsx'
 import { ChannelAnalytics } from '@/components/analytics/ChannelAnalytics.jsx'
 import { Button } from '@/components/ui/button.jsx'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
@@ -89,7 +90,7 @@ function Analytics({ params, setParams, openRun }) {
           <p className="text-muted-foreground mt-1">Telemetry, health, and performance of automation jobs.</p>
         </div>
 
-        <div className="flex items-center gap-4">
+        {tab !== 'recommendations' && <div className="flex items-center gap-4">
           <Select value={days} onValueChange={value => update({ days: value })}>
             <SelectTrigger id="history-range" aria-label="Analytics date range" className="w-[180px]">
               <SelectValue placeholder="Date Range" />
@@ -100,14 +101,15 @@ function Analytics({ params, setParams, openRun }) {
               ))}
             </SelectContent>
           </Select>
-        </div>
+        </div>}
       </div>
 
       <Tabs value={tab} onValueChange={value => update({ tab: value })} className="w-full">
-        <TabsList className="grid w-full grid-cols-3 max-w-md bg-muted/50 p-1">
+        <TabsList className="grid h-auto w-full max-w-2xl grid-cols-2 bg-muted/50 p-1 sm:grid-cols-[1fr_1fr_1fr_1.5fr]">
           <TabsTrigger value="overview" className="data-[state=active]:bg-background data-[state=active]:shadow-xs transition-all">Overview</TabsTrigger>
           <TabsTrigger value="providers" className="data-[state=active]:bg-background data-[state=active]:shadow-xs transition-all">Providers</TabsTrigger>
           <TabsTrigger value="channels" className="data-[state=active]:bg-background data-[state=active]:shadow-xs transition-all">Channels</TabsTrigger>
+          <TabsTrigger value="recommendations" className="px-1 text-xs sm:text-sm">Recommendations</TabsTrigger>
         </TabsList>
 
         <TabsContent value="overview" className="mt-6 space-y-6">
@@ -171,6 +173,9 @@ function Analytics({ params, setParams, openRun }) {
         <TabsContent value="channels" className="mt-6">
           <ChannelAnalytics channels={channels} history={history} days={days}
             selected={selectedChannel} onSelect={id => update({ channel_id: id, run_id: null })} />
+        </TabsContent>
+        <TabsContent value="recommendations" className="mt-6">
+          {tab === 'recommendations' && <Recommendations />}
         </TabsContent>
       </Tabs>
     </div>
