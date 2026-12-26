@@ -1,3 +1,4 @@
+import { usePageSettingTarget } from '@/hooks/use-setting-target.js'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { NetworkText } from '@/components/NetworkPrivacy.jsx'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
@@ -326,6 +327,7 @@ export default function ShadowBlankMonitor() {
     }
   }
 
+  usePageSettingTarget(!loading && Boolean(editedConfig))
   if (loading || !editedConfig) {
     return (
       <div className="flex items-center justify-center h-64">
@@ -529,18 +531,19 @@ export default function ShadowBlankMonitor() {
 
               <div className="flex min-w-0 items-center justify-between gap-3 rounded-md border p-3">
                 <div className="min-w-0 flex-1">
-                  <Label className="text-sm font-medium">Dry Run</Label>
+                  <Label htmlFor="dry_run" className="text-sm font-medium">Dry Run</Label>
                   <p className="text-xs text-muted-foreground">Records intended switches only</p>
                 </div>
-                <Switch checked={formDryRun} onCheckedChange={(value) => updateConfigValue('dry_run', value)} />
+                <Switch id="dry_run" checked={formDryRun} onCheckedChange={(value) => updateConfigValue('dry_run', value)} />
               </div>
 
               <div className="flex min-w-0 items-center justify-between gap-3 rounded-md border p-3 md:col-span-2">
                 <div className="min-w-0 flex-1">
-                  <Label className="text-sm font-medium">Freeze Detection</Label>
+                  <Label htmlFor="freeze_detection_enabled" className="text-sm font-medium">Freeze Detection</Label>
                   <p className="text-xs text-muted-foreground">Switch when the active picture is stuck but not black</p>
                 </div>
                 <Switch
+                  id="freeze_detection_enabled"
                   checked={Boolean(editedConfig.freeze_detection_enabled)}
                   onCheckedChange={(value) => updateConfigValue('freeze_detection_enabled', value)}
                 />
@@ -548,10 +551,11 @@ export default function ShadowBlankMonitor() {
 
               <div className="flex min-w-0 items-center justify-between gap-3 rounded-md border p-3">
                 <div className="min-w-0 flex-1">
-                  <Label className="text-sm font-medium">Garbled Audio</Label>
+                  <Label htmlFor="garbled_audio_detection_enabled" className="text-sm font-medium">Garbled Audio</Label>
                   <p className="text-xs text-muted-foreground">Treat repeated audio decode errors as a media fault</p>
                 </div>
                 <Switch
+                  id="garbled_audio_detection_enabled"
                   checked={Boolean(editedConfig.garbled_audio_detection_enabled)}
                   onCheckedChange={(value) => updateConfigValue('garbled_audio_detection_enabled', value)}
                 />
@@ -559,10 +563,11 @@ export default function ShadowBlankMonitor() {
 
               <div className="flex min-w-0 items-center justify-between gap-3 rounded-md border p-3">
                 <div className="min-w-0 flex-1">
-                  <Label className="text-sm font-medium">Silent Audio</Label>
+                  <Label htmlFor="silent_audio_detection_enabled" className="text-sm font-medium">Silent Audio</Label>
                   <p className="text-xs text-muted-foreground">Treat long audio silence as a media fault</p>
                 </div>
                 <Switch
+                  id="silent_audio_detection_enabled"
                   checked={Boolean(editedConfig.silent_audio_detection_enabled)}
                   onCheckedChange={(value) => updateConfigValue('silent_audio_detection_enabled', value)}
                 />
@@ -570,10 +575,11 @@ export default function ShadowBlankMonitor() {
 
               <div className="flex min-w-0 items-center justify-between gap-3 rounded-md border p-3 md:col-span-2">
                 <div className="min-w-0 flex-1">
-                  <Label className="text-sm font-medium">Offline Image</Label>
+                  <Label htmlFor="offline_image_detection_enabled" className="text-sm font-medium">Offline Image</Label>
                   <p className="text-xs text-muted-foreground">Detect provider offline slates by reference pHash</p>
                 </div>
                 <Switch
+                  id="offline_image_detection_enabled"
                   checked={Boolean(editedConfig.offline_image_detection_enabled)}
                   onCheckedChange={(value) => updateConfigValue('offline_image_detection_enabled', value)}
                 />
@@ -585,7 +591,7 @@ export default function ShadowBlankMonitor() {
                   : ''
               }`}>
                 <div className="min-w-0 flex-1">
-                  <Label className="text-sm font-medium">Loop Detection</Label>
+                  <Label htmlFor="loop_detection_enabled" className="text-sm font-medium">Loop Detection</Label>
                   <p className="text-xs text-muted-foreground">
                     {loopDetectionEnabled && !loopSwitchGateSatisfied
                       ? 'Detects loops; switching is blocked until next-stream pre-probe is enabled'
@@ -593,6 +599,7 @@ export default function ShadowBlankMonitor() {
                   </p>
                 </div>
                 <Switch
+                  id="loop_detection_enabled"
                   checked={Boolean(editedConfig.loop_detection_enabled)}
                   onCheckedChange={(value) => updateConfigValue('loop_detection_enabled', value)}
                 />
@@ -600,13 +607,14 @@ export default function ShadowBlankMonitor() {
 
               <div className="flex min-w-0 items-center justify-between gap-3 rounded-md border p-3 md:col-span-2">
                 <div className="min-w-0 flex-1">
-                  <Label className="text-sm font-medium">Next Stream Pre-Probe</Label>
+                  <Label htmlFor="next_stream_pre_probe_enabled" className="text-sm font-medium">Next Stream Pre-Probe</Label>
                   <p className="text-xs text-muted-foreground">Validate the next candidate before switching</p>
                   <p className="mt-1 text-xs text-muted-foreground">
                     {formatShadowPreProbeStatus(lastPreProbe)}
                   </p>
                 </div>
                 <Switch
+                  id="next_stream_pre_probe_enabled"
                   checked={Boolean(editedConfig.next_stream_pre_probe_enabled)}
                   onCheckedChange={(value) => updateConfigValue('next_stream_pre_probe_enabled', value)}
                 />
@@ -618,6 +626,7 @@ export default function ShadowBlankMonitor() {
                   <p className="text-xs text-muted-foreground">After a verified switch, move the previous stream to the end of the channel in Dispatcharr. Other streams keep their order. Dry Run leaves the channel unchanged.</p>
                 </div>
                 <Switch
+                  id="demote_faulty_stream_on_switch"
                   id="demote_faulty_stream_on_switch"
                   checked={Boolean(editedConfig.demote_faulty_stream_on_switch)}
                   onCheckedChange={(value) => updateConfigValue('demote_faulty_stream_on_switch', value)}

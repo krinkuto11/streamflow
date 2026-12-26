@@ -27,7 +27,7 @@ StreamFlow configuration files:
 - `DISPATCHARR_PASS_FILE` or `DISPATCHARR_PASS`
 - `SHADOW_WATCHER_API_KEY_FILE` or `SHADOW_WATCHER_API_KEY`
 - `OPENSTREAM_API_KEY_FILE` or `OPENSTREAM_API_KEY` (the key OpenStream monitoring
-  sessions send to OpenStream's `/api`; also settable in Settings → Connection)
+  sessions send to OpenStream's `/api`; also settable in Settings → Connections)
 
 The `*_FILE` source takes precedence and fails closed if it cannot be read. API
 responses report only whether a secret is configured and never return its value.

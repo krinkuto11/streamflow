@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { saveSettingsSection } from './settings-save.js'
+import { saveSettingsChanges } from './settings-save.js'
 
 function clients() {
   return {
@@ -20,9 +20,9 @@ const values = {
 }
 
 describe('settings saves', () => {
-  it('writes only the settings shown on the scheduling tab', async () => {
+  it('can commit changes from run policy and general together without touching clean sections', async () => {
     const apis = clients()
-    expect(await saveSettingsSection('scheduling', values, apis)).toEqual({
+    expect(await saveSettingsChanges(['automation', 'scheduling'], values, apis)).toEqual({
       saved: ['automation', 'scheduling'],
       failed: [],
     })
@@ -35,7 +35,7 @@ describe('settings saves', () => {
   it('reports a partial save without claiming all settings succeeded', async () => {
     const apis = clients()
     apis.scheduling.updateConfig.mockRejectedValue(new Error('offline'))
-    expect(await saveSettingsSection('scheduling', values, apis)).toEqual({
+    expect(await saveSettingsChanges(['automation', 'scheduling'], values, apis)).toEqual({
       saved: ['automation'],
       failed: ['scheduling'],
     })
@@ -43,12 +43,12 @@ describe('settings saves', () => {
 
   it('keeps monitoring and connection saves separate', async () => {
     const apis = clients()
-    expect(await saveSettingsSection('monitoring', values, apis)).toEqual({
+    expect(await saveSettingsChanges(['monitoring'], values, apis)).toEqual({
       saved: ['monitoring'],
       failed: [],
     })
     expect(apis.connection.updateConfig).not.toHaveBeenCalled()
-    expect(await saveSettingsSection('connection', values, apis)).toEqual({
+    expect(await saveSettingsChanges(['connection'], values, apis)).toEqual({
       saved: ['connection'],
       failed: [],
     })
@@ -58,7 +58,7 @@ describe('settings saves', () => {
 
   it('saves the OpenStream key without touching the Dispatcharr connection', async () => {
     const apis = clients()
-    expect(await saveSettingsSection('openstream', values, apis)).toEqual({
+    expect(await saveSettingsChanges(['openstream'], values, apis)).toEqual({
       saved: ['openstream'],
       failed: [],
     })

@@ -157,7 +157,7 @@ describe('operatorHelpSections', () => {
     const setup = getOperatorHelpDetailTopic('setup')
     const checking = getOperatorHelpDetailTopic('automation-periods').settings
     const silence = checking.find(setting => setting.name === 'Detect silent audio')
-    expect(silence.location).toContain('Settings -> Profiles -> Edit profile -> Stream Checking')
+    expect(silence.location).toContain('Settings -> Automation -> Profiles -> Edit profile -> Stream Checking')
     expect(silence.defaultValue).toContain('Report Only')
     expect(silence.useWhen).toContain('Changelog')
     expect(silence.risk).toContain('Allow Automatic Revive')
@@ -209,11 +209,11 @@ describe('operatorHelpSections', () => {
       'Retry failed M3U providers',
       'Case Sensitive Regex Matching',
     ]))
-    expect(automation.settings.find(setting => setting.name === 'Maintenance window').location).toBe('Settings -> Scheduling tab -> Automation Run Policy -> Maintenance window/start/end')
+    expect(automation.settings.find(setting => setting.name === 'Maintenance window').location).toBe('Settings -> Run Policy -> Automation Run Policy -> Maintenance window/start/end')
     expect(automation.settings.find(setting => setting.name === 'Retry failed M3U providers').effect).toMatch(/only providers/i)
-    expect(automation.settings.find(setting => setting.name === 'Channel Visibility').location).toBe('Settings -> Profiles tab -> Edit profile -> Channel Visibility')
+    expect(automation.settings.find(setting => setting.name === 'Channel Visibility').location).toBe('Settings -> Automation -> Profiles -> Edit profile -> Channel Visibility')
     expect(automation.settings.find(setting => setting.name === 'Channel Visibility').risk).toMatch(/never deletes channels/i)
-    expect(automation.settings.find(setting => setting.name === 'Case Sensitive Regex Matching').location).toBe('Settings -> Profiles tab -> Global Automation Settings -> Case Sensitive Regex Matching')
+    expect(automation.settings.find(setting => setting.name === 'Case Sensitive Regex Matching').location).toBe('Settings -> Automation -> Profiles -> Global Automation Settings -> Case Sensitive Regex Matching')
     expect(automation.settings.find(setting => setting.name === 'Case Sensitive Regex Matching').effect).toMatch(/case-insensitive regex evaluation/i)
     const streamChecker = getOperatorHelpDetailTopic('stream-checker')
     expect(streamChecker.settings.find(setting => setting.name === 'Direct Stream Check').effect).toMatch(/without requiring that stream to be assigned to a channel/i)

@@ -243,7 +243,7 @@ playback speed.
 
 **Authentication.** OpenStream's `/api` requires a login. Stream playback
 (`/ace/getstream`) does not. Create an API key in OpenStream under
-*Settings → API Keys* and enter it in StreamFlow under *Settings → Connection →
+*Settings → API Keys* and enter it in StreamFlow under *Settings → Connections →
 OpenStream* (or set `OPENSTREAM_API_KEY` / `OPENSTREAM_API_KEY_FILE`). **Test
 Connection** checks the key against a server URL. The monitor sends the key as
 `X-API-Key` on every call, and picks up a changed key within 30 s. If OpenStream

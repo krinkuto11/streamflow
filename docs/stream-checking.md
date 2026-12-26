@@ -91,7 +91,7 @@ Quality Check (expand) -> Analyzed Streams -> Reason`.
 ## Scoring
 
 StreamFlow adds the points from each weighted dimension. Configure the
-weights at `Settings -> Profiles tab -> Edit profile -> Stream Checking -> Stream Quality Scoring`.
+weights at `Settings -> Automation -> Profiles -> Edit profile -> Stream Checking -> Stream Quality Scoring`.
 The corresponding profile object is `scoring_weights`.
 
 | Dimension | New profile in the editor | API fallback for a missing weight |
@@ -107,7 +107,7 @@ Profiles without a `scoring_weights` object use the global scoring settings.
 
 ### Audio codec bonuses
 
-Under `Settings -> Profiles tab -> Edit profile -> Stream Checking -> Stream Quality Scoring -> Audio codec bonuses`,
+Under `Settings -> Automation -> Profiles -> Edit profile -> Stream Checking -> Stream Quality Scoring -> Audio codec bonuses`,
 set a value from 0 to 1 for each preferred format. All start at zero.
 For example, set E-AC-3 to `0.05` and AC-3 to `0.02`. A stream with a base
 score of 0.80 then earns 0.85 with E-AC-3 or 0.82 with AC-3 before any
@@ -149,7 +149,7 @@ breaks a tie. Each mode compares the following fields from left to right.
 ## Filters
 
 Before scoring, streams can be discarded based on minimum thresholds. Configure
-resolution, FPS, and bitrate at `Settings -> Profiles tab -> Edit profile ->
+resolution, FPS, and bitrate at `Settings -> Automation -> Profiles -> Edit profile ->
 Stream Checking -> Minimum Quality Requirements`, and blank detection at the
 same Stream Checking step under `Check streams for blank screens`.
 
@@ -161,7 +161,7 @@ same Stream Checking step under `Check streams for blank screens`.
 | `blank_check_enabled` | Mark streams dead when most of the probe window is blank |
 | `require_audio_track` | Mark streams low quality when the probe finds video but no audio track (off by default) |
 
-In **Settings → Profiles**, edit a profile, enable the **Stream Checking**
+In **Settings → Automation → Profiles**, edit a profile, enable the **Stream Checking**
 step and select **Require an audio track**. Run a fresh check for streams
 measured before this option was available.
 
@@ -183,7 +183,7 @@ independently of the audio checks.
 
 ### Silent audio
 
-Open **Settings → Profiles → Edit profile → Stream Checking → Detect silent
+Open **Settings → Automation → Profiles → Edit profile → Stream Checking → Detect silent
 audio**. This option is off by default. Start with **Report Only** and review
 the **Silent audio** column in **Changelog** before changing the action.
 Quiet programmes and long pauses can be intentional.
@@ -220,7 +220,7 @@ clears the silence condition. A missing track does not prove recovery.
 
 ### Audio health
 
-Open **Settings → Profiles**, choose the pencil next to a profile and open
+Open **Settings → Automation → Profiles**, choose the pencil next to a profile and open
 **Stream Checking → Audio health**. This optional **Report Only** feature is
 off by default. It runs independently of **Detect silent audio** and
 **Require an audio track**. Warnings have no effect on ranking, silence
@@ -315,12 +315,12 @@ live row retains the profile that actually performed its final probe.
 
 Long loop-detection probes use the same account and profile reservations, apply the URL transformation of the profile they actually reserve, and stop without recording a clean result when manual cancellation or real-viewer preemption occurs.
 
-Enable `Check All Streams in Channel` at `Settings -> Profiles tab -> Edit
+Enable `Check All Streams in Channel` at `Settings -> Automation -> Profiles -> Edit
 profile -> Stream Checking` to check every stream on a channel. The profile key
 is `check_all_streams`; by default only the currently active (top) stream is
 checked.
 
-`Stream Limit per Channel` at `Settings -> Profiles tab -> Edit profile -> Stream
+`Stream Limit per Channel` at `Settings -> Automation -> Profiles -> Edit profile -> Stream
 Checking` caps the maximum number of streams checked per channel per run; its
 profile key is `stream_limit`.
 
@@ -332,7 +332,7 @@ Streams that fail the active profile's checks receive a score of zero. For examp
 
 With **Remove Dead Streams From Channel** off, failed streams can fill spare slots after the passing streams. The provider cap still prefers a mix of providers among passing streams. Turning removal on drops failed streams from the channel. Active-viewer protection continues to reserve streams that are in use.
 
-Under **Settings → Profiles → Edit profile → Stream Checking**, use the two controls independently.
+Under **Settings → Automation → Profiles → Edit profile → Stream Checking**, use the two controls independently.
 
 - With **Remove Dead Streams From Channel** off, a stream still assigned to the channel regains normal scoring and ranking as soon as it passes a fresh, complete check. This works with **Allow Automatic Revive** on or off. A cached result or a skipped check cannot clear its previous failure.
 - **Allow Automatic Revive** lets Stream Matching reconsider a previously failed source. When removal is on, this option also lets a new successful check clear a tracked failure. A source removed for confirmed silence needs a conclusive check with sound under the silence policy.
@@ -370,7 +370,7 @@ Edit -> Safety tab -> Connectivity Guard` or by setting:
 
 StreamFlow distinguishes between streams that are **currently in use** and streams that are idle. Currently active streams receive a longer grace period before being replaced — even if a higher-scoring stream is available — to avoid interrupting live playback. Idle streams are replaced aggressively.
 
-Enable `Respect 2h Grace Period` at `Settings -> Profiles tab -> Edit profile ->
+Enable `Respect 2h Grace Period` at `Settings -> Automation -> Profiles -> Edit profile ->
 Stream Checking` to enable the grace window for checked streams; its profile key
 is `grace_period`.
 

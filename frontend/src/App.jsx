@@ -16,6 +16,7 @@ import {
 } from '@/lib/startup-gate-state.js'
 import { createSequentialPoller } from '@/lib/sequential-poller.js'
 import { getSetupCompleteFromReadiness } from '@/lib/setup-bootstrap.js'
+import { usePageSettingTarget } from '@/hooks/use-setting-target.js'
 
 const Dashboard = lazy(() => import('@/pages/Dashboard'))
 const StreamChecker = lazy(() => import('@/pages/StreamChecker'))
@@ -29,6 +30,11 @@ const SetupWizard = lazy(() => import('@/pages/SetupWizard'))
 const AutomationProfileEditor = lazy(() => import('@/pages/AutomationProfileEditor'))
 const Scheduling = lazy(() => import('@/pages/Scheduling'))
 const StatsDashboard = lazy(() => import('@/pages/StatsDashboard'))
+
+function AnalyticsPage() {
+  usePageSettingTarget()
+  return <StatsDashboard />
+}
 const OperatorHelp = lazy(() => import('@/pages/OperatorHelp'))
 
 function PageLoading() {
@@ -244,10 +250,10 @@ function App() {
                   <Route path="/shadow-monitor" element={<ShadowBlankMonitor />} />
                   <Route path="/teamarr-preflight" element={<TeamarrPreflight />} />
                   <Route path="/channels" element={<ChannelConfiguration />} />
-                  <Route path="/settings" element={<AutomationSettings key={location.hash} connectionPage={connectionPage} />} />
+                  <Route path="/settings" element={<AutomationSettings connectionOnly={startupGateActive} />} />
                   <Route path="/automation/profiles/:profileId" element={<AutomationProfileEditor />} />
                   <Route path="/scheduling" element={<Scheduling />} />
-                  <Route path="/stats" element={<StatsDashboard />} />
+                  <Route path="/stats" element={<AnalyticsPage />} />
                   <Route path="/help" element={<OperatorHelp />} />
                   <Route path="/help/:topicId" element={<OperatorHelp />} />
                   <Route path="/changelog" element={<Changelog />} />

@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { useSettingTarget } from '@/hooks/use-setting-target.js'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
 import { Button } from '@/components/ui/button.jsx'
 import { Input } from '@/components/ui/input.jsx'
@@ -21,7 +22,7 @@ import {
     TableRow,
 } from "@/components/ui/table"
 
-export default function AutomationProfileStudio() {
+export default function AutomationProfileStudio({ destination = {} }) {
     const [profiles, setProfiles] = useState([])
     const [loading, setLoading] = useState(true)
     const [selectedProfiles, setSelectedProfiles] = useState([])
@@ -37,6 +38,7 @@ export default function AutomationProfileStudio() {
 
     const { toast } = useToast()
     const navigate = useNavigate()
+    useSettingTarget(destination.pick ? 'choose-profile' : destination.row || destination.target, !loading)
 
     useEffect(() => {
         loadData()
@@ -114,11 +116,13 @@ export default function AutomationProfileStudio() {
     }
 
     const handleEditProfile = (profileId) => {
-        navigate(`/automation/profiles/${profileId}`)
+        const anchor = destination.pick ? '#' + destination.pick : ''
+        navigate('/automation/profiles/' + encodeURIComponent(profileId) + anchor)
     }
 
     const handleDeleteProfile = async (profileId) => {
-        if (!confirm('Are you sure you want to delete this profile?')) {
+        const name = profiles.find(profile => profile.id === profileId)?.name
+        if (!confirm(`Delete profile "${name || profileId}"?`)) {
             return
         }
 
@@ -176,6 +180,16 @@ export default function AutomationProfileStudio() {
 
     return (
         <div className="space-y-6 pb-20">
+            {destination.pick && (
+                <div className="rounded-lg border border-primary/40 bg-muted/40 p-4">
+                    <Label htmlFor="choose-profile">Choose a profile for {destination.label}</Label>
+                    <select id="choose-profile" className="mt-2 block h-11 w-full rounded-md border bg-background px-3 text-sm text-foreground"
+                        value="" onChange={event => { if (event.target.value) handleEditProfile(event.target.value) }}>
+                        <option value="">{profiles.length ? 'Select a profile…' : 'Create a profile first'}</option>
+                        {profiles.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+                    </select>
+                </div>
+            )}
             <div className="flex justify-between items-center">
                 <div>
                     <h3 className="text-lg font-medium">Automation Profiles</h3>
@@ -201,15 +215,16 @@ export default function AutomationProfileStudio() {
             <Card className="mb-6">
                 <CardHeader>
                     <CardTitle>Global Automation Settings</CardTitle>
-                    <CardDescription>Configure the master switch and schedule for global automation runs.</CardDescription>
+                    <CardDescription>These two global switches save immediately.</CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-6">
                     <div className="flex items-center justify-between">
                         <div className="space-y-0.5">
-                            <Label className="text-base">Enable Regular Automation</Label>
+                            <Label htmlFor="regular-automation" className="text-base">Enable Regular Automation</Label>
                             <p className="text-sm text-muted-foreground">Master switch for all automation features</p>
                         </div>
                         <Switch
+                            id="regular-automation"
                             checked={globalSettings.regular_automation_enabled}
                             onCheckedChange={(checked) => updateGlobalSetting('regular_automation_enabled', checked)}
                         />
@@ -217,12 +232,13 @@ export default function AutomationProfileStudio() {
                     <Separator />
                     <div className="flex items-center justify-between">
                         <div className="space-y-0.5">
-                            <Label className="text-base">Case Sensitive Regex Matching</Label>
+                            <Label htmlFor="case-sensitive-regex" className="text-base">Case Sensitive Regex Matching</Label>
                             <p className="text-sm text-muted-foreground">
                                 Match channel regex patterns using exact uppercase and lowercase letters.
                             </p>
                         </div>
                         <Switch
+                            id="case-sensitive-regex"
                             checked={Boolean(regexGlobalSettings.case_sensitive)}
                             disabled={savingRegexGlobalSettings}
                             onCheckedChange={(checked) => updateRegexGlobalSetting('case_sensitive', Boolean(checked))}
@@ -253,7 +269,8 @@ export default function AutomationProfileStudio() {
                         </TableHeader>
                         <TableBody>
                             {profiles.map((profile) => (
-                                <TableRow key={profile.id} className={selectedProfiles.includes(profile.id) ? "bg-muted/50" : ""}>
+                                <TableRow key={profile.id} tabIndex={-1} id={'profile-row-' + encodeURIComponent(profile.id)}
+                                    className={selectedProfiles.includes(profile.id) ? "bg-muted/50" : ""}>
                                     <TableCell>
                                         <Checkbox
                                             disabled={profile.id === 'default'}
@@ -288,11 +305,11 @@ export default function AutomationProfileStudio() {
                                     </TableCell>
                                     <TableCell className="text-right">
                                         <div className="flex justify-end gap-1">
-                                            <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => handleEditProfile(profile.id)}>
+                                            <Button aria-label={'Edit ' + profile.name} variant="ghost" size="icon" className="h-8 w-8" onClick={() => handleEditProfile(profile.id)}>
                                                 <Pencil className="h-4 w-4" />
                                             </Button>
                                             {profile.id !== 'default' && (
-                                                <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive" onClick={() => handleDeleteProfile(profile.id)}>
+                                                <Button aria-label={'Delete ' + profile.name} variant="ghost" size="icon" className="h-8 w-8 text-destructive" onClick={() => handleDeleteProfile(profile.id)}>
                                                     <Trash2 className="h-4 w-4" />
                                                 </Button>
                                             )}
