@@ -175,7 +175,7 @@ def test_automation_duration_start_variables_are_defined_before_use():
     run_cycle = next(
         node
         for node in manager_class.body
-        if isinstance(node, ast.FunctionDef) and node.name == "run_automation_cycle"
+        if isinstance(node, ast.FunctionDef) and node.name == "_execute_automation_cycle"
     )
 
     assignments = {}
@@ -204,6 +204,7 @@ def test_automation_duration_start_variables_are_defined_before_use():
         if not any(assigned_line < line for assigned_line in assignments.get(name, []))
     ]
 
+    assert usages
     assert missing == []
 
 

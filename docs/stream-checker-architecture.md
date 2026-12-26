@@ -23,6 +23,8 @@ queue-entry tokens, batch/progress generations, and lock ordering.
 | `status.py` | Status snapshots, stale diagnostics and queue estimates |
 | `snapshots.py` | Run evidence and visibility result reporting |
 | `batch.py` | Synchronous multi-channel execution and result counts |
+| `batch_forecast.py` | Remaining work, observed pace and live capacity reasons |
+| `channel_overlap.py` | Optional sharing of initial probe slots by adjacent Full Check channels |
 | `single_channel.py` | Direct channel refresh/matching/check orchestration |
 | `single_stream.py` | Direct capacity-limited stream checks |
 | `concurrent_channel.py` | Parallel channel orchestration |
@@ -114,3 +116,62 @@ checks apply to forced Teamarr Preflight runs as well.
 Status includes `parallel_checks`, with independent progress for every active
 game. The Stream Checker page lets operators select the game to inspect.
 The existing `progress` field remains available for older consumers.
+
+## Full Check measurement and estimates
+
+**Settings → Run Policy → Automation Run Policy → Channel overlap (experimental)**
+is off by default. It allows just the next channel to join the same initial
+probe round. To return to processing one channel at a time, turn it off for
+the next run. This setting leaves the existing within-channel concurrency
+and all measurement durations intact.
+
+Both channels must use the same explicit automation profile and fit completely
+in the configured worker budget. Both need fresh assignments, distinct
+sources and independently identified provider accounts and logins with free
+finite slots. Multi-route or rewritten credentials, ambiguous URLs, monitoring
+sessions, active playback, targeted checks and scheduled grace checks keep
+the ordinary serial path. The shared scheduler still reserves every probe
+and yields to viewers. Only initial probes overlap. Retries for missing
+bitrate, loop checks, scoring, assignment writes and checkpoints stay in
+channel order. A pause drains the admitted channel or pair and releases its
+reservations. Changed source or assignment snapshots invalidate early results.
+The assignment writer checks the expected order again just before updating
+Dispatcharr. External edits between this read and the write can still race it.
+
+The `queue` section of `GET /api/stream-checker/status` exposes the following.
+
+| Field | Meaning |
+|---|---|
+| `eta_seconds`, `eta_window` | Remaining seconds and a heuristic range with `min_seconds`, `max_seconds` and `confidence`. The range is null for idle or unknown work. |
+| `wait_reasons` | Live capacity deferrals grouped into `provider_capacity`, `viewers` and `global_limit`. An empty list means no confirmed reason. |
+| `channel_overlap_enabled`, `active_channel_count` | Whether overlap is allowed for this batch and how many channels are currently in progress. |
+| `total_streams_count`, `processed_streams_count` | Assignments at synchronous batch start and the share in finished channels, including skips. A resumed batch counts only the remaining channels. |
+| `analyzed_streams_count` | Initial measurements reported by finished channels, including sources later filtered by ranking. Excludes cache hits, skips and repeat attempts. |
+
+The initial estimate uses the existing duration and timeout calculation.
+Completed channels inform an exponentially smoothed pace grouped by profile,
+stream count and targeted scope. A different workload uses the current pace
+per worker round. The checker retains up to 128 timing groups in memory for
+24 hours, separated by analysis settings, concurrency, run mode, force and
+overlap. A restart clears that history. Active waits and limited evidence
+widen the displayed range. Its confidence label describes the available
+samples and variation, without a statistical coverage guarantee.
+
+### Reproducible simulation
+
+`backend/tests/test_full_check_overlap.py` runs the real scheduler and a
+synthetic analyzer. Its virtual clock repeats four channel durations of
+30, 30, 60 and 90 seconds four times. Only the first two channels of each
+group share the same profile. The simulated serial duration is 840 seconds,
+compared with 720 seconds with overlap (14.3% shorter). Separate tests
+compare rankings, measurement settings, reservations and writes.
+
+| Serial progress | Actual remaining | Previous estimate | Smoothed estimate |
+|---|---:|---:|---:|
+| 25% | 630 s | 1440 s | 630 s |
+| 50% | 420 s | 960 s | 420 s |
+| 75% | 210 s | 480 s | 210 s |
+
+The identical repetitions explain the exact estimates. The simulation
+excludes network, metadata, stagger and write delays. Real savings depend
+on available slots, account separation, viewers and the workload mix.

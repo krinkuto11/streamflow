@@ -23,6 +23,7 @@ from typing import AbstractSet, Callable, Dict, Iterable, List, Optional, Tuple,
 import concurrent.futures
 from collections import Counter, defaultdict, deque
 from apps.automation.regex_composition import combine_regex_patterns
+from apps.automation.full_check import FullCheck, FullCheckControl, ResumeBlocked, project, with_labels
 from apps.automation.stream_matching import MatchPlan, _compile_stream_search_regex, prepare_channel
 
 # Placeholder for CHANNEL_NAME variable during regex validation
@@ -176,12 +177,13 @@ class ChangelogManager:
         try:
             from apps.telemetry.telemetry_db import save_automation_run_telemetry, save_generic_telemetry
             if action == 'automation_run':
-                save_automation_run_telemetry(action, details, subentries, timestamp)
+                return save_automation_run_telemetry(action, details, subentries, timestamp)
             else:
                 save_generic_telemetry(action, details, subentries, timestamp)
             logger.info(f"Telemetry entry added: {action}")
         except Exception as e:
             logger.error(f"Failed to process telemetry: {e}")
+            return False
     
     def _save_changelog(self):
         """Deprecated."""
@@ -335,7 +337,7 @@ class ChangelogManager:
         Args:
             run_results: Dictionary containing periods, channels, and their step results.
         """
-        self.add_entry(
+        return self.add_entry(
             action='automation_run',
             details=run_results
         )
@@ -1131,7 +1133,7 @@ class RegexChannelMatcher:
         }
 
 
-class AutomatedStreamManager:
+class AutomatedStreamManager(FullCheckControl):
     """Main automated stream management system."""
 
     M3U_REFRESH_WAIT_DEFAULTS = {
@@ -1167,6 +1169,7 @@ class AutomatedStreamManager:
     MANUAL_STOP_REQUEST_KEY = "automation_manual_stop_request"
     
     def __init__(self, config_file=None):
+        self.full_check = FullCheck()
         self._explicit_config_file = config_file is not None
         if config_file is None:
             config_file = CONFIG_DIR / "automation_config.json"
@@ -1795,13 +1798,14 @@ class AutomatedStreamManager:
                 message="No automation cycle has run yet",
             )
 
-    def _start_run_status(self, *, forced: bool = False, forced_period_id: Optional[str] = None) -> None:
+    def _start_run_status(self, *, forced: bool = False, forced_period_id: Optional[str] = None,
+                          resume=None) -> None:
         self._ensure_run_status_fields()
         self._manual_stop_requested.clear()
         self._clear_persisted_manual_stop_request()
         with self._run_status_lock:
             self._run_sequence += 1
-            run_id = f"automation-{int(time.time())}-{self._run_sequence}"
+            run_id = resume['run_id'] if resume else f"automation-{int(time.time())}-{self._run_sequence}"
             self._run_status = self._build_run_status(
                 run_id=run_id,
                 state="running",
@@ -1811,6 +1815,8 @@ class AutomatedStreamManager:
                 forced=forced,
                 forced_period_id=forced_period_id,
             )
+            if resume:
+                self._run_status["started_at"] = (datetime.now() - timedelta(seconds=resume['elapsed'])).isoformat()
             self._run_status["run_snapshot"] = self._initial_run_snapshot(
                 self._run_status,
                 forced=forced,
@@ -1871,6 +1877,7 @@ class AutomatedStreamManager:
                     "percent": max(0, min(100, int(percent or 0))),
                     "message": progress.get("message", status.get("message", "")),
                 }
+                status.update(current=current, total=total, percent=status["progress"]["percent"])
             if error is not None:
                 status["last_error"] = error
             if scheduler_retry is not None:
@@ -3163,7 +3170,7 @@ class AutomatedStreamManager:
 
         status["scheduler_retry"] = self._scheduler_retry_status()
 
-        return status
+        return self.full_check.status(status)
 
     def get_status(self) -> Dict[str, Any]:
         """Legacy status snapshot used by older API/tests."""
@@ -5543,9 +5550,10 @@ class AutomatedStreamManager:
             )
             return 0.0
     
-    def run_automation_cycle(self, forced: bool = False, forced_period_id: str = None):
+    def _execute_automation_cycle(self, forced: bool, forced_period_id, resume):
         """Run one complete automation cycle with profile support."""
-        self._start_run_status(forced=forced, forced_period_id=forced_period_id)
+        self._start_run_status(forced=forced, forced_period_id=forced_period_id, resume=resume)
+        check = self.full_check
         # Determine if this is a forced run (manual trigger)
         # forced and forced_period_id are now passed as arguments
         if forced:
@@ -5740,6 +5748,9 @@ class AutomatedStreamManager:
                 message="Loading scheduled windows and channel assignments",
             )
             udi = automation_busy_guard
+            if resume and not (udi.refresh_streams() and udi.refresh_channels()):
+                check.notice = 'Could not refresh the source inventory. Check the connection and try again.'
+                return
             channels = udi.get_channels()
             channels_by_id = {
                 int(channel.get('id')): channel
@@ -5767,12 +5778,15 @@ class AutomatedStreamManager:
                             continue
                             
                         # Check if the period is actually due
-                        if not forced and not forced_period_id and not self._is_period_due_for_cycle(p_id, period_info, period_due_cache):
+                        if resume:
+                            if str(p_id) not in resume['periods']:
+                                continue
+                        elif not forced and not forced_period_id and not self._is_period_due_for_cycle(p_id, period_info, period_due_cache):
                             continue
 
                         scheduler_retry = (
                             self._get_period_scheduler_retry(p_id)
-                            if not forced and not forced_period_id
+                            if not resume and not forced and not forced_period_id
                             else None
                         )
                         if scheduler_retry and not scheduler_retry.get("exhausted"):
@@ -5809,7 +5823,7 @@ class AutomatedStreamManager:
             active_periods = self._apply_global_catch_up_cap(
                 active_periods,
                 global_settings,
-                forced=bool(forced or forced_period_id),
+                forced=bool(resume or forced or forced_period_id),
             )
             scheduler_retry_without_refresh = bool(active_periods) and all(
                 isinstance(entry.get('scheduler_retry'), dict)
@@ -5828,6 +5842,8 @@ class AutomatedStreamManager:
                 teamarr_event_window=teamarr_event_window,
             )
 
+            if resume and not active_periods:
+                raise ResumeBlocked('The original periods are no longer assigned. Discard and start a fresh run.')
             if not active_periods:
                 logger.debug("No channels with active automation periods found. Skipping cycle.")
                 self.last_playlist_update = datetime.now()
@@ -5911,6 +5927,10 @@ class AutomatedStreamManager:
                     channel_check_all_streams[channel_id] = check_all or channel_check_all_streams.get(channel_id, False)
 
             channels_to_quality_check = list(quality_profile_ids)
+            if resume:
+                check.check_scope(active_periods, profiles)
+                scheduler_retry_without_refresh = scheduler_retry_quality_only = True
+                retry_target_stream_ids = {int(k): v for k, v in resume['targets'].items()}
             for channel_id, profile in checking_only_profiles.items():
                 matching_profiles.setdefault(channel_id, profile)
 
@@ -6365,6 +6385,9 @@ class AutomatedStreamManager:
                         connectivity_retry_stage = 'stream_matching'
                         refresh_success = False
 
+            if resume and not refresh_success:
+                check.notice = 'Connectivity could not be verified. Resume after the connection recovers.'
+                return
             if refresh_success:
                 # Optional post-refresh delay for environments where provider updates
                 # are eventually consistent. Defaults to 0 to avoid fixed latency.
@@ -6400,7 +6423,8 @@ class AutomatedStreamManager:
                     )
                     if not isinstance(val_res, dict):
                         raise RuntimeError("Stream validation returned an invalid result")
-                    validation_details = val_res.get("details", [])
+                    validation_details = ([with_labels(row, udi) for row in resume['report']['validation']]
+                                          if resume else val_res.get("details", []))
                     child_abort_message, child_abort_handled = self._handle_child_stage_abort(
                         val_res,
                         active_periods,
@@ -6440,9 +6464,11 @@ class AutomatedStreamManager:
                     )
                     if not isinstance(assign_res, dict):
                         raise RuntimeError("Stream discovery returned an invalid result")
-                    assignment_details = assign_res.get("assignment_details", [])
+                    assignment_details = ([with_labels(row, udi) for row in resume['report']['assignment']]
+                                          if resume else assign_res.get("assignment_details", []))
                     assigned_stream_ids = assign_res.get("assigned_stream_ids", {})
-                    channel_visibility_events.extend(assign_res.get("channel_visibility_events", []) or [])
+                    channel_visibility_events.extend(resume['report']['visibility'] if resume else
+                                                     assign_res.get("channel_visibility_events", []) or [])
                     child_abort_message, child_abort_handled = self._handle_child_stage_abort(
                         assign_res,
                         active_periods,
@@ -6507,6 +6533,11 @@ class AutomatedStreamManager:
                         _target_stream_ids = {}
                         from apps.stream.stream_session_manager import get_session_manager
                         monitoring_channels = get_session_manager().get_channels_in_active_sessions()
+                        if resume:
+                            if any(cid in monitoring_channels for cid in resume['channels']):
+                                check.notice = 'A channel is being monitored. Resume when monitoring has finished.'
+                                return
+                            channels_to_quality_check = resume['channels']
 
                         for ch_id in channels_to_quality_check:
                             if self._abort_run_if_manual_stop_requested(active_periods=active_periods):
@@ -6586,7 +6617,41 @@ class AutomatedStreamManager:
                         )
 
                         # Run checks synchronously and collect results
+                        if resume and not channels_to_check_sync:
+                            raise ResumeBlocked('The original selection is no longer available.')
                         if channels_to_check_sync:
+                            selected_target_stream_ids = dict(_target_stream_ids)
+                            overlap = global_settings.get('allow_channel_overlap') is True
+                            prior = {}
+                            elapsed_before = resume['elapsed'] if resume else 0
+                            if resume:
+                                prior = check.restore(udi, channels_to_check_sync)
+                                channels_to_check_sync = resume['channels']
+                                overlap = overlap and resume['overlap']
+                                report = resume['report']
+                                refresh_degraded = report['degraded']
+                                provider_refresh_failed_count = report['failed_count']
+                                failed_refresh_requests = [None] * report['failed_requests']
+                                playlists_refreshed = report['refreshed']
+                            elif not scheduler_retry_without_refresh:
+                                check.begin(
+                                    self.get_run_status(), periods=active_periods, profiles=profiles,
+                                    channels=channels_to_check_sync, targets=selected_target_stream_ids,
+                                    overlap=overlap,
+                                    report=dict(validation=project(validation_details), assignment=project(assignment_details),
+                                                visibility=project(channel_visibility_events), degraded=refresh_degraded,
+                                                failed_count=provider_refresh_failed_count,
+                                                failed_requests=len(failed_refresh_requests),
+                                                refreshed=playlists_refreshed),
+                                )
+                            remaining = [cid for cid in channels_to_check_sync if cid not in prior]
+                            callbacks = {}
+                            if check.checkpoint:
+                                def _save_channel(cid, result):
+                                    check.record(udi, cid, result, elapsed_before + (datetime.now() - start_time).total_seconds())
+
+                                callbacks.update(checkpoint_callback=_save_channel, pause_requested=check.requested.is_set)
+
                             def _quality_progress_callback(completed_count, total_count, channel_result):
                                 if self._is_manual_stop_requested():
                                     try:
@@ -6595,6 +6660,8 @@ class AutomatedStreamManager:
                                         )
                                     except Exception:
                                         pass
+                                completed_count += len(prior)
+                                total_count += len(prior)
                                 channel_name = ""
                                 if isinstance(channel_result, dict):
                                     channel_name = channel_result.get("channel_name") or ""
@@ -6613,26 +6680,29 @@ class AutomatedStreamManager:
                                 stage_label="Quality Checking",
                                 message="Running synchronous quality checks",
                                 progress={
-                                    "current": 0,
+                                    "current": len(prior),
                                     "total": len(channels_to_check_sync),
                                     "message": f"Checking {len(channels_to_check_sync)} selected channel(s)",
                                 },
                             )
-                            selected_target_stream_ids = dict(_target_stream_ids)
                             target_stream_ids = _target_stream_ids if _target_stream_ids else None
                             if self._is_manual_stop_requested():
                                 stream_checker.request_abort(
                                     "automation_manual_stop"
                                 )
-                            check_results = stream_checker.check_channels_synchronously(
-                                channel_ids=channels_to_check_sync,
+                            measured = stream_checker.check_channels_synchronously(
+                                channel_ids=remaining,
                                 force_check=forced,
                                 target_stream_ids=target_stream_ids,
                                 progress_callback=_quality_progress_callback,
                                 run_mode="automation_quality_check",
                                 channel_profile_ids=quality_profile_ids,
-                            )
+                                allow_channel_overlap=overlap, **callbacks,
+                            ) if remaining else {}
+                            check_results = {**prior, **measured}
                             if self._abort_run_if_manual_stop_requested(active_periods=active_periods):
+                                return
+                            if check.close_admission():
                                 return
                             self._update_run_progress(
                                 stage_key="quality_checking",
@@ -6689,7 +6759,13 @@ class AutomatedStreamManager:
                             ),
                             error=cycle_abort_message,
                         )
+                    except ResumeBlocked:
+                        raise
                     except Exception as e:
+                        if check.checkpoint:
+                            check.notice = 'Quality checking was interrupted. Verify the database and resume.'
+                            logger.exception('Full Check interrupted before publication')
+                            return
                         logger.error(f"✗ Failed to run quality checks: {e}")
                         cycle_failed_message = f"Quality check stage failed: {e}"
                         check_results = {}
@@ -6707,6 +6783,8 @@ class AutomatedStreamManager:
             )
             end_time = datetime.now()
             duration_sec = (end_time - start_time).total_seconds()
+            if resume:
+                duration_sec += resume['elapsed']
             duration_str = f"{int(duration_sec)}s"
             run_snapshot = copy.deepcopy((self.get_run_status() or {}).get("run_snapshot") or {})
 
@@ -6800,15 +6878,19 @@ class AutomatedStreamManager:
                 self._clear_scheduler_retries(active_periods)
             
             # Add to changelog if there's any work done
+            check.publishing()
             has_work = any(len(p['channels']) > 0 for p in run_results['periods'])
             if has_work and self.config.get("enabled_features", {}).get("changelog_tracking", True):
-                self.changelog.add_automation_run_entry(run_results)
+                if self.changelog.add_automation_run_entry(run_results) is False:
+                    check.blocked = 'Could not confirm the saved report. Review the database before discarding.'
+                    raise RuntimeError(check.blocked)
             
             self._advance_period_run_timestamps(
                 active_periods,
                 run_job_outcome,
                 manual_stop=manual_stop_abort,
             )
+            check.clear()
 
             self._update_run_status(
                 counts={
@@ -6851,6 +6933,8 @@ class AutomatedStreamManager:
                 logger.warning("Automation cycle failed")
             _cycle_did_work = True
 
+        except ResumeBlocked:
+            raise
         except Exception as exc:
             self._finish_run_status(
                 state="failed",
