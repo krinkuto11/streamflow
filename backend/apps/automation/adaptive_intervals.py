@@ -48,14 +48,20 @@ def _identity(stream, plan):
     return hashlib.sha256(json.dumps(source, sort_keys=True, default=str).encode()).hexdigest()
 
 
+def _status(row):
+    # Native probes report "OK", while ranked rows use lowercase status codes.
+    status = row.get('status')
+    return '' if status is None else str(status).strip().lower()
+
+
 def _observed(row):
-    return (row.get('status') not in ('cached', 'skipped', 'viewer_preempted')
+    return (_status(row) not in ('cached', 'skipped', 'viewer_preempted', 'preempted', 'aborted')
             and not any(row.get(k) for k in ('cached', 'from_cache', 'provider_limit_skipped',
                                              'preempted', 'skip_reason', 'aborted')))
 
 
 def _healthy(row, plan):
-    if row.get('status') not in (None, '', 'completed', 'success', 'alive', 'ok'):
+    if _status(row) not in ('', 'completed', 'success', 'alive', 'ok'):
         return False
     if any(row.get(k) for k in (
         'failed_quality_check', 'error', 'measurement_incomplete', 'bitrate_recheck_required',

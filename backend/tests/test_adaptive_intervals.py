@@ -11,6 +11,7 @@ from apps.automation.full_check import project
 from apps.database import connection
 from apps.database.models import SystemSetting
 from apps.stream import stream_checker_service
+from apps.telemetry.check_results import iter_group_results, provider_id
 from backend.tests.test_full_check_overlap import batch  # noqa: F401
 from backend.tests.test_scheduled_period_stream_assignments import period_run  # noqa: F401
 
@@ -97,6 +98,55 @@ def test_two_clean_samples_reuse_only_the_backup_and_preserve_rank(scheduled, ba
     assert current['full_at'] == prior['full_at'] < clock[0]
     assert 'https' not in json.dumps(current) and 'Feed' not in json.dumps(current)
     assert scheduled(11)[0] == [11, 12]
+
+
+def test_native_ok_and_disabled_visual_checks_reuse_only_the_shared_backup(batch, scheduled, monkeypatch):
+    # One physical stream occupies two different ranks. Native probes use "OK",
+    # and inactive detectors explicitly return ran=False and completed=False.
+    batch.channels[1]['streams'] = [11]
+    batch.channels[2]['streams'] = [22, 11]
+    batch.profile['stream_checking'].update(
+        min_resolution='0x0', min_fps=10, blank_check_enabled=False, freeze_check_enabled=False,
+    )
+    fake_probe = stream_checker_service.analyze_stream
+
+    def measure(stream_id, **params):
+        row = fake_probe(stream_id, **params)
+        row.update(status='OK', ffmpeg_exit_code=0, ffmpeg_error_detected=False,
+                   audio_stream_present=True, failed_quality_check=False, measurement_incomplete=False,
+                   visual_probe_ran=False, visual_probe_completed=False, visual_probe_incomplete=False,
+                   blank_probe_ran=False, blank_detected=False, freeze_probe_ran=False, freeze_detected=False)
+        if stream_id == 11:
+            row.update(resolution='320x192', fps=25, bitrate_kbps=1046)
+        return row
+
+    def save(items, **kwargs):
+        # Use the actual batch writer's structured metadata on the next read.
+        for item in items:
+            batch.streams[item['stream_id']]['stream_stats'].update(item['stream_stats'])
+        return len(items), 0
+
+    monkeypatch.setattr(stream_checker_service, 'analyze_stream', measure)
+    monkeypatch.setattr(stream_checker_service, 'batch_update_stream_stats', save)
+    for _ in range(2):
+        calls, result = scheduled(1, ids=(1, 2))
+        assert calls == [11, 11, 22]
+        assert [provider_id(row) for data in result.values() for row in data['checked_streams']
+                if row['stream_id'] == 11] == [1, 1]
+    stats = batch.streams[11]['stream_stats']
+    assert stats['provider_check_fingerprint'] and isinstance(stats['quality_reason_context'], dict)
+    states = history()
+    assert set(states) == {'adaptive-intervals:v1:1:8', 'adaptive-intervals:v1:2:8'}
+    assert all(state['sources']['11']['good'] == 2 for state in states.values())
+    calls, result = scheduled(1, ids=(1, 2))
+    assert calls == [11, 22]
+    assert result[1]['skipped_streams'] == []
+    assert result[2]['skipped_streams'][0]['skip_reason'] == 'adaptive_interval'
+    assert provider_id(result[2]['skipped_streams'][0]) == 1
+    assignments = [(sid, provider_id(row), tags) for row, sid, tags, _ in
+                   iter_group_results(result[2], 'checked_streams')]
+    assert len(assignments) == 2
+    assert (11, 1, ['unchecked']) in assignments
 
 
 @pytest.mark.parametrize('kwargs', [
@@ -250,6 +300,8 @@ def test_viewer_protection_and_invalidated_stats_do_not_extend_deadlines(batch, 
     {'bitrate_preserved_from_previous_measurement': True}, {'failed_quality_check': True},
     {'audio_stream_present': False}, {'ffmpeg_exit_code': 1}, {'quality_reason_detail': 'missing_bitrate'},
     {'audio_health': {'reason': 'none', 'warnings': ['left_silent']}}, {'audio_health': {'reason': 'incomplete'}},
+    {'status': 'Error'}, {'status': 'Timeout'}, {'status': 'PREEMPTED'},
+    {'visual_probe_ran': True, 'visual_probe_completed': False},
 ])
 def test_only_two_consecutive_healthy_measurements_establish_stability(bad, clock):
     plan = SimpleNamespace(params={}, thresholds={}, policy=None, matches=lambda _: True, fingerprint='current')

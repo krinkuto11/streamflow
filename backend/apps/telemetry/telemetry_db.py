@@ -89,13 +89,16 @@ def _sanitize_resolution(res_str):
         return None, None
 
 def _run_timestamp(timestamp):
-    """Keep SQL timestamps and calendar keys on the same UTC day."""
+    """Convert changelog times to the UTC used by SQL, retention and daily counters.
+
+    Both the automation log and batch start use container-local wall time.
+    astimezone interprets a naive datetime in the local zone at that instant
+    and preserves any explicit offset on an imported timestamp.
+    """
     try:
         instant = datetime.fromisoformat(timestamp)
-        if instant.tzinfo:
-            return instant.astimezone(timezone.utc).replace(tzinfo=None)
-        return instant
-    except (TypeError, ValueError):
+        return instant.astimezone(timezone.utc).replace(tzinfo=None)
+    except (TypeError, ValueError, OSError, OverflowError):
         return datetime.now(timezone.utc).replace(tzinfo=None)
 
 

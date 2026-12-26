@@ -38,6 +38,10 @@ waits and channels without a working backup use the latest eligible Full Check.
 These two checks need a readable report of at most 32 MiB. Overlapping waits
 cannot be added together to predict time saved.
 
+New checks convert container-local times to UTC before storing the report and
+its daily counters. Older reports without an offset can appear on a neighboring
+day or enter the recent history late. Existing timestamps are left unchanged.
+
 ## Preview a profile
 
 Open a profile and choose **Stream Checking → Preview scores and stream order**. Select up to 20 channels, edit the draft settings and choose **Compare scores**. The preview reuses saved measurements. It does not open streams, save settings or update assignments.

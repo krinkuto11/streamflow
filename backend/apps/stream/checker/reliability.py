@@ -50,9 +50,13 @@ def measurement(row):
             or reason in ('stream_timeout', 'error', 'zero_bitrate', 'zero_resolution',
                           'zero_resolution_dimension', 'probe_exited_early')):
         return 'outages'
+    # Disabled visual checks set both flags to False even for a complete media probe.
+    ran, completed = row.get('visual_probe_ran'), row.get('visual_probe_completed')
+    if (row.get('visual_probe_incomplete') or (ran and completed is not True)
+            or (completed is False and ran is not False)):
+        return 'unchecked'
     if (not re.fullmatch('[1-9][0-9]{0,5}x[1-9][0-9]{0,5}', str(row.get('resolution')))
-            or any(not _number(row.get(k)) or row[k] <= 0 for k in ('fps', 'bitrate_kbps'))
-            or row.get('visual_probe_completed') is False):
+            or any(not _number(row.get(k)) or row[k] <= 0 for k in ('fps', 'bitrate_kbps'))):
         return 'unchecked'
     if row.get('failed_quality_check') is True:
         return 'issues' if reason in _QUALITY_FAILURES else 'unchecked'

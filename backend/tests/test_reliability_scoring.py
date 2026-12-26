@@ -17,6 +17,7 @@ from apps.database.models import ChannelHealth, Run
 from apps.stream.checker import reliability_history as history
 from apps.stream.checker.reliability import adjust_scores, assess, measurement
 from apps.stream.checker.reliability_config import reliability_options
+from apps.stream.checker.score_inputs import project_sample
 from apps.stream.checker.score_replay import replay
 from apps.stream.playback_stability_service import PlaybackStabilityService, source_fingerprint
 from apps.udi.manager import UDIManager
@@ -119,6 +120,29 @@ def test_skips_outages_partial_old_reports_and_event_placeholders_never_count():
     assert evidence['checks'] == evidence['issues'] == 1
     assert evidence['outages'] == 3 and evidence['events'] == 2 and evidence['unchecked'] == 3
     assert assess(_sample(12), evidence, ENABLED, False)['state'] == 'insufficient'
+
+
+def test_disabled_visual_probe_preserves_fresh_and_recorded_measurements():
+    flags = dict(visual_probe_ran=False, visual_probe_completed=False, measurement_incomplete=False)
+    complete = _sample(12, status='OK', **flags)
+    with connection.get_session() as db, db.begin():
+        for age in range(1, 6):
+            group = _recorded_group(**flags)
+            samples = group['score_inputs']['samples']
+            samples[1].update(flags)
+            group['score_inputs']['samples'] = [project_sample(item) for item in samples]
+            _report(db, age=age, details=group)
+        _report(db, visual_probe_ran=True, visual_probe_completed=False)
+        _report(db, visual_probe_ran=False, visual_probe_completed=False, measurement_incomplete=True)
+    info = _evidence()
+    assert info['checks'] == info['issues'] == 5 and info['unchecked'] == 2
+    for row in (complete, project_sample(complete)):
+        assert measurement(row) == 'healthy'
+        assert assess(row, info, ENABLED, False)['score'] == 0.6
+    for extra in ({'visual_probe_ran': True}, {'visual_probe_incomplete': True}, {'measurement_incomplete': True}):
+        assert assess({**complete, **extra}, info, ENABLED, False)['state'] == 'no_measurement'
+    assert measurement(_sample(12, visual_probe_completed=False)) == 'unchecked'
+    assert measurement(_sample(12, visual_probe_ran=True, visual_probe_completed=True)) == 'healthy'
 
 
 @pytest.mark.parametrize('change', [{'pid': 9}, {'name': 'Different source'}])
