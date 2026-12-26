@@ -112,6 +112,21 @@ For eligible Full Checks, the **Dashboard** offers **Pause** and **Resume**.
 Stopping a check cancels pending work and cannot be undone. Use the search in
 **Settings** to find a profile or open **System Health** to preview a support report.
 
+## Tune checks on `dev`
+
+In **Settings**, the **profile editor** and **Stream Checker**, choose **Basic**
+for common settings and guidance or **Advanced** for all controls. The view is
+saved in this browser. Switching views keeps your draft and any active rules.
+Search results can temporarily show hidden settings.
+
+- **Analytics → Recommendations** explains what was measured, what to investigate and where to make a change. Opening a suggestion never applies it.
+- In **Settings → Automation → Profiles → Edit profile → Stream Checking**, choose **Advanced**. **Adaptive check intervals** can reuse healthy backup measurements on scheduled Full Checks. A manual Full Check bypasses adaptive intervals.
+- In the same step, open **Preview scores and stream order** and choose **Preview reliability** to compare the same draft with and without a reliability deduction. Review the evidence before enabling **Stream reliability** and saving the profile.
+
+Both rules start **off**. Existing schedules and ranking rules stay in effect.
+See [profile options](docs/automation.md#optional-check-policies-on-dev) and
+[how to read recommendations](docs/CHECK_RESULTS.md#review-recommendations).
+
 ## Documentation
 
 | Guide | Contents |

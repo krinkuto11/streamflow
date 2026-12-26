@@ -25,6 +25,19 @@ Open **Analytics → Providers**. Select one or two accounts and choose a period
 
 The overview uses compact counters from new checks for up to 30 UTC days. Existing reports can be inspected separately while retained. Check the observed days, measured and skipped counts and the sample size for each detector. An untested detector has no rate. A measured zero is a valid result.
 
+## Review recommendations
+
+On `dev`, open **Analytics → Recommendations**. Review the observation window,
+sample size and threshold on each card. A lack of usable evidence is shown
+separately. Follow the link to inspect the setting, then decide whether to edit
+and save it. **Refresh recommendations** only reads stored data.
+
+The page uses seven UTC calendar days. It checks for recurring provider
+failures, frequent blank video, long checks and overlapping schedules. Capacity
+waits and channels without a working backup use the latest eligible Full Check.
+These two checks need a readable report of at most 32 MiB. Overlapping waits
+cannot be added together to predict time saved.
+
 ## Preview a profile
 
 Open a profile and choose **Stream Checking → Preview scores and stream order**. Select up to 20 channels, edit the draft settings and choose **Compare scores**. The preview reuses saved measurements. It does not open streams, save settings or update assignments.

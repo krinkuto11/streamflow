@@ -7,7 +7,7 @@ import { Label } from '@/components/ui/label.jsx'
 import { ConnectionCheck } from './SettingsFeedback.jsx'
 import { SettingField } from './SettingsFields.jsx'
 
-export default function Connections({ draft, edit, tests, dirty }) {
+export default function Connections({ draft, edit, tests, dirty, basic }) {
   const { connection: dispatcharrConfig, openstream: openstreamConfig } = draft
   const handleDispatcharrConfigChange = (field, value) => edit('connection', { [field]: value })
   const handleOpenstreamConfigChange = (field, value) => edit('openstream', { [field]: value })
@@ -105,7 +105,7 @@ export default function Connections({ draft, edit, tests, dirty }) {
             />
           </div>
         )}
-          <details className="rounded-lg border p-3">
+            <details className="rounded-lg border p-3" hidden={basic}>
             <summary className="cursor-pointer text-sm font-medium">Advanced stream fetch settings</summary>
             <div className="mt-4 grid gap-4 sm:grid-cols-2">
               <SettingField id="stream-fetch-page-size" label="Stream fetch page size" defaultValue={1000}

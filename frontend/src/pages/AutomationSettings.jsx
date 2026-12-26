@@ -11,6 +11,7 @@ import PlaylistRefreshProtection from '@/components/PlaylistRefreshProtection.js
 import SystemHealth from '@/components/SystemHealth.jsx'
 import Connections from '@/components/Automation/Connections.jsx'
 import SettingsSearch from '@/components/Automation/SettingsSearch.jsx'
+import { SettingsView, guidance, useSettingsView } from '@/components/Automation/SettingsView.jsx'
 import { RefreshIntervals, RunPolicy, SettingField } from '@/components/Automation/SettingsFields.jsx'
 import { SaveFeedback, SettingsSaveBar } from '@/components/Automation/SettingsFeedback.jsx'
 import { useSettingsDraft } from '@/hooks/use-settings-draft.js'
@@ -23,6 +24,7 @@ export default function AutomationSettings({ connectionOnly = false }) {
   const navigate = useNavigate()
   const destination = settingsLocation(hash)
   const { tab, pane, target } = destination
+  const view = useSettingsView(target || destination.pick)
   const state = useSettingsDraft()
   const { draft, edit, unavailable, loading, saving, feedback, dirty, loadMissing } = state
   const profileTab = tab === 'automation' && pane === 'profiles'
@@ -43,6 +45,7 @@ export default function AutomationSettings({ connectionOnly = false }) {
       </div>
       {!connectionOnly && <SettingsSearch />}
     </div>
+    <SettingsView view={view} disabled={saving}>{guidance[tab]}</SettingsView>
     {unavailable.length > 0 && (
       <Alert variant="destructive" className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
@@ -63,7 +66,7 @@ export default function AutomationSettings({ connectionOnly = false }) {
       </TabsList>
       <fieldset disabled={saving} className="min-w-0">
         <TabsContent value="general" className="space-y-4">
-          {draft.scheduling && <RefreshIntervals data={draft.scheduling} edit={edit} />}
+          {draft.scheduling && <RefreshIntervals data={draft.scheduling} edit={edit} basic={view.basic} />}
           <Link to="/scheduling" className="flex items-center gap-4 rounded-lg border p-4 hover:bg-muted">
             <CalendarClock className="h-5 w-5 shrink-0 text-muted-foreground" aria-hidden="true" />
             <span className="flex-1"><strong>EPG event scheduling</strong>
@@ -73,7 +76,7 @@ export default function AutomationSettings({ connectionOnly = false }) {
           </Link>
         </TabsContent>
         <TabsContent value="connection" className="space-y-4">
-          <Connections draft={draft} edit={edit} tests={state.tests} dirty={dirty} />
+          <Connections draft={draft} edit={edit} tests={state.tests} dirty={dirty} basic={view.basic} />
         </TabsContent>
         <TabsContent value="automation">
           <Tabs value={pane} onValueChange={selectTab} activationMode="manual">
@@ -86,7 +89,7 @@ export default function AutomationSettings({ connectionOnly = false }) {
           </Tabs>
         </TabsContent>
         <TabsContent value="run-policy" className="space-y-4">
-          {draft.automation && <RunPolicy data={draft.automation} edit={edit} />}
+          {draft.automation && <RunPolicy data={draft.automation} edit={edit} basic={view.basic} />}
           <div id="playlist-protection" tabIndex={-1}><PlaylistRefreshProtection /></div>
         </TabsContent>
         <TabsContent value="monitoring" className="space-y-4">
@@ -99,7 +102,7 @@ export default function AutomationSettings({ connectionOnly = false }) {
                 onChange={value => edit('monitoring', { review_duration: value })} />
             </CardContent>
           </Card>}
-          {draft.playback && <PlaybackStabilitySettings config={draft.playback} revision={state.playbackRevision}
+          {draft.playback && <PlaybackStabilitySettings config={draft.playback} revision={state.playbackRevision} basic={view.basic}
             onChange={values => edit('playback', values)} />}
         </TabsContent>
       </fieldset>

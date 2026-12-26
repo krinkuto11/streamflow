@@ -20,6 +20,7 @@ const REASON_LABELS = {
   active_viewer_protected: 'Active viewer protection',
   stream_in_use: 'Active viewer protection',
   grace_period: 'Grace period',
+  adaptive_interval: 'Stable source · adaptive interval',
   shadow_watcher_capacity: 'Shadow watcher using provider capacity',
   provider_usage_unavailable: 'Provider usage unavailable',
   active_viewers: 'Active viewer protection',

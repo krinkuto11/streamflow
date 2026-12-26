@@ -64,6 +64,7 @@ const PAGINATION_MAX_VISIBLE_PAGES = 5
 
 import { useLocation } from 'react-router-dom'
 import { useSettingTarget } from '@/hooks/use-setting-target.js'
+import { SettingsView, useSettingsView } from '@/components/Automation/SettingsView.jsx'
 import { checkerFields, findSection } from '@/lib/settings-navigation.js'
 
 export default function StreamChecker() {
@@ -80,6 +81,7 @@ export default function StreamChecker() {
   const configEditing = draft !== null
   const target = useLocation().hash.slice(1)
   const linkedTab = findSection(checkerFields, target)
+  const settingsView = useSettingsView(linkedTab && target)
   useSettingTarget(linkedTab && target, !loading && !statusLoading && Boolean(config), 'checker-configuration')
   const editedConfig = draft ?? config
   const cancelConfigEdit = () => dispatchConfig({ type: 'cancel' })
@@ -1107,8 +1109,10 @@ export default function StreamChecker() {
         <CardContent className="space-y-6">
           {config && (
             <>
-              {/* Pipeline Mode - Read Only */}
-              <div className="space-y-2">
+              <SettingsView view={settingsView} disabled={actionLoading === 'save-config'}>
+                Start with a 30-second sample. Keep the connectivity guard on to avoid acting on a network outage.
+              </SettingsView>
+              <div className="space-y-2" hidden={settingsView.basic}>
                 <Label>Pipeline Mode</Label>
                 <div className="text-sm bg-muted p-3 rounded-md">
                   <span className="font-medium">{config.pipeline_mode}</span>
@@ -1163,7 +1167,7 @@ export default function StreamChecker() {
                       </p>
                     </div>
 
-                    <div className="space-y-2">
+                    <div className="space-y-2" hidden={settingsView.basic}>
                       <Label htmlFor="stream_startup_buffer">Stream Startup Buffer (seconds)</Label>
                       <Input
                         id="stream_startup_buffer"
@@ -1195,7 +1199,7 @@ export default function StreamChecker() {
                       </p>
                     </div>
 
-                    <div className="space-y-2">
+                    <div className="space-y-2" hidden={settingsView.basic}>
                       <Label htmlFor="retry_delay">Retry Delay (seconds)</Label>
                       <Input
                         id="retry_delay"
@@ -1226,7 +1230,7 @@ export default function StreamChecker() {
                       />
                     </div>
 
-                    <div className="space-y-2">
+                    <div className="space-y-2" hidden={settingsView.basic}>
                       <Label htmlFor="max_loop_duration">Loop Probe Duration (seconds)</Label>
                       <Input
                         id="max_loop_duration"
@@ -1242,7 +1246,7 @@ export default function StreamChecker() {
                       </p>
                     </div>
 
-                    <div className="space-y-2 md:col-span-2">
+                    <div className="space-y-2 md:col-span-2" hidden={settingsView.basic}>
                       <Label htmlFor="user_agent">FFmpeg/FFprobe User Agent</Label>
                       <Input
                         id="user_agent"
@@ -1273,7 +1277,7 @@ export default function StreamChecker() {
                         />
                       </div>
 
-                      <div className="grid gap-4 md:grid-cols-3">
+                      <div className="grid gap-4 md:grid-cols-3" hidden={settingsView.basic}>
                         <div className="space-y-2">
                           <Label htmlFor="hardware_acceleration_mode">Mode</Label>
                           <Select
@@ -1501,13 +1505,13 @@ export default function StreamChecker() {
                     </p>
                   </div>
 
-                  <div className="space-y-2">
+                  <div className="space-y-2" hidden={settingsView.basic}>
                     <Label htmlFor="stagger_delay">Stagger Delay (seconds)</Label>
                     <Input
                       id="stagger_delay"
                       type="number"
                       step="0.1"
-                      value={editedConfig?.concurrent_streams?.stagger_delay || 1.0}
+                      value={editedConfig?.concurrent_streams?.stagger_delay ?? 1.0}
                       onChange={(e) => updateConfigValue('concurrent_streams.stagger_delay', parseFloat(e.target.value))}
                       disabled={!configEditing || !editedConfig?.concurrent_streams?.enabled}
                       min={0}
@@ -1518,7 +1522,7 @@ export default function StreamChecker() {
                     </p>
                   </div>
 
-                  <div className="space-y-2">
+                  <div className="space-y-2" hidden={settingsView.basic}>
                     <Label htmlFor="provider_wait_timeout">Provider Wait Timeout (seconds)</Label>
                     <Input
                       id="provider_wait_timeout"
@@ -1553,7 +1557,7 @@ export default function StreamChecker() {
                     />
                   </div>
 
-                  <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+                  <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4" hidden={settingsView.basic}>
                     <div className="space-y-2">
                       <Label htmlFor="connectivity_guard_timeout">Connectivity Timeout (seconds)</Label>
                       <Input

@@ -161,6 +161,52 @@ Priority modes:
 - `equal`: resolution and score only; playlist rank is ignored.
 - `quality`: score only; playlist rank and resolution tier are ignored.
 
+### Optional check policies on dev
+
+Open **Settings → Automation → Profiles**, edit a profile and choose
+**Advanced → Stream Checking**. Both policies are off until enabled and saved.
+Basic uses the same profile. A link from search can reveal Advanced for this visit.
+
+**Adaptive check intervals** requires **Check All Streams in Channel**. On a
+regular scheduled Full Check a backup with two healthy measurements can reuse
+its last result. The first eligible source, new or changed sources and problem
+sources stay on the ordinary schedule. The optional two-hour grace period
+still applies until a deadline is due. Reusing an observation never renews it.
+
+- **Maximum age for stable sources** defaults to 12 hours (3–72).
+- **Complete check interval** defaults to 24 hours (6–168) and must be at least as long as the maximum age.
+
+The next eligible scheduled check picks up due measurements. The policy does
+not start extra jobs or override viewer protection or capacity limits. Manual
+Full Checks bypass the adaptive rule. Targeted checks keep their own behavior.
+
+**Stream reliability** can reduce a score based on measured defects. Use
+**Open score preview**, select channels and choose **Preview reliability** to
+compare the draft with this rule off and on. Leave the switch off to experiment.
+The history covers up to 64 Full Check and batch reports in the last seven days.
+The default minimum is five usable measurements (5–30). Below that minimum
+the score stays unchanged. Skips, suspected outages and possible event
+placeholders are excluded. A quality failure needs healthy measurements from
+the same account to count against a source.
+
+The maximum deduction defaults to 10% (0–25%). For example, two defects in
+ten checks reduce a score of 1.00 to 0.98 with the default weight and no playback
+data. If at least 600 seconds and 60 playback samples are available, playback
+and check history contribute equally. If Playback Stability already contributes
+to the quality score, this rule uses check history alone.
+
+API clients can supply these optional fields inside `stream_checking`.
+Weights are fractions. Send the entire interval object when changing it.
+
+```json
+{
+  "adaptive_intervals": {"enabled": false, "stable_hours": 12, "full_hours": 24},
+  "reliability_enabled": false,
+  "reliability_min_checks": 5,
+  "reliability_weight": 0.1
+}
+```
+
 ### `scoring_weights`
 
 Controls how quality dimensions are weighted when scoring streams. Values should sum to 1.0.
