@@ -2,6 +2,8 @@ import { Link } from 'react-router-dom'
 import { ArrowUpRight, RefreshCw } from 'lucide-react'
 import { ChannelDetailsLink } from '@/components/channel-details/ChannelDetailsLink.jsx'
 import { Button } from '@/components/ui/button.jsx'
+import { ResultCard } from '@/components/ResultCard.jsx'
+import { useCompactView } from '@/hooks/use-compact-view.js'
 import { useTelemetryRequest } from '@/hooks/use-telemetry-request.js'
 import { runLocation } from '@/lib/analytics.js'
 import { api } from '@/services/api.js'
@@ -56,7 +58,7 @@ const capacityTopics = {
 const backupReasons = {
   single: 'One source selected', failed_alternatives: 'All alternatives failed', no_working: 'All selected sources failed',
 }
-const linkClass = 'inline-flex min-h-10 items-center gap-1 font-medium text-primary underline underline-offset-4'
+const linkClass = 'inline-flex min-h-10 max-w-full items-center gap-1 font-medium text-primary underline underline-offset-4 focus-visible:outline-ring max-md:min-h-11'
 
 export async function fetchRecommendations(signal) {
   const { data } = await api.get('/analytics/recommendations', { signal })
@@ -71,7 +73,7 @@ export async function fetchRecommendations(signal) {
 function Examples({ item }) {
   if (item.kind === 'capacity' || !item.examples.length) return null
   return <details className="rounded-md border px-3" open={item.examples.length <= 3}>
-    <summary className="cursor-pointer py-2 font-medium">Affected {
+    <summary className="cursor-pointer py-2 font-medium focus-visible:outline-ring max-md:min-h-11">Affected {
       { failed: 'accounts', blank: 'accounts', schedules: 'periods', backup: 'channels', duration: 'checks' }[item.kind]
     } ({item.matches})</summary>
     {item.examples.length < item.matches && <p>Showing the first {item.examples.length} results.</p>}
@@ -100,31 +102,41 @@ function Examples({ item }) {
   </details>
 }
 
-function Recommendation({ item }) {
+function Recommendation({ item, compact }) {
   const limit = item.examples[0]?.limit
   const topic = item.kind === 'capacity' && Object.hasOwn(capacityTopics, limit)
     ? capacityTopics[limit] : topics[item.kind]
   const state = outcomes[item.status]
-  return <article className="flex min-w-0 flex-col gap-3 rounded-xl border bg-card p-4 text-sm wrap-anywhere">
-    <header className="flex flex-wrap items-center justify-between gap-2">
-      <h3 className="text-base font-semibold">{topics[item.kind].title}</h3>
-      <span className={'rounded-md border px-2 py-1 text-xs font-medium ' + state.style}>{state.label}</span>
-    </header>
-    <p>{item.sample}</p>
+  const status = <span className={'rounded-md border px-2 py-1 text-xs font-medium ' + state.style}>{state.label}</span>
+  const actions = <>
+    <Link className={linkClass} to={topic.to}>
+      {topic.label}<ArrowUpRight aria-hidden="true" className="size-4 shrink-0" />
+    </Link>
+    {item.run_id && <Link className={linkClass} to={runLocation(item.run_id)}>Run #{item.run_id}</Link>}
+  </>
+  const details = <>
     <p className="text-muted-foreground"><strong>Threshold</strong> · {item.threshold}</p>
     {item.status === 'review' && <p className="rounded-md bg-muted p-3">{topic.review}</p>}
     {item.status === 'insufficient' && <p className="text-muted-foreground">{topic.missing}</p>}
     <Examples item={item} />
+  </>
+  if (compact) return <ResultCard title={topics[item.kind].title} status={status} reason={item.sample}
+    actions={actions} summary="Review criteria">{details}</ResultCard>
+  return <article className="flex min-w-0 flex-col gap-3 rounded-xl border bg-card p-4 text-sm wrap-anywhere">
+    <header className="flex flex-wrap items-center justify-between gap-2">
+      <h3 className="text-base font-semibold">{topics[item.kind].title}</h3>
+      {status}
+    </header>
+    <p>{item.sample}</p>
+    {details}
     <footer className="mt-auto flex flex-wrap items-center justify-between gap-x-3 border-t pt-1">
-      <Link className={linkClass} to={topic.to}>
-        {topic.label}<ArrowUpRight aria-hidden="true" className="size-4 shrink-0" />
-      </Link>
-      {item.run_id && <Link className={linkClass} to={runLocation(item.run_id)}>Run #{item.run_id}</Link>}
+      {actions}
     </footer>
   </article>
 }
 
 export function RecommendationList({ data }) {
+  const compact = useCompactView()
   const reviews = data.items.filter(item => item.status === 'review')
   const remaining = data.items.filter(item => item.status !== 'review')
   const missing = remaining.filter(item => item.status === 'insufficient').length
@@ -140,7 +152,7 @@ export function RecommendationList({ data }) {
         Wait reasons and channel selections are unavailable.</p>}
     </div>
     <div className="grid gap-4 lg:grid-cols-2">
-      {[...reviews, ...remaining].map(item => <Recommendation key={item.kind} item={item} />)}
+      {[...reviews, ...remaining].map(item => <Recommendation key={item.kind} item={item} compact={compact} />)}
     </div>
   </>
 }
@@ -150,7 +162,7 @@ export default function Recommendations() {
   return <section aria-label="Recommendations" className="space-y-4">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h2 className="text-xl font-semibold">Recommendations</h2>
-      <Button variant="outline" onClick={retry} disabled={loading}>
+      <Button className="max-md:min-h-11 max-md:max-w-full max-md:whitespace-normal" variant="outline" onClick={retry} disabled={loading}>
         <RefreshCw className="mr-2 size-4" aria-hidden="true" />{failed ? 'Try again' : 'Refresh recommendations'}
       </Button>
     </div>

@@ -3,15 +3,15 @@ import { useNavigate } from 'react-router-dom'
 import { useSettingTarget } from '@/hooks/use-setting-target.js'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
 import { Button } from '@/components/ui/button.jsx'
-import { Input } from '@/components/ui/input.jsx'
+import { ResultCard } from '@/components/ResultCard.jsx'
+import { useCompactView } from '@/hooks/use-compact-view.js'
 import { Label } from '@/components/ui/label.jsx'
 import { Switch } from '@/components/ui/switch.jsx'
 import { Badge } from '@/components/ui/badge.jsx'
 import { Separator } from '@/components/ui/separator.jsx'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Loader2, Plus, Pencil, Trash2, Copy } from 'lucide-react'
 import { ProfileComparison } from './ProfileTools.jsx'
-import { automationAPI, m3uAPI, regexAPI } from '@/services/api.js'
+import { automationAPI, regexAPI } from '@/services/api.js'
 import { Checkbox } from '@/components/ui/checkbox.jsx'
 import { useToast } from '@/hooks/use-toast.js'
 import {
@@ -23,7 +23,48 @@ import {
     TableRow,
 } from "@/components/ui/table"
 
+export function ProfileCards({ profiles, selected, deleting, toggleAll, toggle, edit, duplicate, remove }) {
+    const selectable = profiles.filter(profile => profile.id !== 'default').length
+    return <div className="space-y-3">
+        {selectable > 0 && <label className="flex min-h-11 items-center gap-3 text-sm">
+            <Checkbox disabled={deleting} checked={selected.length === selectable || (selected.length ? 'indeterminate' : false)}
+                onCheckedChange={toggleAll} />
+            Select all deletable profiles
+        </label>}
+        {profiles.map(profile => {
+            const checking = profile.stream_checking
+            const protectedProfile = profile.id === 'default'
+            return <ResultCard key={profile.id} id={'profile-row-' + encodeURIComponent(profile.id)}
+                title={profile.name} status={<Badge variant={checking?.enabled ? 'default' : 'secondary'}>
+                    Checking {checking?.enabled ? 'on' : 'off'}
+                </Badge>}
+                reason={<>
+                    Playlist updates {profile.m3u_update?.enabled ? 'on' : 'off'} · Matching {profile.stream_matching?.enabled ? 'on' : 'off'}
+                    {!protectedProfile && <label className="flex min-h-11 items-center gap-3">
+                        <Checkbox disabled={deleting} checked={selected.includes(profile.id)}
+                            onCheckedChange={() => toggle(profile.id)} aria-label={'Select ' + profile.name + ' for bulk deletion'} />
+                        Select for bulk deletion
+                    </label>}
+                </>}
+                actions={<>
+                    <Button size="sm" aria-label={'Edit ' + profile.name} onClick={() => edit(profile.id)}>Edit</Button>
+                    <Button size="sm" variant="outline" aria-label={'Duplicate ' + profile.name}
+                        onClick={() => duplicate(profile.id)}>Duplicate</Button>
+                    {!protectedProfile && <Button size="sm" variant="outline" className="text-destructive" disabled={deleting}
+                        aria-label={'Delete ' + profile.name} onClick={() => remove(profile.id)}>Delete</Button>}
+                </>}>
+                <p>Profile #{profile.id}{profile.description && ' · ' + profile.description}</p>
+                <p>Minimum resolution {checking?.min_resolution || 'Any'} · Minimum bitrate {checking?.min_bitrate ? checking.min_bitrate + ' kbps' : 'Any'}</p>
+            </ResultCard>
+        })}
+    </div>
+}
+
 export default function AutomationProfileStudio({ destination = {} }) {
+    const compact = useCompactView()
+    const [failed, setFailed] = useState(false)
+    const [deleting, setDeleting] = useState(false)
+    const [savingGlobal, setSavingGlobal] = useState(false)
     const [profiles, setProfiles] = useState([])
     const [loading, setLoading] = useState(true)
     const [selectedProfiles, setSelectedProfiles] = useState([])
@@ -48,13 +89,15 @@ export default function AutomationProfileStudio({ destination = {} }) {
     const loadData = async () => {
         try {
             setLoading(true)
-            const [profilesResponse, m3uResponse, globalSettingsResponse, regexSettingsResponse] = await Promise.all([
+            setFailed(false)
+            const [profilesResponse, globalSettingsResponse, regexSettingsResponse] = await Promise.all([
                 automationAPI.getProfiles(),
-                m3uAPI.getAccounts(),
                 automationAPI.getGlobalSettings(),
                 regexAPI.getGlobalSettings()
             ])
-            setProfiles(Object.values(profilesResponse.data))
+            const available = Object.values(profilesResponse.data)
+            setProfiles(available)
+            setSelectedProfiles(ids => ids.filter(id => available.some(profile => profile.id === id)))
             setGlobalSettings(globalSettingsResponse.data || {
                 regular_automation_enabled: false,
                 playlist_update_interval_minutes: { type: 'interval', value: 5 }
@@ -65,6 +108,7 @@ export default function AutomationProfileStudio({ destination = {} }) {
                 ...(regexSettingsResponse.data || {})
             })
         } catch (err) {
+            setFailed(true)
             console.error('Failed to load profiles:', err)
             toast({
                 title: "Error",
@@ -82,6 +126,7 @@ export default function AutomationProfileStudio({ destination = {} }) {
 
     const updateGlobalSetting = async (key, value) => {
         try {
+            setSavingGlobal(true)
             const newSettings = { ...globalSettings, [key]: value }
             setGlobalSettings(newSettings)
             await automationAPI.updateGlobalSettings({ [key]: value })
@@ -90,6 +135,8 @@ export default function AutomationProfileStudio({ destination = {} }) {
             console.error('Error updating global settings:', error)
             loadData()
             toast({ variant: "destructive", title: "Error", description: "Failed to update settings" })
+        } finally {
+            setSavingGlobal(false)
         }
     }
 
@@ -121,35 +168,45 @@ export default function AutomationProfileStudio({ destination = {} }) {
         navigate('/automation/profiles/' + encodeURIComponent(profileId) + anchor)
     }
 
+    const duplicateProfile = profileId => navigate('/automation/profiles/new?copy=' + encodeURIComponent(profileId))
+
     const handleDeleteProfile = async (profileId) => {
+        if (deleting || profileId === 'default') return
         const name = profiles.find(profile => profile.id === profileId)?.name
-        if (!confirm(`Delete profile "${name || profileId}"?`)) {
+        if (!confirm(`Delete profile "${name || profileId}" and its assignments? This cannot be undone.`)) {
             return
         }
 
         try {
+            setDeleting(true)
             await automationAPI.deleteProfile(profileId)
             toast({ title: "Success", description: "Profile deleted successfully" })
             loadData()
         } catch (err) {
             toast({ title: "Error", description: "Failed to delete profile", variant: "destructive" })
+        } finally {
+            setDeleting(false)
         }
     }
 
     const handleBulkDelete = async () => {
-        if (selectedProfiles.length === 0) return
+        if (deleting || selectedProfiles.length === 0) return
 
-        if (!confirm(`Are you sure you want to delete ${selectedProfiles.length} profiles?`)) {
+        const count = selectedProfiles.length
+        if (!confirm(`Delete ${count} selected ${count === 1 ? 'profile and its' : 'profiles and their'} assignments? This cannot be undone.`)) {
             return
         }
 
         try {
+            setDeleting(true)
             await automationAPI.bulkDeleteProfiles(selectedProfiles)
             toast({ title: "Success", description: `${selectedProfiles.length} profiles deleted successfully` })
             setSelectedProfiles([])
             loadData()
         } catch (err) {
             toast({ title: "Error", description: "Failed to delete profiles", variant: "destructive" })
+        } finally {
+            setDeleting(false)
         }
     }
 
@@ -173,11 +230,16 @@ export default function AutomationProfileStudio({ destination = {} }) {
 
     if (loading) {
         return (
-            <div className="flex justify-center p-8">
-                <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
+            <div className="flex justify-center gap-2 p-8" role="status">
+                <Loader2 aria-hidden className="h-5 w-5 motion-safe:animate-spin" /> Loading profiles…
             </div>
         )
     }
+
+    if (failed) return <div role="alert" className="space-y-3">
+        <p>Could not load automation profiles and settings.</p>
+        <Button className="min-h-11" onClick={loadData}>Try again</Button>
+    </div>
 
     return (
         <div className="space-y-6 pb-20">
@@ -200,12 +262,12 @@ export default function AutomationProfileStudio({ destination = {} }) {
                 </div>
                 <div className="flex flex-wrap gap-2">
                     {selectedProfiles.length > 0 && (
-                        <Button variant="destructive" onClick={handleBulkDelete}>
+                        <Button className="max-md:min-h-11" variant="destructive" disabled={deleting} onClick={handleBulkDelete}>
                             <Trash2 className="mr-2 h-4 w-4" />
                             Delete ({selectedProfiles.length})
                         </Button>
                     )}
-                    <Button onClick={handleCreateProfile}>
+                    <Button className="max-md:min-h-11" onClick={handleCreateProfile}>
                         <Plus className="mr-2 h-4 w-4" />
                         Create Profile
                     </Button>
@@ -228,6 +290,7 @@ export default function AutomationProfileStudio({ destination = {} }) {
                         </div>
                         <Switch
                             id="regular-automation"
+                            disabled={savingGlobal}
                             checked={globalSettings.regular_automation_enabled}
                             onCheckedChange={(checked) => updateGlobalSetting('regular_automation_enabled', checked)}
                         />
@@ -250,7 +313,10 @@ export default function AutomationProfileStudio({ destination = {} }) {
                 </CardContent>
             </Card>
 
-            <Card>
+            {profiles.length === 0 ? <p role="status">No automation profiles configured.</p> : compact ?
+                <ProfileCards profiles={profiles} selected={selectedProfiles} deleting={deleting}
+                    toggleAll={toggleAllSelection} toggle={toggleProfileSelection} edit={handleEditProfile}
+                    duplicate={duplicateProfile} remove={handleDeleteProfile} /> : <Card>
                 <CardContent className="p-0">
                     <Table>
                         <TableHeader>
@@ -258,6 +324,7 @@ export default function AutomationProfileStudio({ destination = {} }) {
                                 <TableHead className="w-[40px]">
                                     <Checkbox
                                         aria-label="Select all deletable profiles"
+                                        disabled={deleting || !profiles.some(p => p.id !== 'default')}
                                         checked={selectedProfiles.length > 0 && selectedProfiles.length === profiles.filter(p => p.id !== 'default').length}
                                         onCheckedChange={toggleAllSelection}
                                     />
@@ -278,7 +345,7 @@ export default function AutomationProfileStudio({ destination = {} }) {
                                     <TableCell>
                                         <Checkbox
                                             aria-label={'Select ' + profile.name}
-                                            disabled={profile.id === 'default'}
+                                            disabled={deleting || profile.id === 'default'}
                                             checked={selectedProfiles.includes(profile.id)}
                                             onCheckedChange={() => toggleProfileSelection(profile.id)}
                                         />
@@ -290,7 +357,7 @@ export default function AutomationProfileStudio({ destination = {} }) {
                                             <Button size="sm" variant="outline" aria-label={'Edit ' + profile.name}
                                                 onClick={() => handleEditProfile(profile.id)}>Edit</Button>
                                             <Button size="sm" variant="outline" aria-label={'Duplicate ' + profile.name}
-                                                onClick={() => navigate('/automation/profiles/new?copy=' + encodeURIComponent(profile.id))}>Duplicate</Button>
+                                                onClick={() => duplicateProfile(profile.id)}>Duplicate</Button>
                                         </div>
                                     </TableCell>
                                     <TableCell className="text-center">
@@ -316,15 +383,15 @@ export default function AutomationProfileStudio({ destination = {} }) {
                                     </TableCell>
                                     <TableCell className="text-right">
                                         <div className="flex justify-end gap-1">
-                                            <Button aria-label={'Edit ' + profile.name} variant="ghost" size="icon" className="hidden xl:inline-flex" onClick={() => handleEditProfile(profile.id)}>
+                                            <Button aria-label={'Edit ' + profile.name} title="Edit profile" variant="ghost" size="icon" className="hidden xl:inline-flex" onClick={() => handleEditProfile(profile.id)}>
                                                 <Pencil className="h-4 w-4" />
                                             </Button>
                                             <Button aria-label={'Duplicate ' + profile.name} title="Duplicate profile" variant="ghost" size="icon"
-                                                className="hidden xl:inline-flex" onClick={() => navigate('/automation/profiles/new?copy=' + encodeURIComponent(profile.id))}>
+                                                className="hidden xl:inline-flex" onClick={() => duplicateProfile(profile.id)}>
                                                 <Copy className="h-4 w-4" />
                                             </Button>
                                             {profile.id !== 'default' && (
-                                                <Button aria-label={'Delete ' + profile.name} variant="ghost" size="icon" className="h-8 w-8 text-destructive" onClick={() => handleDeleteProfile(profile.id)}>
+                                                <Button aria-label={'Delete ' + profile.name} title="Delete profile" variant="ghost" size="icon" disabled={deleting} className="text-destructive" onClick={() => handleDeleteProfile(profile.id)}>
                                                     <Trash2 className="h-4 w-4" />
                                                 </Button>
                                             )}
@@ -335,7 +402,7 @@ export default function AutomationProfileStudio({ destination = {} }) {
                         </TableBody>
                     </Table>
                 </CardContent>
-            </Card>
+            </Card>}
         </div>
     )
 }

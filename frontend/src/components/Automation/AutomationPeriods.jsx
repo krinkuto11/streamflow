@@ -5,19 +5,73 @@ import { Input } from '@/components/ui/input.jsx'
 import { Label } from '@/components/ui/label.jsx'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog.jsx'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog.jsx'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select.jsx'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs.jsx'
 import { Badge } from '@/components/ui/badge.jsx'
 import { Switch } from '@/components/ui/switch.jsx'
 import { useToast } from '@/hooks/use-toast.js'
 import { automationAPI } from '@/services/api.js'
 import { AlertTriangle, Plus, Trash2, Edit2, Clock, Calendar, Loader2 } from 'lucide-react'
-
 import { useSettingTarget } from '@/hooks/use-setting-target.js'
+import { ResultCard } from '@/components/ResultCard.jsx'
+import { useCompactView } from '@/hooks/use-compact-view.js'
+
+const formatSchedule = (schedule) => {
+  if (!schedule) return 'Not configured'
+  if (schedule.type === 'interval') {
+    return `Every ${schedule.value} minutes`
+  } else if (schedule.type === 'cron') {
+    return `Cron: ${schedule.value}`
+  }
+  return 'Unknown'
+}
+
+const formatSkipTime = (value) => {
+  if (!value) return ''
+  const parsed = new Date(value)
+  if (Number.isNaN(parsed.getTime())) return ''
+  return parsed.toLocaleString([], {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit'
+  })
+}
+
+const formatLastSkip = (skip) => {
+  if (!skip) return ''
+  const time = formatSkipTime(skip.skipped_at)
+  const reason = skip.message || 'Automatic run skipped'
+  return time ? `${reason} (${time})` : reason
+}
+
+function PeriodStatus({ period }) {
+  if (period.enabled === false) return <Badge variant="secondary">Disabled</Badge>
+  if (!period.channel_count) return <Badge variant="outline">No assigned channels</Badge>
+  return <Badge className="bg-green-700 text-white">Enabled</Badge>
+}
+
+export function PeriodCard({ period, edit, remove }) {
+  return <ResultCard title={period.name} status={<PeriodStatus period={period} />}
+    reason={<>
+      <p>{formatSchedule(period.schedule)} · {period.channel_count || 0} channel{period.channel_count !== 1 ? 's' : ''}</p>
+      {period.last_skip && <p className="mt-1 text-amber-800 dark:text-amber-300">Last skip · {formatLastSkip(period.last_skip)}</p>}
+    </>}
+    actions={<>
+      <Button size="sm" aria-label={'Edit ' + period.name} onClick={() => edit(period)}>Edit</Button>
+      <Button size="sm" variant="outline" className="text-destructive" aria-label={'Delete ' + period.name}
+        onClick={() => remove(period)}>Delete</Button>
+    </>}>
+    <p>Period #{period.id} · Priority {period.priority || 0}</p>
+    <p>Startup catch-up {period.catch_up_missed_runs ? 'on' : 'off'}</p>
+    <p>Missed-run grace {Number(period.missed_run_grace_minutes) > 0 ? period.missed_run_grace_minutes + ' min' : 'off'}</p>
+  </ResultCard>
+}
 
 export default function AutomationPeriods({ destination = {} }) {
+  const compact = useCompactView()
+  const [failed, setFailed] = useState(false)
   const [periods, setPeriods] = useState([])
-  const [profiles, setProfiles] = useState([])
+  const [dialogError, setDialogError] = useState('')
   const [loading, setLoading] = useState(true)
   const [editDialogOpen, setEditDialogOpen] = useState(false)
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false)
@@ -36,13 +90,11 @@ export default function AutomationPeriods({ destination = {} }) {
   const loadData = async () => {
     try {
       setLoading(true)
-      const [periodsResponse, profilesResponse] = await Promise.all([
-        automationAPI.getPeriods(),
-        automationAPI.getProfiles()
-      ])
+      setFailed(false)
+      const periodsResponse = await automationAPI.getPeriods()
       setPeriods(periodsResponse.data)
-      setProfiles(profilesResponse.data)
     } catch (err) {
+      setFailed(true)
       console.error('Failed to load automation periods:', err)
       toast({
         title: "Error",
@@ -55,6 +107,7 @@ export default function AutomationPeriods({ destination = {} }) {
   }
 
   const handleCreate = () => {
+    setDialogError('')
     setCurrentPeriod({
       name: '',
       schedule: { type: 'interval', value: 60 },
@@ -66,28 +119,23 @@ export default function AutomationPeriods({ destination = {} }) {
   }
 
   const handleEdit = (period) => {
+    setDialogError('')
     setCurrentPeriod({ ...period })
     setEditDialogOpen(true)
   }
 
   const handleSave = async () => {
+    if (saving) return
+    setDialogError('')
     if (!currentPeriod.name.trim()) {
-      toast({
-        title: "Validation Error",
-        description: "Period name is required",
-        variant: "destructive"
-      })
+      setDialogError('Period name is required.')
       return
     }
 
     if (currentPeriod.schedule?.type === 'cron') {
       const cronRegex = /^(\*|([0-5]?\d)(-[0-5]?\d)?(,\d+)*(\/\d+)?) (\*|([01]?\d|2[0-3])(-[01]?\d|2[0-3])?(,\d+)*(\/\d+)?) (\*|(0?[1-9]|[12]\d|3[01])(-(0?[1-9]|[12]\d|3[01]))?(,\d+)*(\/\d+)?) (\*|([1-9]|1[012])(-([1-9]|1[012]))?(,\d+)*(\/\d+)?) (\*|([0-6])(-[0-6])?(,\d+)*(\/\d+)?)$/;
       if (!cronRegex.test(currentPeriod.schedule.value)) {
-        toast({
-          title: "Validation Error",
-          description: "Invalid cron expression format (must be 5 fields)",
-          variant: "destructive"
-        })
+        setDialogError('Invalid cron expression format (must be 5 fields).')
         return
       }
     }
@@ -113,22 +161,23 @@ export default function AutomationPeriods({ destination = {} }) {
       loadData()
     } catch (err) {
       console.error('Failed to save period:', err)
-      toast({
-        title: "Error",
-        description: err.response?.data?.error || "Failed to save period",
-        variant: "destructive"
-      })
+      setDialogError(err.response?.data?.error || 'Failed to save period.')
     } finally {
       setSaving(false)
     }
   }
 
   const handleDelete = (period) => {
+    setDialogError('')
     setPeriodToDelete(period)
     setDeleteDialogOpen(true)
   }
 
-  const confirmDelete = async () => {
+  const confirmDelete = async event => {
+    event.preventDefault()
+    if (saving) return
+    setDialogError('')
+    setSaving(true)
     try {
       await automationAPI.deletePeriod(periodToDelete.id)
       toast({
@@ -139,55 +188,24 @@ export default function AutomationPeriods({ destination = {} }) {
       loadData()
     } catch (err) {
       console.error('Failed to delete period:', err)
-      toast({
-        title: "Error",
-        description: "Failed to delete period",
-        variant: "destructive"
-      })
+      setDialogError('Failed to delete period. Try again.')
+    } finally {
+      setSaving(false)
     }
-  }
-
-  const getProfileName = (profileId) => {
-    const profile = profiles.find(p => p.id === profileId)
-    return profile ? profile.name : 'Unknown Profile'
-  }
-
-  const formatSchedule = (schedule) => {
-    if (!schedule) return 'Not configured'
-    if (schedule.type === 'interval') {
-      return `Every ${schedule.value} minutes`
-    } else if (schedule.type === 'cron') {
-      return `Cron: ${schedule.value}`
-    }
-    return 'Unknown'
-  }
-
-  const formatSkipTime = (value) => {
-    if (!value) return ''
-    const parsed = new Date(value)
-    if (Number.isNaN(parsed.getTime())) return ''
-    return parsed.toLocaleString([], {
-      month: 'short',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit'
-    })
-  }
-
-  const formatLastSkip = (skip) => {
-    if (!skip) return ''
-    const time = formatSkipTime(skip.skipped_at)
-    const reason = skip.message || 'Automatic run skipped'
-    return time ? `${reason} (${time})` : reason
   }
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center min-h-[400px]">
-        <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
+      <div role="status" className="flex items-center justify-center gap-2 p-8">
+        <Loader2 aria-hidden className="size-5 motion-safe:animate-spin" /> Loading periods…
       </div>
     )
   }
+
+  if (failed) return <div role="alert" className="space-y-3">
+    <p>Could not load automation periods.</p>
+    <Button className="min-h-11" onClick={loadData}>Try again</Button>
+  </div>
 
   return (
     <div className="space-y-6">
@@ -198,54 +216,47 @@ export default function AutomationPeriods({ destination = {} }) {
       )}
       <Card>
         <CardHeader>
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-3 max-md:flex-col max-md:items-start">
             <div>
               <CardTitle>Automation Periods</CardTitle>
               <CardDescription>
                 Create and manage automation periods with different schedules. Profiles are assigned per-channel.
               </CardDescription>
             </div>
-            <Button onClick={handleCreate}>
+            <Button className="max-md:min-h-11" onClick={handleCreate}>
               <Plus className="h-4 w-4 mr-2" />
               Create Period
             </Button>
           </div>
         </CardHeader>
-        <CardContent>
+        <CardContent className="max-md:px-3">
           {periods.length === 0 ? (
             <div className="text-center py-12 text-muted-foreground">
               <Calendar className="h-12 w-12 mx-auto mb-4 opacity-50" />
               <p className="text-lg mb-2">No automation periods configured</p>
               <p className="text-sm mb-4">Create your first automation period to get started</p>
-              <Button onClick={handleCreate} variant="outline">
+              <Button className="max-md:min-h-11" onClick={handleCreate} variant="outline">
                 <Plus className="h-4 w-4 mr-2" />
                 Create Period
               </Button>
             </div>
           ) : (
             <div className="space-y-4">
-              {periods.map((period) => (
+              {periods.map((period) => compact ?
+                <PeriodCard key={period.id} period={period} edit={handleEdit} remove={handleDelete} /> : (
                 <div
                   key={period.id}
                   className="flex items-center justify-between p-4 border rounded-lg hover:bg-accent/50 transition-colors"
                 >
-                  <div className="flex-1 space-y-1">
-                    <div className="flex items-center gap-2">
+                  <div className="min-w-0 flex-1 space-y-1 wrap-anywhere">
+                    <div className="flex flex-wrap items-center gap-2">
                       <h3 className="font-semibold">{period.name}</h3>
                       <Badge variant="secondary">
                         {period.channel_count || 0} channel{period.channel_count !== 1 ? 's' : ''}
                       </Badge>
-                      {period.channel_count > 0 ? (
-                        <Badge className="bg-green-600 hover:bg-green-700 text-white">
-                          Enabled
-                        </Badge>
-                      ) : (
-                        <Badge variant="outline" className="text-muted-foreground">
-                          Disabled
-                        </Badge>
-                      )}
+                      <PeriodStatus period={period} />
                     </div>
-                    <div className="flex items-center gap-4 text-sm text-muted-foreground mt-2">
+                    <div className="flex flex-wrap items-center gap-4 text-sm text-muted-foreground mt-2">
                       <div className="flex items-center gap-1">
                         <Clock className="h-4 w-4" />
                         {formatSchedule(period.schedule)}
@@ -276,6 +287,7 @@ export default function AutomationPeriods({ destination = {} }) {
                       variant="ghost"
                       size="sm"
                       aria-label={'Edit ' + period.name}
+                      title="Edit period"
                       onClick={() => handleEdit(period)}
                     >
                       <Edit2 className="h-4 w-4" />
@@ -284,6 +296,7 @@ export default function AutomationPeriods({ destination = {} }) {
                       variant="ghost"
                       size="sm"
                       aria-label={'Delete ' + period.name}
+                      title="Delete period"
                       onClick={() => handleDelete(period)}
                     >
                       <Trash2 className="h-4 w-4 text-destructive" />
@@ -297,8 +310,8 @@ export default function AutomationPeriods({ destination = {} }) {
       </Card>
 
       {/* Edit/Create Dialog */}
-      <Dialog open={editDialogOpen} onOpenChange={setEditDialogOpen}>
-        <DialogContent className="max-w-2xl">
+      <Dialog open={editDialogOpen} onOpenChange={open => { if (!saving) setEditDialogOpen(open) }}>
+        <DialogContent className="max-h-[90dvh] max-w-2xl overflow-y-auto max-md:p-4 max-md:[&_input]:min-h-11">
           <DialogHeader>
             <DialogTitle>
               {currentPeriod?.id ? 'Edit Automation Period' : 'Create Automation Period'}
@@ -334,14 +347,15 @@ export default function AutomationPeriods({ destination = {} }) {
                     })
                   }}
                 >
-                  <TabsList className="grid w-full grid-cols-2">
-                    <TabsTrigger value="interval">Interval (Minutes)</TabsTrigger>
-                    <TabsTrigger value="cron">Cron Expression</TabsTrigger>
+                  <TabsList className="grid w-full grid-cols-2 max-md:h-auto" aria-label="Schedule type">
+                    <TabsTrigger className="max-md:min-h-11 max-md:px-1 max-md:whitespace-normal" value="interval">Interval (Minutes)</TabsTrigger>
+                    <TabsTrigger className="max-md:min-h-11 max-md:px-1 max-md:whitespace-normal" value="cron">Cron Expression</TabsTrigger>
                   </TabsList>
 
                   <TabsContent value="interval" className="space-y-2">
                     <div className="flex items-center gap-2">
                       <Input
+                        aria-label="Interval in minutes"
                         type="number"
                         min="1"
                         max="1440"
@@ -361,6 +375,7 @@ export default function AutomationPeriods({ destination = {} }) {
 
                   <TabsContent value="cron" className="space-y-2">
                     <Input
+                      aria-label="Cron expression"
                       placeholder="*/60 * * * *"
                       value={currentPeriod.schedule?.type === 'cron' ? currentPeriod.schedule.value : ''}
                       onChange={(e) => setCurrentPeriod({
@@ -437,21 +452,21 @@ export default function AutomationPeriods({ destination = {} }) {
             </div>
           )}
 
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setEditDialogOpen(false)}>
+          {dialogError && <p role="alert" className="text-sm text-destructive wrap-anywhere">{dialogError}</p>}
+          <DialogFooter className="gap-2 max-md:[&_button]:min-h-11">
+            <Button variant="outline" disabled={saving} onClick={() => setEditDialogOpen(false)}>
               Cancel
             </Button>
             <Button onClick={handleSave} disabled={saving}>
-              {saving && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
-              {currentPeriod?.id ? 'Update' : 'Create'}
+              {saving ? 'Saving…' : currentPeriod?.id ? 'Update' : 'Create'}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
       {/* Delete Confirmation Dialog */}
-      <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
-        <AlertDialogContent>
+      <AlertDialog open={deleteDialogOpen} onOpenChange={open => { if (!saving) setDeleteDialogOpen(open) }}>
+        <AlertDialogContent className="max-h-[90dvh] overflow-y-auto wrap-anywhere">
           <AlertDialogHeader>
             <AlertDialogTitle>Delete Automation Period</AlertDialogTitle>
             <AlertDialogDescription>
@@ -460,10 +475,11 @@ export default function AutomationPeriods({ destination = {} }) {
               This action cannot be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={confirmDelete} className="bg-destructive text-destructive-foreground hover:bg-destructive/90">
-              Delete
+          {dialogError && <p role="alert" className="text-sm text-destructive">{dialogError}</p>}
+          <AlertDialogFooter className="max-md:[&_button]:min-h-11">
+            <AlertDialogCancel disabled={saving}>Cancel</AlertDialogCancel>
+            <AlertDialogAction disabled={saving} onClick={confirmDelete} className="bg-destructive text-destructive-foreground hover:bg-destructive/90">
+              {saving ? 'Deleting…' : 'Delete'}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

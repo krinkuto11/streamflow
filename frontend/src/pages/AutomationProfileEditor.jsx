@@ -18,10 +18,11 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert.jsx'
 import { Badge } from '@/components/ui/badge.jsx'
 import { Separator } from '@/components/ui/separator.jsx'
 import { Checkbox } from '@/components/ui/checkbox.jsx'
-import { Loader2, ArrowLeft, Save, AlertCircle, ArrowUp, ArrowDown, GripVertical } from 'lucide-react'
+import { Loader2, ArrowLeft, Save, AlertCircle } from 'lucide-react'
 import { profileSections, ProfileSections } from '@/components/Automation/ProfileSections.jsx'
 import { RunActions, validateRunActions, runActionStatus } from '@/components/Automation/RunActions.jsx'
-import { ProfileImpact } from '@/components/Automation/ProfileTools.jsx'
+import { PlaylistPriority, ProfileImpact } from '@/components/Automation/ProfileTools.jsx'
+import { NetworkText } from '@/components/NetworkPrivacy.jsx'
 import { ScorePreview } from '@/components/Automation/ScorePreview.jsx'
 import { ActivePolicies, existingChannelChecks, profilePayload, SettingsView, useSettingsView } from '@/components/Automation/SettingsView.jsx'
 import { AdaptiveIntervals, intervalError } from '@/components/Automation/AdaptiveIntervals.jsx'
@@ -32,9 +33,6 @@ import { AudioCodecScoring } from '@/components/AudioCodecScoring.jsx'
 import { PlaybackStabilityScoring } from '@/components/PlaybackStability.jsx'
 import { useToast } from '@/hooks/use-toast.js'
 import { cn } from '@/lib/utils'
-import { DndContext, closestCenter, KeyboardSensor, PointerSensor, useSensor, useSensors } from '@dnd-kit/core'
-import { arrayMove, SortableContext, sortableKeyboardCoordinates, verticalListSortingStrategy, useSortable } from '@dnd-kit/sortable'
-import { CSS } from '@dnd-kit/utilities'
 
 const DEFAULT_PROFILE = {
     name: '',
@@ -299,12 +297,15 @@ export default function AutomationProfileEditor() {
     }
 
     if (!loading && !profile) {
-        return <Button onClick={loadData} variant="outline">Retry loading profile</Button>
+        return <div role="alert" className="space-y-3">
+            <p>Could not load this automation profile.</p>
+            <Button className="min-h-11" onClick={loadData} variant="outline">Retry loading profile</Button>
+        </div>
     }
     if (loading) {
         return (
-            <div className="flex justify-center items-center h-[60vh]">
-                <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
+            <div role="status" className="flex justify-center items-center gap-2 h-[60vh]">
+                <Loader2 aria-hidden className="size-5 motion-safe:animate-spin" /> Loading profile…
             </div>
         )
     }
@@ -356,10 +357,10 @@ export default function AutomationProfileEditor() {
     const playlistRankActive = ['absolute', 'same_resolution', 'playlist_score', 'score_playlist'].includes(streamPriorityMode)
 
     return (
-        <div className="max-w-4xl mx-auto space-y-8">
+        <div className="max-w-4xl mx-auto min-w-0 space-y-8 max-md:space-y-5 max-md:[&_input]:min-h-11 max-md:[&_select]:min-h-11 max-md:[&_button[role=combobox]]:min-h-11">
             <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex min-w-0 items-center gap-4 wrap-anywhere">
-                    <Button variant="ghost" size="icon" aria-label="Return to profiles" onClick={() => navigate(returnTo)}>
+                    <Button variant="ghost" size="icon" className="max-md:size-11" aria-label="Return to profiles" disabled={saving} onClick={() => navigate(returnTo)}>
                         <ArrowLeft className="h-5 w-5" />
                     </Button>
                     <div>
@@ -369,7 +370,7 @@ export default function AutomationProfileEditor() {
                         <p className="text-muted-foreground">{dirty ? 'Unsaved changes' : 'Configure how automation behaves for assigned channels.'}</p>
                     </div>
                 </div>
-                <Button onClick={handleSave} disabled={saving} className="min-w-[120px]">
+                <Button onClick={handleSave} disabled={saving} className="min-w-[120px] max-md:min-h-11">
                     {saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
                     Save Changes
                 </Button>
@@ -437,7 +438,7 @@ export default function AutomationProfileEditor() {
                         </div>}
                     </div>
                 </CardHeader>
-                <CardContent className="space-y-6">
+                <CardContent className="min-w-0 space-y-6 wrap-anywhere max-md:px-3">
                     {activeStep === 'run_actions' && <RunActions value={profile.run_actions}
                         onChange={value => updateProfile('run_actions', value)} profileId={profileId} />}
                     {/* Step 1: Playlist Updating */}
@@ -478,7 +479,9 @@ export default function AutomationProfileEditor() {
                                                         }
                                                     }}
                                                 />
-                                                <Label htmlFor={`m3u-${account.id}`} className="flex-1 cursor-pointer font-medium">{account.name}</Label>
+                                                <Label htmlFor={`m3u-${account.id}`} className="min-w-0 flex-1 cursor-pointer font-medium wrap-anywhere max-md:py-2">
+                                                    <NetworkText interactive={false}>{account.name}</NetworkText> · ID {account.id}
+                                                </Label>
                                             </div>
                                         ))}
                                     </div>
@@ -713,14 +716,14 @@ export default function AutomationProfileEditor() {
 
                                             <div className="space-y-2">
                                                 <Label id="minimum-quality" tabIndex={-1}>Minimum Quality Requirements</Label>
-                                                <div className="grid grid-cols-2 gap-4">
+                                                <div className="grid gap-4 sm:grid-cols-2">
                                                     <div className="space-y-2">
-                                                        <Label className="text-xs">Resolution</Label>
+                                                        <Label htmlFor="min_resolution" className="text-xs">Resolution</Label>
                                                         <Select
                                                             value={profile.stream_checking.min_resolution}
                                                             onValueChange={(val) => updateProfile('stream_checking.min_resolution', val)}
                                                         >
-                                                            <SelectTrigger><SelectValue /></SelectTrigger>
+                                                            <SelectTrigger id="min_resolution"><SelectValue /></SelectTrigger>
                                                             <SelectContent>
                                                                 <SelectItem value="any">Any</SelectItem>
                                                                 <SelectItem value="720p">720p+</SelectItem>
@@ -730,16 +733,18 @@ export default function AutomationProfileEditor() {
                                                         </Select>
                                                     </div>
                                                     <div className="space-y-2">
-                                                        <Label className="text-xs">FPS</Label>
+                                                        <Label htmlFor="min_fps" className="text-xs">FPS</Label>
                                                         <Input
+                                                            id="min_fps"
                                                             type="number"
                                                             value={profile.stream_checking.min_fps}
                                                             onChange={(e) => updateProfile('stream_checking.min_fps', parseInt(e.target.value) || 0)}
                                                         />
                                                     </div>
                                                     <div className="space-y-2">
-                                                        <Label className="text-xs">Bitrate (kbps)</Label>
+                                                        <Label htmlFor="min_bitrate" className="text-xs">Bitrate (kbps)</Label>
                                                         <Input
+                                                            id="min_bitrate"
                                                             type="number"
                                                             value={profile.stream_checking.min_bitrate}
                                                             onChange={(e) => updateProfile('stream_checking.min_bitrate', parseInt(e.target.value) || 0)}
@@ -753,12 +758,12 @@ export default function AutomationProfileEditor() {
                                         <div hidden={view.basic} className="space-y-4">
                                             <Label className="font-semibold block border-b pb-2">M3U Priority Settings</Label>
                                             <div className="space-y-2">
-                                                <Label className="text-xs">Priority Mode</Label>
+                                                <Label htmlFor="m3u_priority_mode" className="text-xs">Priority Mode</Label>
                                                 <Select
                                                     value={streamPriorityMode}
                                                     onValueChange={(val) => updateProfile('stream_checking.m3u_priority_mode', val)}
                                                 >
-                                                    <SelectTrigger><SelectValue /></SelectTrigger>
+                                                    <SelectTrigger id="m3u_priority_mode"><SelectValue /></SelectTrigger>
                                                     <SelectContent>
                                                         <SelectItem value="absolute">Playlist Priority → Resolution → Score</SelectItem>
                                                         <SelectItem value="playlist_score">Playlist Priority → Score</SelectItem>
@@ -776,58 +781,8 @@ export default function AutomationProfileEditor() {
                                             </div>
                                             <div className={cn('space-y-2', !playlistRankActive && 'opacity-60')}>
                                                 <Label className="text-xs">Playlist Priority Rank</Label>
-                                                <div className="border rounded-md divide-y overflow-hidden bg-background">
-                                                    {(() => {
-                                                        const allAvailableIds = m3uAccounts.map(a => a.id)
-                                                        const pOrder = profile.stream_checking.m3u_priority || []
-                                                        const sortedIds = [...new Set([...pOrder, ...allAvailableIds])]
-                                                            .filter(id => allAvailableIds.includes(id))
-                                                        return sortedIds.map((id, idx) => {
-                                                            const acct = m3uAccounts.find(a => a.id === id)
-                                                            return (
-                                                                <div
-                                                                    key={id}
-                                                                    className="flex items-center justify-between p-2 text-sm group"
-                                                                    aria-disabled={!playlistRankActive}
-                                                                >
-                                                                    <span className="truncate max-w-[150px]"><span className="text-muted-foreground mr-1">#{idx + 1}</span> {acct?.name}</span>
-                                                                    <div className="flex gap-0.5">
-                                                                        <Button
-                                                                            variant="ghost"
-                                                                            size="icon"
-                                                                            className="h-6 w-6"
-                                                                            disabled={!playlistRankActive || idx === 0}
-                                                                            onClick={() => {
-                                                                                const newOrder = [...sortedIds]
-                                                                                const temp = newOrder[idx]
-                                                                                newOrder[idx] = newOrder[idx - 1]
-                                                                                newOrder[idx - 1] = temp
-                                                                                updateProfile('stream_checking.m3u_priority', newOrder)
-                                                                            }}
-                                                                        >
-                                                                            <ArrowUp className="h-3 w-3" />
-                                                                        </Button>
-                                                                        <Button
-                                                                            variant="ghost"
-                                                                            size="icon"
-                                                                            className="h-6 w-6"
-                                                                            disabled={!playlistRankActive || idx === sortedIds.length - 1}
-                                                                            onClick={() => {
-                                                                                const newOrder = [...sortedIds]
-                                                                                const temp = newOrder[idx]
-                                                                                newOrder[idx] = newOrder[idx + 1]
-                                                                                newOrder[idx + 1] = temp
-                                                                                updateProfile('stream_checking.m3u_priority', newOrder)
-                                                                            }}
-                                                                        >
-                                                                            <ArrowDown className="h-3 w-3" />
-                                                                        </Button>
-                                                                    </div>
-                                                                </div>
-                                                            )
-                                                        })
-                                                    })()}
-                                                </div>
+                                                <PlaylistPriority accounts={m3uAccounts} order={profile.stream_checking.m3u_priority}
+                                                    enabled={playlistRankActive} onChange={order => updateProfile('stream_checking.m3u_priority', order)} />
                                             </div>
                                         </div>
                                     </div>
@@ -1027,8 +982,8 @@ export default function AutomationProfileEditor() {
                 </CardContent>
             </Card>
 
-            <div className="flex justify-end gap-3 pt-4 border-t">
-                <Button variant="outline" onClick={() => navigate(returnTo)}>Cancel</Button>
+            <div className="flex flex-wrap justify-end gap-3 pt-4 border-t max-md:[&_button]:min-h-11">
+                <Button variant="outline" disabled={saving} onClick={() => navigate(returnTo)}>Cancel</Button>
                 <Button onClick={handleSave} disabled={saving}>
                     {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                     {profileId === 'new' ? 'Create Profile' : 'Save Changes'}

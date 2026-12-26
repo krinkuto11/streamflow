@@ -95,7 +95,7 @@ function Decision({ row, result, stream }) {
     </p>
     {row.failed ? <p>Quality check failed. The checker awards zero.</p> : trace.contributions && !row.missing.length &&
       result.status !== 'mismatch' && <>
-      <table className="w-full text-right tabular-nums">
+      <table className="w-full text-right tabular-nums max-md:table-fixed max-md:wrap-anywhere">
         <caption className="sr-only">Quality score for stream #{stream.stream_id}</caption>
         <thead><tr><th className="text-left">Metric</th><th>Weight</th><th>Points</th></tr></thead>
         <tbody>{Object.entries(trace.contributions).map(([field, value]) => <tr key={field}>
@@ -182,7 +182,7 @@ export function ScoreReport({ channel, preview = false, saved = false }) {
         const old = before?.rows.find(row => row.stream_id === sid)
         const next = after?.rows.find(row => row.stream_id === sid)
         return <details key={sid} className="py-2">
-          <summary className="cursor-pointer">
+          <summary className="cursor-pointer focus-visible:outline-ring max-md:min-h-11">
             <span className="font-medium"><NetworkText interactive={false}>{stream.name || 'Source'}</NetworkText> (#{sid})</span>
             {stream.account_id && <span> · Account #{stream.account_id}</span>}
             <span className="mt-1 flex flex-wrap gap-x-4 text-xs tabular-nums">
