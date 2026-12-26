@@ -9,7 +9,8 @@ import { Switch } from '@/components/ui/switch.jsx'
 import { Badge } from '@/components/ui/badge.jsx'
 import { Separator } from '@/components/ui/separator.jsx'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { Loader2, Plus, Pencil, Trash2, AlertCircle, Check, X, ArrowUp, ArrowDown } from 'lucide-react'
+import { Loader2, Plus, Pencil, Trash2, Copy } from 'lucide-react'
+import { ProfileComparison } from './ProfileTools.jsx'
 import { automationAPI, m3uAPI, regexAPI } from '@/services/api.js'
 import { Checkbox } from '@/components/ui/checkbox.jsx'
 import { useToast } from '@/hooks/use-toast.js'
@@ -190,14 +191,14 @@ export default function AutomationProfileStudio({ destination = {} }) {
                     </select>
                 </div>
             )}
-            <div className="flex justify-between items-center">
+            <div className="flex flex-wrap justify-between items-center gap-3">
                 <div>
                     <h3 className="text-lg font-medium">Automation Profiles</h3>
                     <p className="text-sm text-muted-foreground">
                         Create profiles to define how channels are automated (matching, checking, etc.)
                     </p>
                 </div>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                     {selectedProfiles.length > 0 && (
                         <Button variant="destructive" onClick={handleBulkDelete}>
                             <Trash2 className="mr-2 h-4 w-4" />
@@ -210,6 +211,8 @@ export default function AutomationProfileStudio({ destination = {} }) {
                     </Button>
                 </div>
             </div>
+
+            <ProfileComparison profiles={profiles} />
 
             {/* Global Settings Card */}
             <Card className="mb-6">
@@ -254,6 +257,7 @@ export default function AutomationProfileStudio({ destination = {} }) {
                             <TableRow>
                                 <TableHead className="w-[40px]">
                                     <Checkbox
+                                        aria-label="Select all deletable profiles"
                                         checked={selectedProfiles.length > 0 && selectedProfiles.length === profiles.filter(p => p.id !== 'default').length}
                                         onCheckedChange={toggleAllSelection}
                                     />
@@ -273,6 +277,7 @@ export default function AutomationProfileStudio({ destination = {} }) {
                                     className={selectedProfiles.includes(profile.id) ? "bg-muted/50" : ""}>
                                     <TableCell>
                                         <Checkbox
+                                            aria-label={'Select ' + profile.name}
                                             disabled={profile.id === 'default'}
                                             checked={selectedProfiles.includes(profile.id)}
                                             onCheckedChange={() => toggleProfileSelection(profile.id)}
@@ -281,6 +286,12 @@ export default function AutomationProfileStudio({ destination = {} }) {
                                     <TableCell>
                                         <div className="font-medium">{profile.name}</div>
                                         <div className="text-xs text-muted-foreground truncate max-w-[200px]">{profile.description}</div>
+                                        <div className="mt-1 flex gap-1 xl:hidden">
+                                            <Button size="sm" variant="outline" aria-label={'Edit ' + profile.name}
+                                                onClick={() => handleEditProfile(profile.id)}>Edit</Button>
+                                            <Button size="sm" variant="outline" aria-label={'Duplicate ' + profile.name}
+                                                onClick={() => navigate('/automation/profiles/new?copy=' + encodeURIComponent(profile.id))}>Duplicate</Button>
+                                        </div>
                                     </TableCell>
                                     <TableCell className="text-center">
                                         <Badge variant={profile.m3u_update?.enabled ? "default" : "secondary"}>
@@ -305,8 +316,12 @@ export default function AutomationProfileStudio({ destination = {} }) {
                                     </TableCell>
                                     <TableCell className="text-right">
                                         <div className="flex justify-end gap-1">
-                                            <Button aria-label={'Edit ' + profile.name} variant="ghost" size="icon" className="h-8 w-8" onClick={() => handleEditProfile(profile.id)}>
+                                            <Button aria-label={'Edit ' + profile.name} variant="ghost" size="icon" className="hidden xl:inline-flex" onClick={() => handleEditProfile(profile.id)}>
                                                 <Pencil className="h-4 w-4" />
+                                            </Button>
+                                            <Button aria-label={'Duplicate ' + profile.name} title="Duplicate profile" variant="ghost" size="icon"
+                                                className="hidden xl:inline-flex" onClick={() => navigate('/automation/profiles/new?copy=' + encodeURIComponent(profile.id))}>
+                                                <Copy className="h-4 w-4" />
                                             </Button>
                                             {profile.id !== 'default' && (
                                                 <Button aria-label={'Delete ' + profile.name} variant="ghost" size="icon" className="h-8 w-8 text-destructive" onClick={() => handleDeleteProfile(profile.id)}>

@@ -1,0 +1,93 @@
+import { formatDuration } from './time-format.js'
+import { getQueueEtaDisplay } from './queue-eta-display.js'
+import { loadStreamCheckerPoll } from './stream-checker-poll.js'
+
+const reasons = {
+  viewers: 'Viewer playback is using capacity',
+  provider_capacity: 'Waiting for a provider slot',
+  global_limit: 'Global worker limit reached',
+}
+
+const count = value => Number.isFinite(value) && value >= 0 ? value : null
+const clock = timestamp => new Date(timestamp).toLocaleString(undefined, {
+  weekday: 'short', hour: '2-digit', minute: '2-digit',
+})
+
+export function queueTiming(queue, now) {
+  const window = queue?.eta_window
+  const min = count(window?.min_seconds)
+  const max = count(window?.max_seconds)
+  if (min !== null && max !== null && max >= min && max > 0) {
+    return {
+      remaining: formatDuration(min) + '–' + formatDuration(max) + ' remaining',
+      end: clock(now + min * 1000) + ' – ' + clock(now + max * 1000),
+      confidence: window.confidence,
+    }
+  }
+  const estimate = getQueueEtaDisplay(queue)
+  return {
+    remaining: estimate.label || 'ETA unknown',
+    end: count(queue?.eta_seconds) > 0 ? clock(now + queue.eta_seconds * 1000) : null,
+  }
+}
+
+export function liveRun(automation, checker, now, stale = false) {
+  const run = automation?.run_status || {}
+  const queue = checker?.queue || {}
+  const progress = checker?.progress || {}
+  const paused = run.state === 'paused' || Boolean(run.can_discard && !run.active)
+  const full = paused || run.active || ['running', 'queued'].includes(run.state)
+  const single = Boolean(checker?.single_channel_check_active || (progress.is_single_channel_check && !progress.stale))
+  const checking = Boolean(checker?.checking || checker?.stream_checking_mode || single ||
+    queue.queue_size > 0 || queue.in_progress > 0 || queue.current_channel != null)
+  const measuring = !paused && checking && (!full ||
+    ['quality_checking', 'quality_queueing'].includes(run.stage) || Boolean(checker?.sync_batch_execution_active))
+  const useQueue = measuring && !single
+  const label = paused ? 'Full Check paused'
+    : run.pause_requested ? 'Pausing Full Check'
+      : run.state === 'queued' ? (checking ? 'Queue active · Full Check queued' : 'Full Check queued')
+        : full ? 'Full Check' : single ? 'Single channel check' : 'Stream Checker queue'
+
+  const completed = (count(queue.completed) ?? 0) + (count(queue.failed) ?? 0)
+  const total = completed + (count(queue.in_progress) ?? 0) + (count(queue.queue_size) ?? 0)
+  const runProgress = run.progress || run
+  const quality = paused || ['quality_checking', 'quality_queueing'].includes(run.stage)
+  const channelTotal = useQueue && total ? total : single && measuring ? 1 :
+    quality ? count(runProgress.total) : count(run.counts?.channels_with_periods)
+  const channelDone = useQueue && total ? completed : quality ? count(runProgress.current) : null
+  const channelText = channelTotal == null ? 'Channels unknown' :
+    (channelDone == null ? '' : channelDone + '/') + channelTotal + ' channels'
+  const percent = useQueue && total ? completed * 100 / total :
+    measuring && single ? count(progress.percentage) : count(runProgress.percent)
+  const streamText = useQueue && count(queue.total_streams_count) != null
+    ? (count(queue.processed_streams_count) ?? '—') + '/' + queue.total_streams_count + ' streams processed' +
+      (count(queue.analyzed_streams_count) != null ? ' · ' + queue.analyzed_streams_count + ' measured' : '')
+    : measuring && count(progress.total_streams) != null
+      ? (count(progress.current_stream) ?? '—') + '/' + progress.total_streams + ' streams this channel'
+      : full && count(run.counts?.streams_analyzed) != null ? run.counts.streams_analyzed + ' streams measured' : 'Stream count pending'
+  const waits = useQueue && Array.isArray(queue.wait_reasons)
+    ? queue.wait_reasons.filter(reason => Object.hasOwn(reasons, reason)).map(reason => reasons[reason]) : []
+  const unavailable = stale || !automation || !checker
+  const outdated = unavailable || (checking && (checker?.progress_stale || progress.stale))
+  return {
+    active: Boolean(full || checking), full: Boolean(full), paused, label,
+    unavailable, outdated: Boolean(outdated), checking, measuring,
+    channels: channelText, streams: streamText,
+    percent: percent == null ? null : Math.max(0, Math.min(100, percent)),
+    wait: waits.join(' · '),
+    timing: paused ? { remaining: 'Paused' } : useQueue && !outdated ? queueTiming(queue, now) : { remaining: 'ETA unknown' },
+  }
+}
+
+// A single visible poller owns both responses, independent of the current route.
+export async function readRunStatus(automationAPI, checkerAPI, signal) {
+  const options = { signal, timeout: 10000 }
+  const [automation, checker] = await Promise.allSettled([
+    automationAPI.getStatus(options), loadStreamCheckerPoll(checkerAPI, false, options),
+  ])
+  const { statusResult, progressResult } = checker.value || {}
+  const status = automation.value?.data
+  const data = statusResult?.value?.data
+  const streamCheckerStatus = data && { ...data, progress: progressResult?.value?.data }
+  return { status, streamCheckerStatus }
+}
