@@ -257,12 +257,20 @@ Channels outside Monitor Scope are reported separately in `excluded_active_chann
 
 | Method | Path | Description |
 | ------ | ---- | ----------- |
+| GET | `/api/dispatcharr/access-status` | Local pause, reason and cooldown. Add `?notifications=1` for the bell's check and warning summaries |
 | GET | `/api/dispatcharr/initialization-status` | Cache initialization progress |
 | POST | `/api/dispatcharr/initialize-udi` | Initialize or rebuild the cache |
 | GET | `/api/scheduling/udi-refresh/status` | Scheduled UDI worker status |
 | POST | `/api/scheduling/udi-refresh/trigger` | Trigger the configured UDI refresh path |
 
 ---
+
+On `dev`, the optional `notifications` object contains `runs` (up to 20 saved
+check IDs with kind, outcome and report time) and `warnings` (latest incident
+per kind with first and last observation times and count). Times in `at` and
+`first` are Unix milliseconds. A `null` runs field means history was unavailable.
+This request reads local state and does not probe Dispatcharr or mark entries
+as read. See [Notifications](CHECK_RESULTS.md#notifications-on-dev).
 
 ## Changelog and Dead Streams
 

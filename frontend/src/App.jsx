@@ -95,8 +95,14 @@ function App() {
   const connectionPage = location.pathname === '/settings' && location.hash === '#connection'
   const healthPage = location.pathname === '/settings' && location.hash === '#system-health'
   useVisiblePolling(async signal => {
-    const { data } = await api.get('/dispatcharr/access-status', { signal })
-    if (!signal.aborted) setAccess(data)
+    try {
+      const { data } = await api.get('/dispatcharr/access-status', { params: { notifications: 1 }, signal })
+      if (!signal.aborted) setAccess(data)
+    } catch {
+      if (!signal.aborted) setAccess(previous => ({
+        ...previous, notifications: { ...previous?.notifications, stale: true },
+      }))
+    }
   }, () => access?.paused || access?.retry_after ? 3000 : 15000, setupComplete)
 
   const startupGateActive = isStartupGateActive({
@@ -208,6 +214,7 @@ function App() {
         isCollapsed={isCollapsed}
         setIsCollapsed={setIsCollapsed}
         navigationDisabled={startupGateActive}
+        notifications={access?.notifications}
       />
 
       <main className={cn(

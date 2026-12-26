@@ -11,6 +11,7 @@ import {
 import { cn } from '@/lib/utils.js'
 import { Button } from '@/components/ui/button.jsx'
 import { ThemeToggle } from '@/components/ThemeToggle.jsx'
+import { NotificationBell, NotificationDialog, useNotifications } from './Notifications.jsx'
 import { versionAPI, environmentAPI } from '@/services/api.js'
 import {
   Tooltip, TooltipContent, TooltipProvider, TooltipTrigger,
@@ -53,7 +54,8 @@ export function getNavigationItem(pathname) {
   return allNavigation.find(item => pathname === item.path || (item.path !== '/' && pathname.startsWith(item.path + '/'))) || allNavigation[0]
 }
 
-export function Sidebar({ isCollapsed, setIsCollapsed, navigationDisabled = false }) {
+export function Sidebar({ isCollapsed, setIsCollapsed, navigationDisabled = false, notifications }) {
+  const center = useNotifications(notifications)
   const [isOpen, setIsOpen] = useState(false)
   const [version, setVersion] = useState(null)
   const [egress, setEgress] = useState(null)
@@ -149,7 +151,10 @@ export function Sidebar({ isCollapsed, setIsCollapsed, navigationDisabled = fals
           </Button>}
         </div>
 
-        <nav className="min-h-0 flex-1 space-y-6 overflow-y-auto px-3 py-5" aria-label="Pages">
+        {!mobile && <div className="flex shrink-0 flex-col items-center pt-2">
+          <NotificationBell center={center} compact={compact} />
+        </div>}
+        <nav className="min-h-0 flex-1 space-y-6 overflow-y-auto px-3 py-3" aria-label="Pages">
           <TooltipProvider delayDuration={0}>
             {navigationGroups.map(group => (
               <div key={group.label}>
@@ -189,11 +194,13 @@ export function Sidebar({ isCollapsed, setIsCollapsed, navigationDisabled = fals
 
   return (
     <>
-      <header className="fixed inset-x-0 top-0 z-30 flex h-14 items-center justify-between gap-3 border-b bg-card/95 px-4 backdrop-blur-sm lg:hidden">
-        <span className="min-w-0 truncate text-sm font-semibold">
+      <NotificationDialog center={center} navigationDisabled={navigationDisabled} />
+      <header className="fixed inset-x-0 top-0 z-30 flex h-14 items-center gap-1 border-b bg-card/95 px-2 backdrop-blur-sm sm:px-4 lg:hidden">
+        <span className="min-w-0 flex-1 truncate text-sm font-semibold">
           <span className="mr-2 text-primary">StreamFlow</span>
           <span className="text-muted-foreground">/</span> {currentItem.text}
         </span>
+        <NotificationBell center={center} compact />
         <PrivacyToggle />
         <Button variant="ghost" size="icon" className="h-11 w-11" aria-label="Open all navigation" aria-haspopup="dialog" aria-expanded={isOpen} onClick={openNavigation}>
           <Menu className="h-5 w-5" />

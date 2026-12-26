@@ -1502,7 +1502,11 @@ def create_sample_patterns():
 @app.route('/api/dispatcharr/access-status', methods=['GET'])
 def dispatcharr_access_status():
     """Local only. Never probe Dispatcharr from the status endpoint."""
-    return jsonify(dispatcharr_gate.status(get_dispatcharr_config()))
+    status = dispatcharr_gate.status(get_dispatcharr_config())
+    if request.args.get('notifications') == '1':
+        from apps.api.notification_summary import notification_summary
+        status['notifications'] = notification_summary()
+    return _private_report(jsonify(status))
 
 
 @app.route('/api/dispatcharr/config', methods=['GET'])

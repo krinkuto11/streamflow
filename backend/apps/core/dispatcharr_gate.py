@@ -16,6 +16,7 @@ import time
 import requests
 
 from apps.core.retry_after import retry_after_seconds
+from apps.core.notifications import warnings_history
 
 logger = logging.getLogger(__name__)
 SETTING = "dispatcharr_access_pause"
@@ -73,6 +74,8 @@ class DispatcharrGate:
         if self._pause is None:
             from apps.database.manager import get_db_manager
             self._pause = get_db_manager().get_system_setting(SETTING, {}) or {}
+            if self._pause.get("reason") in ("invalid_api_key", "admin_required"):
+                warnings_history.record(self._pause["reason"])
             _key_verifier.cache_clear()
         return self._pause
 
@@ -136,10 +139,11 @@ class DispatcharrGate:
                 return
             salt = os.urandom(16).hex()
             self._store({"target": target, "identity": _key_verifier(key, salt), "salt": salt, "reason": reason})
+            warnings_history.record(reason)
             self.generation += 1
             logger.warning("Dispatcharr access paused (%s). Check Settings → Connection.", reason)
 
-    def _defer(self, base, response=None):
+    def _defer(self, base, response=None, *, preview=False):
         hint = retry_after_seconds(response) if response is not None else None
         with self.lock:
             now = time.monotonic()
@@ -147,6 +151,8 @@ class DispatcharrGate:
             # Several in-flight responses belong to one failed attempt.
             if deadline <= now:
                 count = min(7, count + 1)
+                if not preview:
+                    warnings_history.record("cooldown")
             delay = hint if hint is not None else min(60, 2 ** (count - 1))
             self._cooldowns[base] = (max(deadline, now + delay), count)
 
@@ -154,14 +160,14 @@ class DispatcharrGate:
         try:
             response = call(*args, headers=headers, **kwargs)
         except (requests.Timeout, requests.ConnectionError):
-            self._defer(base)
+            self._defer(base, preview=headers.preview)
             raise
         status = response.status_code
         if status == 429 or status in (500, 502, 503, 504):
             # Login already has a credential-specific fallback without a server hint.
             if not (status == 429 and args[-1].endswith("/api/accounts/token/")
                     and retry_after_seconds(response) is None):
-                self._defer(base, response)
+                self._defer(base, response, preview=headers.preview)
         elif status == 401 and headers.get("X-API-Key"):
             self.reject(base, headers, "invalid_api_key")
         elif 200 <= status < 300:
