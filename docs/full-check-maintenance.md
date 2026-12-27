@@ -1,6 +1,6 @@
 # Full Check maintenance
 
-A regular scheduled or manual Full Check can pause during its quality stage. Use Pause while measurements are active. A pause lets admitted work drain, releases checker ownership and keeps the original run ID. Wait for **Paused** before updating the container. A pause can take as long as the current channel or pair. Stopping a run remains a cancellation.
+A regular scheduled or manual Full Check can pause during its quality stage. Use Pause while measurements are active. A pause lets admitted work drain, releases checker ownership and keeps the original run ID. Wait for **Paused** before updating the container. Allow time for the current channel and any admitted probes to finish or release their slots. Stopping a run remains a cancellation.
 
 While paused, scheduled ticks cannot start a second Full Check. Resume reloads the Dispatcharr inventory, checks assignments and profile settings, and skips playlist updates, validation and matching. It reuses confirmed results for up to 24 hours if channel identity, stream IDs, order, accounts and sources still match. Interrupted, changed and stale items need fresh work. Stream Checker and Dashboard show the overall total. **Since resume** counts only the current segment and lists the number processed before the break. Elapsed time counts each segment once and excludes the maintenance break. Previously saved reports are unchanged.
 
@@ -14,14 +14,21 @@ Read `GET /api/automation/status` and use the exact `run_status.run_id` as `{"ru
 
 ## Optional overlap
 
-Open **Settings → Advanced → Run Policy → Automation Run Policy → Channel overlap (experimental)**. The default processes one channel at a time. Turn it on before a Full Check to let two adjacent channels with the same automation profile share available measurement slots.
+Open **Settings → Advanced → Run Policy → Automation Run Policy → Channel overlap (experimental)**. Choose a limit and select **Save Changes** before starting a Full Check.
 
-If a provider has two available logins and the current channel uses one, the other can start a source on the following channel. A provider with no sources on the current channel can start there too. Queued work on the current channel has priority. During a bitrate recheck, independent providers can continue checking the next channel with their full quality settings.
+| Setting | What to expect |
+| --- | --- |
+| 1 channel (off) | Default. Finish each channel before starting the next. Parallel work within a channel still follows the worker settings. |
+| Up to 2 channels | The original opt-in behavior. A and B can share slots. Once A saves, B can share with C. |
+| Up to 3 channels | A fast provider can move through B and C while A is still measuring. |
+| Up to 4 channels | The same rule extends through D. After A saves, the window can advance to B through E. |
 
-When the first channel has saved, the second can share slots with the third, then the third with the fourth. At most two adjacent channels are in progress. Each source keeps its configured measurement duration. The same worker and provider limits apply. Playback has priority. A declined or interrupted early check stays pending for the normal pass.
+For example, one provider may have two logins and just one source on A. The other login can start B. If B has no sources from this provider, a window of three can reach C. With four channels and just one free login, B, C and D can use it in turn. A larger window helps only when spare capacity and eligible sources coincide.
 
-Local RTSP streams can use verified, finite capacity. If two accounts refer to the same device address, their sources wait for the regular pass. Other providers with independent logins can still overlap.
+The window includes the current channel. All channels share the worker, provider and login limits. Playback, pending primary work and bitrate retries have priority. Each probe keeps its profile and measurement duration. The scheduler checks availability again before every start. An interrupted or declined probe can return to the ordinary check.
 
-**Stream Checker → Current Progress** and **Dashboard** show separate totals for the two channels. **Both channels measuring** means each has at least one active probe. Pending sources have yet to start. The detailed table follows the primary channel. Channels remain in order for scoring and saving.
+Adjacent channels must share the same automation profile. Monitoring sessions, unavailable or ambiguous routes, targeted checks and scheduled grace checks can restrict overlap. Local RTSP sources require verified finite capacity. Accounts sharing the same device address wait for their regular pass. Independent providers can still proceed.
 
-Monitoring sessions, ambiguous logins, protected playback and targeted checks can prevent overlap. Turn the option off before the next Full Check to process channels one at a time again.
+**Stream Checker → Current Progress** and **Dashboard** show totals and active accounts per channel. A card marked **Queued** or **Awaiting validation** has no active measurement. The detailed table follows the primary channel. Scoring, updates and checkpoints stay in channel order.
+
+Set **1 channel (off)** to disable overlap. Reducing the limit before resuming a paused run also reduces its remaining window. An increase takes effect on a fresh run. Previously enabled configurations and checkpoints without a saved limit use two channels.

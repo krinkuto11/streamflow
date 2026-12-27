@@ -55,4 +55,5 @@ class SpareRechecks:
             'spare_streams': candidates, 'spare_cancel': pair.cancel,
             'spare_release_callback': self.release, 'spare_params': self.params,
             'stagger_delay': self.stagger,
+            **({'spare_excluded_accounts': self.reserved} if 'spare_signal' in common else {}),
         })

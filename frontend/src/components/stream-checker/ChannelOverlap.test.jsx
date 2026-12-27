@@ -112,6 +112,49 @@ describe('Full Check channel overlap', () => {
     expect(idle).not.toContain('Running by account')
   })
 
+  it.each([3, 4])('keeps roles, counters, masked accounts and one primary grid for %i channels', limit => {
+    const channels = [first, second,
+      { ...second, channel_id: 10, channel_name: 'News 203.0.113.1', accounts: [{ account_id: 88, name: 'West 203.0.113.2', running: 1 }] },
+      { ...second, channel_id: 11, channel_name: 'Films', accounts: [{ account_id: 9, name: 'West', running: 1 }] },
+    ].slice(0, limit)
+    const { dashboard, current } = snapshot({ channels, changes: { in_progress: limit, channel_overlap_limit: limit } })
+    for (const html of [dashboard, current(false), current(true)]) {
+      expect(html).toContain(limit + ' of ' + limit + ' channels measuring')
+      expect(html).toContain('Up to ' + limit + ' channels')
+      const panel = html.split('aria-label="Channel overlap"')[1].split('</section>')[0]
+      const cards = panel.split('<article aria-labelledby=').slice(1).map(block => block.split('</article>')[0])
+      expect(cards).toHaveLength(limit)
+      expect(cards[0]).toContain('Primary channel')
+      expect(cards[1]).toContain('Second channel')
+      expect(cards[2]).toContain('Third channel')
+      expect(cards[2]).toContain('News [hidden endpoint] (#10)')
+      expect(cards[2]).toContain('West [hidden endpoint] (#88)')
+      expect(html).not.toContain('203.0.113.')
+      if (limit === 4) {
+        expect(cards[3]).toContain('Fourth channel')
+        expect(cards[3]).toContain('Films (#11)')
+        expect(cards[3]).toContain('West (#9)')
+      }
+    }
+    expect(current(true).match(/Primary channel details/g)).toHaveLength(1)
+  })
+
+  it('distinguishes the effective maximum, admitted channels and active probes', () => {
+    const changes = { channel_overlap_limit: 4 }
+    const waiting = { ...second, channel_id: 10, running: 0, waiting: 1, accounts: [], wait_reasons: ['viewers'] }
+    const mixed = snapshot({ channels: [first, second, waiting], changes })
+    expect(mixed.dashboard).toContain('Up to 4 channels')
+    expect(mixed.dashboard).toContain('2 of 3 channels measuring')
+    expect(mixed.current(true)).toContain('Waiting for capacity')
+    expect(snapshot({ channels: [], changes }).dashboard).toContain('No simultaneous measurements')
+    expect(snapshot({ changes }).dashboard).toContain('Both channels measuring')
+    expect(snapshot({ channels: [first, second, first], changes }).view.overlapChannels).toBeNull()
+    expect(snapshot({ channels: [first, second, waiting], changes: { channel_overlap_limit: 2 } }).view.overlapChannels).toBeNull()
+    for (const channel_overlap_limit of [1, 0, 5, 2.5]) {
+      expect(snapshot({ changes: { channel_overlap_limit } }).dashboard).not.toContain('Channel overlap')
+    }
+  })
+
   it.each([
     ['rechecking', 'Rechecking'], ['loop_testing', 'Testing for loops'], ['saving', 'Saving results'],
     ['queued', 'Queued'], ['awaiting_validation', 'Awaiting validation'],
@@ -182,7 +225,7 @@ describe('Full Check channel overlap', () => {
     const checker = { getStatus: vi.fn().mockResolvedValue({ data: { queue, progress } }), getProgress: vi.fn() }
     const automation = { getStatus: vi.fn().mockResolvedValue({ data: { run_status: run } }) }
     const { status, streamCheckerStatus } = await readRunStatus(automation, checker, new AbortController().signal)
-    expect(liveRun(status, streamCheckerStatus, 0).pairStatus).toHaveLength(2)
+    expect(liveRun(status, streamCheckerStatus, 0).overlapChannels).toHaveLength(2)
     expect(checker.getStatus).toHaveBeenCalledTimes(1)
     expect(automation.getStatus).toHaveBeenCalledTimes(1)
     expect(checker.getProgress).not.toHaveBeenCalled()
@@ -193,6 +236,14 @@ describe('Full Check channel overlap', () => {
     expect(settingsLocation(entry.locationTo.slice(9))).toMatchObject({ tab: 'run-policy', target: 'allow-channel-overlap' })
     const html = render(<RunPolicy data={{ allow_channel_overlap: true }} />)
     expect(html).toContain('id="allow-channel-overlap"')
+    expect(html).toContain('aria-describedby="channel-overlap-hint"')
+    expect(html).toContain('value="2" selected=""')
+    expect(render(<RunPolicy data={{ allow_channel_overlap: false, channel_overlap_limit: 4 }} />)).toContain('value="1" selected=""')
+    for (const channel_overlap_limit of [2, 3, 4]) {
+      const data = { allow_channel_overlap: true, channel_overlap_limit }
+      expect(render(<RunPolicy data={data} />)).toContain('value="' + channel_overlap_limit + '" selected=""')
+      expect(render(<RunPolicy basic data={data} />)).toContain('up to ' + channel_overlap_limit + ' channels')
+    }
     expect(html).toContain('Dashboard and Stream Checker')
     expect(render(<RunPolicy basic data={{ allow_channel_overlap: true }} />)).not.toContain('id="allow-channel-overlap"')
   })

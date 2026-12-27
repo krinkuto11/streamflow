@@ -112,7 +112,7 @@ def _device_conflicts(udi, devices):
         return uncertain
 
 
-def spare_candidates(udi, limiter, primary, following, *, rolling=False):
+def spare_candidates(udi, limiter, primary, following, *, rolling=False, continuous=False):
     """Offer verified accounts once their primary work has finished.
 
     This is an upper bound on candidates. The scheduler still reserves a
@@ -169,6 +169,7 @@ def spare_candidates(udi, limiter, primary, following, *, rolling=False):
         except Exception:
             continue
         if eligible:
-            budgets[aid] -= 1
+            if not continuous:
+                budgets[aid] -= 1
             allowed.append(row)
     return allowed

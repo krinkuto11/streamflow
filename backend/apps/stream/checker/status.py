@@ -9,6 +9,7 @@ from typing import Any, Dict, Optional
 from apps.stream.stream_check_utils import _stream_analysis_timeout
 from apps.stream.stale_status_snapshot import external_m3u_account_risk, external_message_class
 from apps.core.operation_timing import STREAM_OPERATION_TIMINGS
+from apps.core.channel_overlap import effective_overlap_limit
 from .batch_forecast import wait_reasons, window
 from .overlap_progress import active_overlap
 
@@ -436,11 +437,6 @@ class CheckerStatusMixin:
         if parallel_checks:
             progress = next((item['progress'] for item in parallel_checks if item['progress']), None)
         observed_progress = deepcopy(progress)
-        worker_context = self._active_worker_context(progress)
-        if worker_context['active'] > 0:
-            queue_status['eta_active_stream_workers'] = worker_context['active']
-        if worker_context['waiting'] > 0:
-            queue_status['eta_provider_waiting_streams'] = worker_context['waiting']
 
         with self.lock:
             sync_state = dict(self.sync_batch_state)
@@ -517,6 +513,19 @@ class CheckerStatusMixin:
             queue_status['avg_stream_process_time_sec'] = queue_snapshot.get('avg_stream_process_time_sec', 0)
             queue_status['avg_channel_process_time_sec'] = queue_snapshot.get('avg_channel_process_time_sec', 0)
 
+        # Current progress describes the primary channel. During overlap the
+        # tracker already includes it alongside the other reservations.
+        if active_channels:
+            worker_context = {
+                'active': sum(row['running'] for row in active_channels),
+                'waiting': sum(row['waiting'] for row in active_channels),
+            }
+        else:
+            worker_context = self._active_worker_context(progress)
+        if worker_context['active'] > 0:
+            queue_status['eta_active_stream_workers'] = worker_context['active']
+        if worker_context['waiting'] > 0:
+            queue_status['eta_provider_waiting_streams'] = worker_context['waiting']
         queue_status['eta_seconds'] = self._calculate_queue_eta_seconds(queue_status)
 
         queued_waiting = queue_status.get('queue_size', 0) > 0
@@ -580,7 +589,10 @@ class CheckerStatusMixin:
         active = int(queue_status.get('in_progress') or 0)
         queue_status['active_channel_count'] = active
         queue_status['active_channels'] = active_channels
-        queue_status['channel_overlap_enabled'] = bool(sync_active and sync_state.get('channel_overlap_enabled'))
+        queue_status['channel_overlap_enabled'] = sync_active and sync_state.get('channel_overlap_enabled') is True
+        queue_status['channel_overlap_limit'] = effective_overlap_limit(
+            queue_status['channel_overlap_enabled'], sync_state.get('channel_overlap_limit'),
+        )
         reasons = set()
         if active_channels:
             for channel in active_channels:

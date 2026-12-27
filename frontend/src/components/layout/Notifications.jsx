@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Bell, CircleCheck, TriangleAlert } from 'lucide-react'
+import { Bell, CircleCheck, CircleStop, CircleX, TriangleAlert } from 'lucide-react'
 import { cn } from '@/lib/utils.js'
 import { markRead, notificationItems, readKey, readMarkers } from '@/lib/notifications.js'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog.jsx'
@@ -18,13 +18,14 @@ export function useNotifications(feed) {
     return () => window.removeEventListener('storage', refresh)
   }, [])
 
-  const items = notificationItems(feed).map(item => ({ ...item, read: read.includes(item.key) }))
+  const items = notificationItems(feed).map(item => ({ ...item, read: !item.warning || read.includes(item.key) }))
+  const warnings = items.filter(item => item.warning)
   return {
     items, open, setOpen, opener, loading: !feed,
     unavailable: Boolean(feed) && !Array.isArray(feed.runs),
     stale: feed?.stale,
-    unread: items.filter(item => !item.read).length,
-    mark: keys => setRead(markRead(read, keys, items.map(item => item.key))),
+    unread: warnings.filter(item => !item.read).length,
+    mark: keys => setRead(markRead(read, keys, warnings.map(item => item.key))),
   }
 }
 
@@ -50,12 +51,15 @@ export function NotificationBell({ center, compact }) {
 export function NotificationList({ items, mark, close, navigationDisabled }) {
   return <ul className="divide-y">
     {items.map(item => {
-      const Icon = item.warning ? TriangleAlert : CircleCheck
+      const unread = item.warning && !item.read
+      const [Icon, color] = item.outcome === 'aborted' ? [CircleStop, 'text-muted-foreground']
+        : item.outcome === 'failed' ? [CircleX, 'text-destructive']
+          : item.warning ? [TriangleAlert, 'text-amber-700 dark:text-amber-300'] : [CircleCheck, 'text-primary']
       const disabled = navigationDisabled && !item.connection
       return <li key={item.key} className="flex items-start gap-3 py-3 text-sm">
-        <Icon aria-hidden="true" className={cn('mt-0.5 size-4 shrink-0', item.warning ? 'text-amber-700 dark:text-amber-300' : 'text-primary')} />
+        <Icon aria-hidden="true" className={cn('mt-0.5 size-4 shrink-0', color)} />
         <div className="min-w-0 flex-1 wrap-anywhere">
-          {!item.read && <span className="mr-2 inline-block rounded-sm bg-primary px-1.5 text-xs font-semibold text-primary-foreground">Unread</span>}
+          {unread && <span className="mr-2 inline-block rounded-sm bg-primary px-1.5 text-xs font-semibold text-primary-foreground">Unread</span>}
           <span className="font-medium">{item.title}</span>
           <div className="mt-1 text-xs text-muted-foreground">
             <time dateTime={new Date(item.at).toISOString()}>{new Date(item.at).toLocaleString()}</time>
@@ -65,8 +69,11 @@ export function NotificationList({ items, mark, close, navigationDisabled }) {
             {disabled ? <span className="py-2 text-xs">Available after startup</span> :
               <Link to={item.to} aria-label={item.action + ' — ' + item.title}
                 className="inline-flex min-h-11 items-center rounded-sm font-medium underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-ring"
-                onClick={() => { mark([item.key]); close() }}>{item.action}</Link>}
-            {!item.read && <Button variant="ghost" type="button" className="h-11 px-1 text-xs"
+                onClick={() => {
+                  if (unread) mark([item.key])
+                  close()
+                }}>{item.action}</Link>}
+            {unread && <Button variant="ghost" type="button" className="h-11 px-1 text-xs"
               aria-label={'Mark as read — ' + item.title} onClick={() => mark([item.key])}>Mark as read</Button>}
           </div>
         </div>
@@ -84,11 +91,11 @@ export function NotificationDialog({ center, navigationDisabled }) {
         if (opener.current?.getClientRects().length) opener.current.focus()
       }}>
       <DialogTitle className="pr-10">Notifications</DialogTitle>
-      <DialogDescription>Recent checks and grouped warnings. Warning history resets on restart.</DialogDescription>
+      <DialogDescription>Only unread warnings and failures count toward the badge. Completed and stopped checks stay in history. Warning history resets on restart.</DialogDescription>
       <div className="flex flex-wrap items-center justify-between gap-1">
         <span className="text-sm font-medium" role="status">{unread} unread</span>
         <Button type="button" variant="outline" className="h-11" disabled={!unread}
-          onClick={() => mark(items.map(item => item.key))}>Mark all as read</Button>
+          onClick={() => mark(items.filter(item => item.warning && !item.read).map(item => item.key))}>Mark all as read</Button>
       </div>
       {stale ? <p role="status" className="text-sm">Updates unavailable. Retrying automatically.</p>
         : unavailable && <p role="status" className="text-sm">Check history unavailable. Retrying automatically.</p>}

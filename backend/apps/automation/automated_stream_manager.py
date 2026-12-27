@@ -75,6 +75,7 @@ from apps.core.api_utils import (
     _get_base_url
 )
 from apps.core.atomic_json import atomic_write_json
+from apps.core.channel_overlap import effective_overlap_limit
 
 # Import UDI for direct data access
 from apps.udi import get_udi_manager
@@ -5938,8 +5939,14 @@ class AutomatedStreamManager(FullCheckControl):
                     channel_check_all_streams[channel_id] = check_all or channel_check_all_streams.get(channel_id, False)
 
             channels_to_quality_check = list(quality_profile_ids)
+            overlap_limit = effective_overlap_limit(
+                global_settings.get('allow_channel_overlap') is True
+                and stream_checker.config.get('concurrent_streams.enabled', True) is True,
+                global_settings.get('channel_overlap_limit'),
+            )
             if resume:
                 check.check_scope(active_periods, profiles)
+                overlap_limit = check.restrict_overlap(overlap_limit)
                 if resume['phase'] == 'before_actions':
                     resume = None
             actions = None
@@ -5963,7 +5970,8 @@ class AutomatedStreamManager(FullCheckControl):
                         actions = Actions(self, stream_checker, participants, forced)
                         if actions.active and not check.checkpoint:
                             check.begin(self.get_run_status(), periods=active_periods, profiles=profiles,
-                                        channels=channels_to_quality_check, targets={}, overlap=False,
+                                        channels=channels_to_quality_check, targets={},
+                                        overlap=overlap_limit > 1, channel_overlap_limit=overlap_limit,
                                         report={'retry_stages': retry_stages}, phase='before_actions')
                         actions.run('before')
                         if actions.active and not resume:
@@ -6676,12 +6684,10 @@ class AutomatedStreamManager(FullCheckControl):
                             raise ResumeBlocked('The original selection is no longer available.')
                         if channels_to_check_sync:
                             selected_target_stream_ids = dict(_target_stream_ids)
-                            overlap = global_settings.get('allow_channel_overlap') is True
                             prior = {}
                             if resume:
                                 prior = check.restore(udi, channels_to_check_sync)
                                 channels_to_check_sync = resume['channels']
-                                overlap = overlap and resume['overlap']
                                 report = resume['report']
                                 refresh_degraded = report['degraded']
                                 provider_refresh_failed_count = report['failed_count']
@@ -6691,7 +6697,7 @@ class AutomatedStreamManager(FullCheckControl):
                                 check.begin(
                                     self.get_run_status(), periods=active_periods, profiles=profiles,
                                     channels=channels_to_check_sync, targets=selected_target_stream_ids,
-                                    overlap=overlap,
+                                    overlap=overlap_limit > 1, channel_overlap_limit=overlap_limit,
                                     report=dict(retry_stages=retry_stages,
                                                 validation=project(validation_details), assignment=project(assignment_details),
                                                 visibility=project(channel_visibility_events), degraded=refresh_degraded,
@@ -6767,7 +6773,8 @@ class AutomatedStreamManager(FullCheckControl):
                                 progress_callback=_quality_progress_callback,
                                 run_mode="automation_quality_check",
                                 channel_profile_ids=quality_profile_ids,
-                                allow_channel_overlap=overlap, **callbacks,
+                                allow_channel_overlap=overlap_limit > 1,
+                                channel_overlap_limit=overlap_limit, **callbacks,
                             ) if remaining else {}
                             check_results = {**prior, **measured}
                             if self._abort_run_if_manual_stop_requested(active_periods=active_periods):

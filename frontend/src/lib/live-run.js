@@ -16,14 +16,15 @@ const validId = id => Number.isSafeInteger(id) && id > 0
 const validCount = n => Number.isSafeInteger(n) && n >= 0
 const counters = ['running', 'waiting', 'pending', 'finished', 'skipped']
 
-// A pair is an ordered snapshot, independent of the cumulative queue totals.
+// The first row owns the detail grid. Keep the order from this snapshot,
+// independent of the cumulative queue totals.
 // Never infer simultaneous checks from queue size, worker limits or the setting.
-function activeChannels(rows) {
+function activeChannels(rows, limit) {
   if (!Array.isArray(rows)) return null
   if (!rows.length) return []
-  if (rows.length !== 2 || !rows.every(row => validId(row?.channel_id) && validCount(row.total) &&
+  if (rows.length < 2 || rows.length > limit || !rows.every(row => validId(row?.channel_id) && validCount(row.total) &&
       counters.every(key => validCount(row[key])) && counters.reduce((total, key) => total + row[key], 0) === row.total) ||
-      rows[0].channel_id === rows[1].channel_id) return null
+      new Set(rows.map(row => row.channel_id)).size !== rows.length) return null
   return rows.map(row => {
     const accounts = Array.isArray(row.accounts) ? row.accounts.filter(account =>
       validCount(account?.running) && account.running > 0) : []
@@ -114,13 +115,16 @@ export function liveRun(automation, checker, now, stale = false) {
     runProgress.current >= runProgress.total - total && (queue.total_queued == null || queue.total_queued === total)
     ? { done: completed, total, fullDone: runProgress.current, fullTotal: runProgress.total, before: runProgress.total - total }
     : null
-  const overlap = useQueue && Boolean(queue.channel_overlap_enabled ?? run.channel_overlap_enabled)
-  const pairStatus = overlap && full && !outdated && run.state !== 'queued' && !checker?.parallel_checks?.length
-    ? activeChannels(queue.active_channels) : null
+  const limit = queue.channel_overlap_limit
+  const overlap = useQueue && (limit == null || (validCount(limit) && limit >= 2 && limit <= 4)) &&
+    Boolean(queue.channel_overlap_enabled ?? (limit == null ? run.channel_overlap_enabled : limit > 1))
+  const overlapChannels = overlap && full && !outdated && run.state !== 'queued' && !checker?.parallel_checks?.length
+    ? activeChannels(queue.active_channels, limit ?? 4) : null
+  const overlapLimit = overlap ? limit ?? Math.max(2, overlapChannels?.length ?? 0) : 1
   return {
     active: Boolean(full || checking), full: Boolean(full), paused, label,
     unavailable, outdated: Boolean(outdated), checking, measuring, selecting,
-    overlap, pairStatus, resumedBatch,
+    overlap, overlapChannels, overlapLimit, resumedBatch,
     channels: channelText, streams: streamText,
     percent: percent == null ? null : Math.max(0, Math.min(100, percent)),
     wait: useQueue ? waitText(queue.wait_reasons) : '',

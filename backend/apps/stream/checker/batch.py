@@ -5,8 +5,10 @@ import threading
 import time
 from datetime import datetime
 from typing import Callable, Dict, List, Optional
+from apps.core.channel_overlap import DEFAULT_OVERLAP_LIMIT, effective_overlap_limit
 from .batch_forecast import BatchForecast
 from .channel_overlap import ChannelPair
+from .channel_window import ChannelWindow, discard_pending
 from .constants import SPECIALIZED_QUEUE_SOURCES
 from .reliability_history import ReliabilityWindow, batch_window
 
@@ -117,6 +119,7 @@ class CheckerBatchMixin:
         pause_requested: Optional[Callable[[], bool]] = None,
         checkpoint_callback: Optional[Callable[[int, Dict], None]] = None,
         adaptive_assignments: Optional[Dict[int, List[int]]] = None,
+        channel_overlap_limit: int = DEFAULT_OVERLAP_LIMIT,
     ) -> Dict[int, Dict]:
         """Check multiple channels synchronously and return results.
 
@@ -137,9 +140,9 @@ class CheckerBatchMixin:
             channel_profile_ids: Profiles selected by the triggering automation
                                  period, keyed by channel ID. When provided, each
                                  channel requires its selected profile.
-            allow_channel_overlap: Opt in to sharing unused probe slots with
-                                   the next eligible automation channel.
-            pause_requested: Stop admission after the current channel or pair.
+            allow_channel_overlap: Share unused probe slots with eligible upcoming channels.
+            channel_overlap_limit: Maximum channels in flight, including the current channel.
+            pause_requested: Stop admission after the current window.
             checkpoint_callback: Persist each completed channel before admission
                                  continues. Persistence failures stop the batch.
             adaptive_assignments: Scheduled channels using adaptive intervals, mapped
@@ -170,6 +173,7 @@ class CheckerBatchMixin:
             and bool(profiles) and self.config.get('concurrent_streams.enabled', True) is True
             and (not adaptive or any(cid not in adaptive for cid in channel_ids))
         )
+        overlap_limit = effective_overlap_limit(overlap_enabled, channel_overlap_limit)
 
         def work_key(cid):
             return (str(profiles.get(cid) or ''), channel_streams[cid], cid in targets, cid in adaptive)
@@ -180,7 +184,7 @@ class CheckerBatchMixin:
         forecast = BatchForecast(
             (work_key(cid) for cid in channel_ids), getattr(self, 'config', {}),
             getattr(self, '_sync_batch_history', {}), mode=run_mode, force=force_check,
-            overlap=overlap_enabled,
+            overlap=overlap_enabled, channel_overlap_limit=overlap_limit,
         )
 
         with self.lock:
@@ -273,6 +277,7 @@ class CheckerBatchMixin:
                     'failed': 0,
                     'in_progress': 0,
                     'channel_overlap_enabled': overlap_enabled,
+                    'channel_overlap_limit': overlap_limit,
                     'total_streams_count': total_streams,
                     'processed_streams_count': 0,
                     'analyzed_streams_count': 0,
@@ -292,6 +297,7 @@ class CheckerBatchMixin:
 
         history_token = batch_window.set(ReliabilityWindow(channel_ids))
         incoming = pair = None
+        pending = {}
         try:
             # Connectivity can set the shared abort event, so it must run only
             # after this batch owns the checker reservation.
@@ -314,6 +320,10 @@ class CheckerBatchMixin:
                 if self.abort_current_check.is_set():
                     logger.info("Synchronous channel batch aborted before next channel")
                     break
+                if overlap_limit > 2:
+                    if paused():
+                        break
+                    pair = pending.pop(channel_id, None)
                 consuming = pair is not None and pair.started and pair.second == channel_id
                 if consuming and not pair.take_over():
                     break
@@ -334,15 +344,22 @@ class CheckerBatchMixin:
                             (meta or {}).get('source') in SPECIALIZED_QUEUE_SOURCES
                             for meta in self.check_queue.queued_metadata.values()
                         )
-                if (overlap_enabled and not priority_waiting and index + 1 < len(channel_ids)
+                if (overlap_enabled and not priority_waiting and profiles.get(channel_id)
+                        and channel_id not in adaptive and channel_id not in targets
                         and (not consuming or incoming.handoff is not None) and not paused()):
-                    following = channel_ids[index + 1]
-                    if (channel_id != following and profiles.get(channel_id)
-                            and profiles.get(channel_id) == profiles.get(following)
-                            and channel_id not in adaptive and following not in adaptive
-                            and channel_id not in targets and following not in targets):
-                        pair = ChannelPair(channel_id, following, channel_streams[following],
-                                           sync_generation, paused)
+                    counts = {}
+                    for cid in channel_ids[index + 1:index + overlap_limit]:
+                        if (cid == channel_id or cid in counts or cid in adaptive or cid in targets
+                                or profiles.get(cid) != profiles[channel_id]):
+                            break
+                        counts[cid] = channel_streams[cid]
+                    if counts and overlap_limit > 2:
+                        pair = ChannelWindow(channel_id, counts, sync_generation, paused, pending)
+                    elif counts:
+                        following = next(iter(counts))
+                        pair = ChannelPair(channel_id, following, counts[following], sync_generation, paused)
+                if pair is None and pending:
+                    discard_pending(pending)
 
                 stream_count = channel_streams.get(channel_id, 1)
                 channel_started_monotonic = time.monotonic()
@@ -352,10 +369,12 @@ class CheckerBatchMixin:
                         logger.info("Synchronous channel batch was cleared; stopping remaining checks")
                         break
                     self.sync_batch_state['current_channel'] = channel_id
-                    self.sync_batch_state['in_progress'] = 1
-                    if not consuming:
-                        self.sync_batch_state['queued_streams_count'] = max(0, self.sync_batch_state['queued_streams_count'] - stream_count)
-                    self.sync_batch_state['in_progress_streams_count'] = stream_count
+                    state = self.sync_batch_state
+                    state['in_progress'] = 1 + len(pending)
+                    state['in_progress_streams_count'] = stream_count + sum(m.stream_count for m in pending.values())
+                    state['queued_streams_count'] = max(
+                        0, total_streams - state['processed_streams_count'] - state['in_progress_streams_count']
+                    )
                     forecast.begin(channel_started_monotonic)
 
                 try:
@@ -451,7 +470,14 @@ class CheckerBatchMixin:
                         incoming.close()
                     if pair is not None:
                         pair.refresh_claims()
-                        if not pair.ahead:
+                        result = results.get(channel_id)
+                        if overlap_limit > 2 and (
+                            self.abort_current_check.is_set() or not isinstance(result, dict)
+                            or result.get('success') is False or result.get('error') or result.get('skipped')
+                        ):
+                            pair.close()
+                            pair = None
+                        elif not pair.ahead:
                             pair.close()
                     duration_sec = time.monotonic() - channel_started_monotonic
                     with self.lock:
@@ -465,21 +491,21 @@ class CheckerBatchMixin:
                             and result.get('success') is not False and not result.get('skipped')
                             and not result.get('error') and not result.get('aborted')
                         )
-                        pending_pair = pair is not None and pair.started
-                        if pending_pair and pair.spare is not None and not pair.ahead:
-                            # No early work to preserve. Restore the second channel
-                            # to the ordinary queue so pause and selection still
-                            # apply before its first measurement.
-                            if sync_still_active:
-                                self.sync_batch_state['queued_streams_count'] += pair.stream_count
-                            pending_pair = False
+                        if pair and pair.started and pair.spare is not None and not pair.ahead:
                             pair = None
-                        if pending_pair:
-                            # Charge only the part measured ahead to the following
-                            # channel. Pending streams will incur their own time.
-                            ahead = pair.ahead
-                            pair.shared_seconds = duration_sec * ahead / max(1, stream_count + ahead)
-                            duration_sec -= pair.shared_seconds
+                        admitted = list(pending.values()) if overlap_limit > 2 else (
+                            [pair] if pair is not None and pair.started else []
+                        )
+                        if admitted:
+                            # Allocate time once. Previously claimed streams
+                            # already own their share from earlier rounds.
+                            ahead = sum(max(0, m.ahead - getattr(m, 'credited', 0)) for m in admitted)
+                            per_source = duration_sec / max(1, stream_count + ahead)
+                            for member in admitted:
+                                new = max(0, member.ahead - getattr(member, 'credited', 0))
+                                member.shared_seconds += new * per_source
+                                member.credited = member.ahead
+                            duration_sec -= ahead * per_source
                         if incoming is not None:
                             duration_sec += incoming.shared_seconds
                             incoming = None
@@ -501,9 +527,12 @@ class CheckerBatchMixin:
                                 skipped = result.get('planned_skipped_count', 0)
                                 if type(planned) is int and type(skipped) is int and 0 <= skipped <= planned:
                                     state['analyzed_streams_count'] += planned - skipped
-                            state['in_progress'] = int(pending_pair)
-                            state['in_progress_streams_count'] = pair.stream_count if pending_pair else 0
-                            state['current_channel'] = pair.second if pending_pair else None
+                            state['in_progress'] = len(admitted)
+                            state['in_progress_streams_count'] = sum(m.stream_count for m in admitted)
+                            state['queued_streams_count'] = max(
+                                0, total_streams - state['processed_streams_count'] - state['in_progress_streams_count']
+                            )
+                            state['current_channel'] = admitted[0].second if admitted else None
                             # The following channel now owns the regular detailed progress.
                             # Late speculative callbacks retain only a detached pair object.
                             state.pop('overlap_progress', None)
@@ -523,6 +552,7 @@ class CheckerBatchMixin:
                 incoming.close()
             if pair is not None:
                 pair.close()
+            discard_pending(pending)
             batch_window.reset(history_token)
             with self.lock:
                 with self.check_queue.lock:

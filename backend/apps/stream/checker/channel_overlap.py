@@ -133,7 +133,7 @@ class ChannelPair:
         self.ahead = 0
         self.cancel = _CancelSpare(paused)
 
-    def prepare(self, batch, udi, limiter, profile, force, recheck, limit, *, incoming=None):
+    def prepare(self, batch, udi, limiter, profile, force, recheck, limit, *, incoming=None, collect=False):
         """Speculation is optional. Reject uncertain inputs before reserving anything."""
         service = batch.service
         if not _positive(limit) or limit < 2 or self.stream_count < 1 or self.paused():
@@ -169,6 +169,17 @@ class ChannelPair:
                 return
             current_accounts = {account_id(row) for row in batch.streams}
             next_accounts = {account_id(row) for row in following}
+            if collect:
+                # The wider window verifies aliases and route ownership over
+                # all channel rows together, before opening any executor.
+                self.identities = {self.first: identity, self.second: following_identity}
+                self.profile = _fingerprint(profile)
+                self.plans = build_plans(following, checking, profile['id'], batch.analysis_params,
+                                         batch.threshold_config, recheck)
+                self.following = following
+                self.name = second.get('name')
+                self.limit = limit
+                return True
             if incoming is not None:
                 if incoming.handoff is None:
                     return
@@ -248,7 +259,8 @@ class ChannelPair:
     def close(self):
         if self.handoff is not None:
             self.handoff.drain(cancel=True)
-            self.progress.close_round()
+            if self.progress and self.progress.primary == self.first:
+                self.progress.close_round()
 
     def before_loop_checks(self, cid):
         if self.handoff is not None and cid == self.first:
@@ -307,6 +319,14 @@ class ChannelPair:
         remaining = schedule(**{**options, 'streams': pending, 'progress_callback': finish})
         return early + remaining
 
+    def _open_handoff(self, options):
+        if self.shared_slots is not None:
+            options['probe_slots'] = self.shared_slots
+        self.handoff = ProbeHandoff(options, self.limit, len(self.spare), self.cancel.withdrawn)
+
+    def _owner(self, sid):
+        return self
+
     def dispatch(self, batch, schedule, **options):
         """Run one scheduler with one worker budget, then replay only measurement rows."""
         service = batch.service
@@ -314,9 +334,7 @@ class ChannelPair:
             return self._consume(batch, schedule, options)
 
         if self.spare is not None:
-            if self.shared_slots is not None:
-                options['probe_slots'] = self.shared_slots
-            self.handoff = ProbeHandoff(options, self.limit, len(self.spare), self.cancel.withdrawn)
+            self._open_handoff(options)
 
         active = completed = 0
         lock = threading.Lock()
@@ -331,8 +349,9 @@ class ChannelPair:
             if not plan:
                 return options['check_function'](**kwargs)
             if self.handoff:
-                with self.handoff.measuring(kwargs['stream_id']):
-                    self.handoff.protect_refresh(kwargs)
+                handoff = self._owner(kwargs['stream_id']).handoff
+                with handoff.measuring(kwargs['stream_id']):
+                    handoff.protect_refresh(kwargs)
                     return plan.run(service._checker_analyze_stream, kwargs)
             with lock:
                 active += 1
@@ -352,11 +371,12 @@ class ChannelPair:
                 options['start_callback'](row, profile, **timing)
             elif self.handoff:
                 retries.offered.add(account_id(row))
-                self.handoff.start(row, profile)
+                self._owner(row['id']).handoff.start(row, profile)
 
         def release(row):
-            self.progress.release(row['id'])
-            self.handoff.release(row['id'])
+            owner = self._owner(row['id'])
+            owner.progress.release(row['id'])
+            owner.handoff.release(row['id'])
 
         def defer(row, reason):
             self.progress.defer(row['id'], reason)
@@ -365,14 +385,15 @@ class ChannelPair:
 
         def finish(_done, _total, result):
             nonlocal completed
-            self.progress.finish(result['stream_id'], result)
+            owner = self._owner(result['stream_id'])
+            owner.progress.finish(result['stream_id'], result)
             if result['stream_id'] not in self.plans:
                 if self.handoff and service._needs_bitrate_recheck(result, options['retry_missing_bitrate']):
                     retries.reserved.add(account_id(batch.by_id[result['stream_id']]))
                 completed += 1
                 options['progress_callback'](completed, len(batch.streams), result)
             elif self.handoff:
-                self.handoff.finish(result)
+                owner.handoff.finish(result)
 
         if self.handoff:
             retries = batch.schedule_recheck = SpareRechecks(

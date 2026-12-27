@@ -646,6 +646,7 @@ class CheckerConcurrentChannelMixin:
                 channel_id=channel_id, channel_name=channel_name, update_run_progress=update_run_progress,
                 priority_m3u_ids=priority_m3u_ids, priority_mode=priority_mode,
                 profile_progress_context=profile_progress_context, scoring_weights=scoring_weights,
+                transition_lock=getattr(incoming_pair, 'transition_lock', None),
             )
 
             if streams_to_check:
@@ -658,6 +659,10 @@ class CheckerConcurrentChannelMixin:
                         batch, udi, account_limiter, profile, force_check, bitrate_recheck_enabled, global_limit,
                         incoming=incoming_pair,
                     )
+                if channel_pair is not None and not channel_pair.started:
+                    # Ineligible primary work cannot share capacity with
+                    # later channels still running from a wider window.
+                    channel_pair.close()
 
                 update_run_progress(
                     channel_id=channel_id,

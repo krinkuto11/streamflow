@@ -26,6 +26,19 @@ export function editableSettings(section, data) {
   return data
 }
 
+// One control and one review item, even though the API retains the original
+// opt-in switch. Older enabled configurations admitted up to two channels.
+export function channelOverlapLimit(rules) {
+  return rules.allow_channel_overlap === true ? rules.channel_overlap_limit ?? 2 : 1
+}
+
+export function channelOverlapPolicy(limit) {
+  return limit === 1 ? { allow_channel_overlap: false }
+    : { allow_channel_overlap: true, channel_overlap_limit: limit }
+}
+
+const overlapLabel = limit => limit === 1 ? '1 channel (off)' : limit + ' channels'
+
 const fieldLabels = {
   m3u_refresh_wait: 'Retry failed M3U providers',
   epg_schedule: 'EPG refresh interval',
@@ -56,6 +69,14 @@ export function settingsChanges(saved, draft) {
   return Object.keys(settingsSections).flatMap(section => {
     if (!saved[section] || !draft[section]) return []
     return Object.keys(draft[section]).flatMap(field => {
+      if (section === 'automation' && field === 'channel_overlap_limit') return []
+      if (section === 'automation' && field === 'allow_channel_overlap') {
+        const from = channelOverlapLimit(saved[section])
+        const to = channelOverlapLimit(draft[section])
+        return from === to ? [] : [{
+          section, field, label: 'Channel overlap (experimental)', from: overlapLabel(from), to: overlapLabel(to),
+        }]
+      }
       const current = draft[section][field]
       const original = saved[section][field]
       if (JSON.stringify(original) === JSON.stringify(current)) return []
@@ -69,7 +90,11 @@ export function settingsChanges(saved, draft) {
 }
 
 export function changedFields(changes, section, data) {
-  return Object.fromEntries(changes.filter(item => item.section === section).map(({ field }) => [field, data[field]]))
+  const patch = Object.fromEntries(changes.filter(item => item.section === section).map(({ field }) => [field, data[field]]))
+  if (section === 'automation' && Object.hasOwn(patch, 'allow_channel_overlap')) {
+    Object.assign(patch, channelOverlapPolicy(channelOverlapLimit(data)))
+  }
+  return patch
 }
 
 export function settingsErrors(draft) {
@@ -85,6 +110,7 @@ export function settingsErrors(draft) {
   checkNumber(draft.connection?.stream_fetch_page_size, 100, 10000, 'Dispatcharr stream page size')
   checkNumber(draft.connection?.stream_fetch_max_workers, 1, 20, 'Dispatcharr stream workers')
   checkNumber(rules?.catch_up_max_periods_per_cycle, 0, 50, 'Run Policy — catch-up cap')
+  if (rules?.allow_channel_overlap) checkNumber(rules.channel_overlap_limit, 2, 4, 'Run Policy — channel overlap')
   checkNumber(rules?.teamarr_event_window_before_minutes, 0, 1440, 'Run Policy — pause before events')
   checkNumber(rules?.teamarr_event_window_after_minutes, 0, 1440, 'Run Policy — pause after events')
   if (rules?.maintenance_window_start === '' || rules?.maintenance_window_end === '' ||

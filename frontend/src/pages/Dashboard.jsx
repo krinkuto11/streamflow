@@ -662,7 +662,7 @@ export default function Dashboard() {
     completed,
     runCounts,
   }).filter(metric => !['good', 'dead', 'blank', 'freeze'].includes(metric.key))
-  const currentCheckingChannelName = !view.outdated && !view.paused && !view.pairStatus?.length && isProcessing && streamProgress?.channel_name
+  const currentCheckingChannelName = !view.outdated && !view.paused && !view.overlapChannels?.length && isProcessing && streamProgress?.channel_name
     ? String(streamProgress.channel_name)
     : ''
   const syncStatus = udiStats?.syncStatus

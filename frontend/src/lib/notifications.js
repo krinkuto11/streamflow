@@ -30,7 +30,8 @@ export function notificationItems(feed) {
       const key = 'run:' + run.id + ':' + run.at
       items.set(key, {
         key, at: run.at, title: checks[run.kind] + ' #' + run.id + ' · ' + outcomes[run.outcome],
-        action: 'View run', to: runLocation(run.id), warning: run.outcome !== 'completed',
+        action: 'View run', to: runLocation(run.id), outcome: run.outcome,
+        warning: run.outcome === 'completed_degraded' || run.outcome === 'failed',
       })
     }
   }
