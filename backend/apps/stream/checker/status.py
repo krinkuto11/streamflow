@@ -11,7 +11,7 @@ from apps.stream.stale_status_snapshot import external_m3u_account_risk, externa
 from apps.core.operation_timing import STREAM_OPERATION_TIMINGS
 from apps.core.channel_overlap import effective_overlap_limit
 from .batch_forecast import wait_reasons, window
-from .overlap_progress import active_overlap
+from .overlap_progress import status_channels
 
 logger = logging.getLogger("apps.stream.stream_checker_service")
 
@@ -440,8 +440,8 @@ class CheckerStatusMixin:
 
         with self.lock:
             sync_state = dict(self.sync_batch_state)
-            tracker = active_overlap(sync_state)
-            active_channels = tracker.snapshot() if tracker and not self.abort_current_check.is_set() else []
+            aborted = self.abort_current_check.is_set()
+            active_channels = [] if aborted else status_channels(sync_state)
             single_channel_check_active = bool(
                 getattr(self, '_single_channel_check_active', False)
             )
@@ -590,6 +590,11 @@ class CheckerStatusMixin:
         queue_status['active_channel_count'] = active
         queue_status['active_channels'] = active_channels
         queue_status['channel_overlap_enabled'] = sync_active and sync_state.get('channel_overlap_enabled') is True
+        primary = sync_state.get('current_channel')
+        queue_status['channel_overlap_primary_id'] = (
+            primary if queue_status['channel_overlap_enabled'] and not aborted
+            and type(primary) is int and primary > 0 else None
+        )
         queue_status['channel_overlap_limit'] = effective_overlap_limit(
             queue_status['channel_overlap_enabled'], sync_state.get('channel_overlap_limit'),
         )

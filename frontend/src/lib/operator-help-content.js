@@ -489,7 +489,7 @@ export const operatorHelpDetailTopics = [
         location: 'Settings -> Advanced -> Run Policy -> Automation Run Policy -> Channel overlap (experimental)',
         locationTo: '/settings#allow-channel-overlap',
         effect: 'Choose 1 to process one channel at a time or 2, 3 or 4 to let free logins check upcoming channels during a Full Check. The window advances after each save. Playback and retries take priority.',
-        useWhen: 'Dashboard and Stream Checker -> Current Progress show running probes by channel and account. Waiting streams need capacity. Pending streams are queued or deferred. Finished includes failures. Skipped streams are counted separately.',
+        useWhen: 'Dashboard and Stream Checker -> Current Progress show running probes by channel and account. The cards stay in place when channels change. Dashed positions have no confirmed measurements to show. Waiting streams need capacity. Pending streams are queued or deferred. Finished includes failures. Skipped streams are counted separately.',
         risk: 'Worker limits, provider capacity and validation can keep actual concurrency below the selected maximum. The provider and stream grids describe the primary channel only.',
       },
       {

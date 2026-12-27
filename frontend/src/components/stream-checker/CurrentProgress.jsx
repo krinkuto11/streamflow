@@ -51,20 +51,22 @@ function Details({ display, status, progress, compact, primary }) {
 
 export function CurrentProgress({ display, view, status, progress, compact }) {
   if (view.outdated || view.paused || display.progressStale) return null
-  const primary = view.overlapChannels?.[0]
-  if (!primary && !display.showCurrentProgress) return null
+  const primary = view.overlapPrimary ?? view.overlapChannels?.[0]
+  const windowVisible = view.steadyOverlap || Boolean(primary)
+  if (!windowVisible && !display.showCurrentProgress) return null
   // The slot and stream grids describe the primary channel only. During a
   // transition the progress snapshot can still belong to the previous channel.
-  const showDetails = display.showCurrentProgress && (!primary || String(progress.channel_id) === String(primary.channel_id))
+  const showDetails = display.showCurrentProgress && (!windowVisible ||
+    (primary && String(progress.channel_id) === String(primary.channel_id)))
   return <Card>
     <CardHeader className="max-md:p-3">
       <CardTitle>Current Progress</CardTitle>
-      {!primary && <CardDescription className="wrap-anywhere">
+      {!windowVisible && <CardDescription className="wrap-anywhere">
         <NetworkText>{progress.channel_name || 'Processing…'}</NetworkText>
       </CardDescription>}
     </CardHeader>
     <CardContent className="space-y-4 max-md:p-3 max-md:pt-0">
-      <ChannelOverlap channels={view.overlapChannels} limit={view.overlapLimit} />
+      <ChannelOverlap view={view} />
       {showDetails ? <Details display={display} status={status} progress={progress} compact={compact} primary={primary} />
         : <p role="status" className="text-sm text-muted-foreground">Waiting for primary channel details.</p>}
     </CardContent>

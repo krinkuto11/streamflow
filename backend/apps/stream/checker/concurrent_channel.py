@@ -17,6 +17,7 @@ from .channel_selection import partition_streams, removes_dead_streams, retained
 from .probe_batch import ChannelProbeBatch
 from .stream_reports import checked_stream_row
 from .heartbeat import create_status_heartbeat
+from .overlap_progress import end_handoff_status
 from .provider_reports import account_fields, bind_report_accounts, collect_provider_reports
 from .ranking import select_candidates, sort_candidates
 from .score_inputs import capture_inputs
@@ -664,6 +665,10 @@ class CheckerConcurrentChannelMixin:
                     # later channels still running from a wider window.
                     channel_pair.close()
 
+            if incoming_pair is not None:
+                end_handoff_status(self, incoming_pair)
+
+            if streams_to_check:
                 update_run_progress(
                     channel_id=channel_id,
                     channel_name=channel_name,

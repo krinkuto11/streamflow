@@ -19,10 +19,13 @@ const counters = ['running', 'waiting', 'pending', 'finished', 'skipped']
 // The first row owns the detail grid. Keep the order from this snapshot,
 // independent of the cumulative queue totals.
 // Never infer simultaneous checks from queue size, worker limits or the setting.
-function activeChannels(rows, limit) {
+function activeChannels(rows, limit, primaryId) {
   if (!Array.isArray(rows)) return null
   if (!rows.length) return []
-  if (rows.length < 2 || rows.length > limit || !rows.every(row => validId(row?.channel_id) && validCount(row.total) &&
+  // During a handoff the last confirmed row can stand alone. Older
+  // responses without an explicit primary still require a complete pair.
+  if (primaryId !== undefined && (!validId(primaryId) || primaryId !== rows[0]?.channel_id)) return []
+  if ((rows.length === 1 && primaryId === undefined) || rows.length > limit || !rows.every(row => validId(row?.channel_id) && validCount(row.total) &&
       counters.every(key => validCount(row[key])) && counters.reduce((total, key) => total + row[key], 0) === row.total) ||
       new Set(rows.map(row => row.channel_id)).size !== rows.length) return null
   return rows.map(row => {
@@ -119,12 +122,20 @@ export function liveRun(automation, checker, now, stale = false) {
   const overlap = useQueue && (limit == null || (validCount(limit) && limit >= 2 && limit <= 4)) &&
     Boolean(queue.channel_overlap_enabled ?? (limit == null ? run.channel_overlap_enabled : limit > 1))
   const overlapChannels = overlap && full && !outdated && run.state !== 'queued' && !checker?.parallel_checks?.length
-    ? activeChannels(queue.active_channels, limit ?? 4) : null
+    ? activeChannels(queue.active_channels, limit ?? 4, queue.channel_overlap_primary_id) : null
+  const steadyOverlap = limit != null && overlapChannels !== null
+  // Status and progress are polled independently. Never attach a previous
+  // channel's counters or account details to the new primary.
+  const primaryId = queue.channel_overlap_primary_id
+  const overlapPrimary = overlapChannels?.[0] ?? (steadyOverlap && validId(primaryId)
+    ? { channel_id: primaryId, channel_name: String(progress.channel_id) === String(primaryId) &&
+        typeof progress.channel_name === 'string' ? progress.channel_name : '' }
+    : null)
   const overlapLimit = overlap ? limit ?? Math.max(2, overlapChannels?.length ?? 0) : 1
   return {
     active: Boolean(full || checking), full: Boolean(full), paused, label,
     unavailable, outdated: Boolean(outdated), checking, measuring, selecting,
-    overlap, overlapChannels, overlapLimit, resumedBatch,
+    overlap, overlapChannels, overlapLimit, steadyOverlap, overlapPrimary, resumedBatch,
     channels: channelText, streams: streamText,
     percent: percent == null ? null : Math.max(0, Math.min(100, percent)),
     wait: useQueue ? waitText(queue.wait_reasons) : '',

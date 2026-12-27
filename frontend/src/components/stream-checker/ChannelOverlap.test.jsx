@@ -146,7 +146,7 @@ describe('Full Check channel overlap', () => {
     expect(mixed.dashboard).toContain('Up to 4 channels')
     expect(mixed.dashboard).toContain('2 of 3 channels measuring')
     expect(mixed.current(true)).toContain('Waiting for capacity')
-    expect(snapshot({ channels: [], changes }).dashboard).toContain('No simultaneous measurements')
+    expect(snapshot({ channels: [], changes }).dashboard).toContain('Updating channels')
     expect(snapshot({ changes }).dashboard).toContain('Both channels measuring')
     expect(snapshot({ channels: [first, second, first], changes }).view.overlapChannels).toBeNull()
     expect(snapshot({ channels: [first, second, waiting], changes: { channel_overlap_limit: 2 } }).view.overlapChannels).toBeNull()
@@ -163,6 +163,63 @@ describe('Full Check channel overlap', () => {
       { ...second, phase: 'awaiting_validation', finished: 5, running: 0, pending: 0, accounts: [] }] })
     expect(dashboard).toContain(label)
     expect(dashboard).not.toContain('Both channels measuring')
+  })
+
+  it.each([2, 3, 4])('keeps %i positions from handoff through the last channel', limit => {
+    const changes = { channel_overlap_limit: limit, channel_overlap_primary_id: 9, in_progress: 1 }
+    const last = snapshot({ channels: [second], changes })
+    const between = snapshot({ channels: [], changes: { ...changes, channel_overlap_primary_id: null } })
+    const next = snapshot({ channels: [], changes, status: { progress: null } })
+    const updated = snapshot({ channels: [], changes, status: { progress: {
+      ...progress, channel_id: 9, channel_name: 'Sports', streams_detail: [],
+    } } })
+    for (const step of [last, between, next, updated]) {
+      for (const html of [step.dashboard, step.current(false), step.current(true)]) {
+        const panel = html.split('aria-label="Channel overlap"')[1].split('</section>')[0]
+        const articles = panel.match(/<article /g) || []
+        const placeholders = panel.match(/data-overlap-placeholder/g) || []
+        expect(articles.length + placeholders.length).toBe(limit)
+        expect(html).not.toContain('News feed')
+        expect(html).not.toContain('News (#8)')
+        expect(html).not.toContain('Current channel progress')
+        expect(html).not.toContain('No wait reason reported')
+        if (limit === 4) expect(panel).toContain('2xl:grid-cols-4')
+        if (limit === 3) expect(panel).toContain('xl:grid-cols-3')
+      }
+    }
+    expect(last.current(false)).toContain('One channel measuring')
+    expect(last.dashboard).toContain('Sports (#9)')
+    expect(between.current(true)).toContain('Updating channels')
+    expect(between.current(true)).not.toContain('Running by account')
+    expect(next.current(true)).toContain('Waiting for primary channel details.')
+    expect(updated.current(false)).toContain('Primary channel progress')
+    expect(updated.dashboard).toContain('Primary channel only')
+    expect(updated.current(false)).toContain('Sports (#9)')
+  })
+
+  it('drops contradictory handoff rows and hides the old primary until its replacement arrives', () => {
+    const changes = { channel_overlap_limit: 4, channel_overlap_primary_id: 10 }
+    const mixed = snapshot({ channels: [first, second], changes })
+    for (const html of [mixed.dashboard, mixed.current(false)]) {
+      expect(html).toContain('Updating channels')
+      expect(html).not.toContain('Sports (#9)')
+      expect(html).not.toContain('News feed')
+      expect(html).not.toContain('Running by account')
+    }
+    const ended = snapshot({ channels: [], changes, check: { state: 'completed' } })
+    expect(ended.current(false)).not.toContain('data-overlap-placeholder')
+    expect(ended.dashboard).not.toContain('Updating channels')
+  })
+
+  it('keeps the configured width when three measurements become two or one', () => {
+    const changes = { channel_overlap_limit: 4, channel_overlap_primary_id: first.channel_id }
+    for (const channels of [[first, second, { ...second, channel_id: 12 }], [first, second], [first]]) {
+      const current = snapshot({ channels, changes }).current(false)
+      expect(current).toContain('2xl:grid-cols-4')
+      expect(current.match(/data-overlap-placeholder/g)).toHaveLength(4 - channels.length)
+      expect(current.match(/Primary channel details/g)).toHaveLength(1)
+      expect(current).toContain('News feed')
+    }
   })
 
   it('distinguishes enabled single-channel operation from legacy and invalid responses', () => {

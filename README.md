@@ -119,6 +119,8 @@ Choose up to three or four to let a free provider slot move from B to C and
 D while A is still measuring. All channels share the existing worker,
 provider and login limits. Playback takes priority. Open **Stream Checker
 → Current Progress** to see which channels and accounts are measuring.
+Cards stay in place between channels. Dashed positions have no confirmed
+measurement details to show yet.
 See [Full Check maintenance](docs/full-check-maintenance.md) for examples,
 pause and resume behavior.
 

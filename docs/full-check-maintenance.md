@@ -29,6 +29,6 @@ The window includes the current channel. All channels share the worker, provider
 
 Adjacent channels must share the same automation profile. Monitoring sessions, unavailable or ambiguous routes, targeted checks and scheduled grace checks can restrict overlap. Local RTSP sources require verified finite capacity. Accounts sharing the same device address wait for their regular pass. Independent providers can still proceed.
 
-**Stream Checker → Current Progress** and **Dashboard** show totals and active accounts per channel. A card marked **Queued** or **Awaiting validation** has no active measurement. The detailed table follows the primary channel. Scoring, updates and checkpoints stay in channel order.
+**Stream Checker → Current Progress** and **Dashboard** show totals and active accounts per channel. A card marked **Queued** or **Awaiting validation** has no active measurement. The layout keeps the selected number of positions when a channel finishes. The next channel becomes primary. Dashed cards reserve space until fresh status arrives. The detailed table follows the primary channel and waits for matching data during a handoff. Scoring, updates and checkpoints stay in channel order.
 
 Set **1 channel (off)** to disable overlap. Reducing the limit before resuming a paused run also reduces its remaining window. An increase takes effect on a fresh run. Previously enabled configurations and checkpoints without a saved limit use two channels.

@@ -21,7 +21,7 @@ def _label(value):
 
 
 def active_overlap(state, channel_id=None):
-    """A detached generation can receive late callbacks but can never publish them."""
+    """Only the current primary may receive follow-up measurement callbacks."""
     if not isinstance(state, dict) or not state.get('active'):
         return None
     tracker = state.get('overlap_progress')
@@ -30,6 +30,58 @@ def active_overlap(state, channel_id=None):
             and (channel_id is None or channel_id == tracker.primary)):
         return tracker
     return None
+
+
+def handoff_status(state, admitted):
+    """Detach the head. Retain only a read-only view of admitted followers.
+
+    Called under the service lock. No scheduler locks or source data are
+    needed here. Late callbacks keep updating the same progress tracker.
+    """
+    tracker = active_overlap(state)
+    state.pop('overlap_progress', None)
+    state.pop('overlap_status_handoff', None)
+    if tracker and any(member.handoff is not None and member.ahead for member in admitted):
+        # A queued middle member can precede a later channel already measuring.
+        state['overlap_status_handoff'] = tracker, tuple(member.second for member in admitted)
+
+
+def status_channels(state):
+    """The transfer view must never become an action target via active_overlap."""
+    tracker = active_overlap(state)
+    if tracker is not None:
+        return tracker.snapshot()
+    transfer = state.get('overlap_status_handoff')
+    if not transfer or not state.get('active') or not state.get('channel_overlap_enabled'):
+        return []
+    tracker, admitted = transfer
+    count = state.get('in_progress')
+    if (tracker.generation != state.get('generation') or type(count) is not int
+            or not 0 < count <= len(admitted) or state.get('current_channel') != admitted[0]):
+        return []
+    # Priority work can shrink the window before the next channel starts.
+    expected = admitted[:count]
+    rows = [row for row in tracker.snapshot() if row['channel_id'] in expected]
+    if tuple(row['channel_id'] for row in rows) != expected:
+        return []
+    return rows if any(row['running'] or row['waiting'] or row['finished'] for row in rows) else []
+
+
+def end_handoff_status(service, incoming):
+    """Regular detail progress or a new window now owns the status display."""
+    with service.lock:
+        state = service.sync_batch_state
+        if (state.get('generation') != incoming.generation or state.get('current_channel') != incoming.second
+                or not state.get('active')):
+            return
+        state.pop('overlap_status_handoff', None)
+        if active_overlap(state) is None and state['in_progress'] > 1:
+            # A declined window returned the other members to the queue.
+            state['in_progress'] = 1
+            state['in_progress_streams_count'] = incoming.stream_count
+            state['queued_streams_count'] = max(
+                0, state['total_streams_count'] - state['processed_streams_count'] - incoming.stream_count,
+            )
 
 
 class OverlapProgress:
