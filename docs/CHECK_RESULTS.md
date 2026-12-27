@@ -3,7 +3,9 @@
 ## Notifications on `dev`
 
 Open the **bell** above the desktop navigation or in the mobile header. The
-badge counts unread items. Opening the list keeps them unread. Follow a link,
+badge counts unread warnings, checks completed with warnings and failures.
+Successful and stopped checks stay in history without increasing the count.
+Opening the list keeps warnings unread. Follow a link,
 choose **Mark as read** for one item or choose **Mark all as read**. Press
 **Escape** to close the list. Marking a warning as read leaves the condition
 and any active connection banner unchanged.

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { NotificationBell, NotificationList } from './Notifications.jsx'
+import { NotificationBell, NotificationList, useNotifications } from './Notifications.jsx'
 import { markRead, notificationItems, readMarkers } from '@/lib/notifications.js'
 import { ResultCard } from '@/components/ResultCard.jsx'
 
@@ -11,7 +11,44 @@ const feed = { runs: [run], warnings: [warning, { ...warning, kind: 'watcher_lim
 
 afterEach(() => vi.unstubAllGlobals())
 
+function NotificationHistory({ data }) {
+  const center = useNotifications(data)
+  return <MemoryRouter>
+    <NotificationBell center={center} compact />
+    <NotificationList items={center.items} />
+  </MemoryRouter>
+}
+
 describe('Notifications', () => {
+  it('keeps completed and stopped runs in history without badges or read actions', () => {
+    const data = { runs: [run, { ...run, id: 9, outcome: 'aborted' }] }
+    const html = renderToStaticMarkup(<NotificationHistory data={data} />)
+    expect(html).toContain('aria-label="Notifications, 0 unread"')
+    expect(html).toContain('Automation #8 · Completed')
+    expect(html).toContain('Automation #9 · Stopped')
+    expect(html).toContain('/changelog?run_id=8')
+    expect(html).toContain('/changelog?run_id=9')
+    expect(html).not.toContain('Unread')
+    expect(html).not.toContain('Mark as read')
+    expect(html).not.toContain('text-amber')
+    expect(html).not.toContain('text-destructive')
+  })
+
+  it('counts failures, degraded reports and grouped warnings once and respects existing read markers', () => {
+    const data = { runs: [run, { ...run, id: 9, outcome: 'aborted' }, { ...run, id: 10, outcome: 'failed' },
+      { ...run, id: 11, outcome: 'completed_degraded' }], warnings: [warning, { ...warning, count: 15 }] }
+    const render = () => renderToStaticMarkup(<NotificationHistory data={data} />)
+    const html = render()
+    expect(html).toContain('Notifications, 3 unread')
+    expect(html.match(/>Unread</g)).toHaveLength(3)
+    expect(html).toContain('Observed 15 times')
+    expect(html).toContain('Mark as read — Automation #10 · Failed')
+    expect(html).toContain('Mark as read — Automation #11 · Completed with warnings')
+    expect(html).not.toContain('Mark as read — Automation #9')
+    vi.stubGlobal('localStorage', { getItem: () => '["run:10:1000","cooldown:1500"]' })
+    expect(render()).toContain('Notifications, 1 unread')
+  })
+
   it('orders by last observation and ignores free text, unknown actions and malformed links', () => {
     const items = notificationItems({
       runs: [run, run, { ...run, id: -1 }, { ...run, id: 'private' }, { ...run, outcome: 'constructor' }],
