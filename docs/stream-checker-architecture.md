@@ -172,7 +172,8 @@ The `queue` section of `GET /api/stream-checker/status` exposes the following.
 | `eta_seconds`, `eta_window` | Remaining seconds and a heuristic range with `min_seconds`, `max_seconds` and `confidence`. The range is null for idle or unknown work. |
 | `wait_reasons` | Live capacity deferrals grouped into `provider_capacity`, `viewers` and `global_limit`. An empty list means no confirmed reason. |
 | `channel_overlap_enabled`, `channel_overlap_limit`, `active_channel_count` | Whether overlap is allowed, its effective limit and how many channels are currently in progress. |
-| `active_channels` | During a shared round, primary followed by up to three channels, with ID, display name, phase, totals, pending, running, waiting, finished, skipped, wait reasons and active accounts. Otherwise empty. |
+| `channel_overlap_primary_id` | Primary channel ID during an overlapping batch, or null between channels and outside that mode. Match this against the separate progress response before rendering details. |
+| `active_channels` | During a shared round or handoff, primary followed by up to three channels, with ID, display name, phase, totals, pending, running, waiting, finished, skipped, wait reasons and active accounts. Otherwise empty. |
 | `total_streams_count`, `processed_streams_count` | Assignments at synchronous batch start and the share in finished channels, including skips. A resumed batch counts only the remaining channels. |
 | `analyzed_streams_count` | Initial measurements reported by finished channels, including sources later filtered by ranking. Excludes cache hits, skips and repeat attempts. |
 

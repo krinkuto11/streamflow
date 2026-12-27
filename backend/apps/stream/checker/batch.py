@@ -9,6 +9,7 @@ from apps.core.channel_overlap import DEFAULT_OVERLAP_LIMIT, effective_overlap_l
 from .batch_forecast import BatchForecast
 from .channel_overlap import ChannelPair
 from .channel_window import ChannelWindow, discard_pending
+from .overlap_progress import handoff_status
 from .constants import SPECIALIZED_QUEUE_SOURCES
 from .reliability_history import ReliabilityWindow, batch_window
 
@@ -532,10 +533,8 @@ class CheckerBatchMixin:
                             state['queued_streams_count'] = max(
                                 0, total_streams - state['processed_streams_count'] - state['in_progress_streams_count']
                             )
+                            handoff_status(state, admitted if confirmed else ())
                             state['current_channel'] = admitted[0].second if admitted else None
-                            # The following channel now owns the regular detailed progress.
-                            # Late speculative callbacks retain only a detached pair object.
-                            state.pop('overlap_progress', None)
                             completed_count = state['completed'] + state['failed']
                     if (confirmed and checkpoint_callback is not None and not self.abort_current_check.is_set()
                             and result.get('stats_saved') is not False):
@@ -559,6 +558,7 @@ class CheckerBatchMixin:
                     if self.sync_batch_state.get('generation') == sync_generation:
                         self.sync_batch_state['active'] = False
                         self.sync_batch_state.pop('overlap_progress', None)
+                        self.sync_batch_state.pop('overlap_status_handoff', None)
                         if not self.abort_current_check.is_set():
                             self._sync_batch_history = forecast.remember(getattr(self, '_sync_batch_history', {}))
                     if (

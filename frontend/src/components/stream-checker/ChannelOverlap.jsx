@@ -63,15 +63,27 @@ function Channel({ row, index, groupSize }) {
   </article>
 }
 
-export function ChannelOverlap({ channels, limit = 2 }) {
+function OpenPosition({ index, primary }) {
+  return <div data-overlap-placeholder="" className="min-w-0 space-y-2 rounded-lg border border-dashed bg-muted/20 p-3 text-xs text-muted-foreground wrap-anywhere">
+    <span className="block font-medium">{positions[index]}</span>
+    {primary && <span className="block text-sm font-semibold text-foreground"><ChannelName channel={primary} /></span>}
+    <span className="block">{index !== 0 ? 'No channel assigned'
+      : primary?.channel_name ? 'Channel in progress' : 'Updating channel details'}</span>
+  </div>
+}
+
+export function ChannelOverlap({ view }) {
+  const { overlapChannels: channels, overlapLimit: limit = 2, steadyOverlap, overlapPrimary } = view
   if (!channels) return null
-  if (!channels.length) return <p className="text-xs text-muted-foreground">
+  if (!channels.length && !steadyOverlap) return <p className="text-xs text-muted-foreground">
     Channel overlap enabled · {limit === 2 ? 'No active pair' : 'No simultaneous measurements · Up to ' + limit + ' channels'}
   </p>
   const measuring = channels.filter(row => row.running > 0).length
-  const status = channels.length > 2 ? measuring + ' of ' + channels.length + ' channels measuring'
+  const status = !channels.length ? (overlapPrimary?.channel_name ? 'Primary channel only' : 'Updating channels')
+    : channels.length > 2 ? measuring + ' of ' + channels.length + ' channels measuring'
     : measuring === 2 ? 'Both channels measuring' : measuring === 1 ? 'One channel measuring' : 'No probes running'
-  const columns = channels.length === 4 ? '2xl:grid-cols-4' : channels.length === 3 ? 'xl:grid-cols-3' : ''
+  const size = steadyOverlap ? limit : channels.length
+  const columns = size === 4 ? '2xl:grid-cols-4' : size === 3 ? 'xl:grid-cols-3' : ''
   return <section aria-label="Channel overlap" className="min-w-0 space-y-2">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h3 className="text-sm font-medium">Channel overlap enabled{limit > 2 && ' · Up to ' + limit + ' channels'}</h3>
@@ -79,8 +91,13 @@ export function ChannelOverlap({ channels, limit = 2 }) {
         {status}
       </span>
     </div>
-    <div className={'grid gap-3 md:grid-cols-2 ' + columns}>
-      {channels.map((row, index) => <Channel key={row.channel_id} row={row} index={index} groupSize={channels.length} />)}
+    <div className={'grid gap-3 md:auto-rows-[minmax(15rem,auto)] md:grid-cols-2 ' + columns}>
+      {Array.from({ length: size }, (_, index) => {
+        const row = channels[index]
+        return row
+          ? <Channel key={row.channel_id} row={row} index={index} groupSize={size} />
+          : <OpenPosition key={'open-' + index} index={index} primary={index === 0 ? overlapPrimary : null} />
+      })}
     </div>
     <p className="text-xs text-muted-foreground">
       Waiting streams need capacity. Pending streams are queued or deferred. Finished includes failed checks.

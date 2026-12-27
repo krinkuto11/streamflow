@@ -50,10 +50,10 @@ export function LiveCheckFacts({ view, run }) {
       <span>{timing.remaining}</span>
       {timing.end && <span>Estimated finish {timing.end}{timing.confidence && ' (' + timing.confidence + ' confidence)'}</span>}
     </div>
-    {view.measuring && !view.overlapChannels?.length && <div className="text-xs text-muted-foreground">
+    {view.measuring && !view.steadyOverlap && !view.overlapChannels?.length && <div className="text-xs text-muted-foreground">
       {wait || 'No wait reason reported'}
     </div>}
-    <ChannelOverlap channels={view.overlapChannels} limit={view.overlapLimit} />
+    <ChannelOverlap view={view} />
     {run.pause_requested && <p role="status">Waiting for the checker to reach a safe stopping point.</p>}
     {run.resume_blocked_reason && <p role="alert" className="text-destructive">
       <NetworkText>{run.resume_blocked_reason}</NetworkText> Discard the paused run to start a new Full Check from Run automation.
