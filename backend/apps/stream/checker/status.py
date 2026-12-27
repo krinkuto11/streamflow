@@ -440,7 +440,9 @@ class CheckerStatusMixin:
 
         with self.lock:
             sync_state = dict(self.sync_batch_state)
-            aborted = self.abort_current_check.is_set()
+            # Status can be polled before the checker has a cancellation event.
+            cancel = getattr(self, 'abort_current_check', None)
+            aborted = cancel is not None and cancel.is_set()
             active_channels = [] if aborted else status_channels(sync_state)
             single_channel_check_active = bool(
                 getattr(self, '_single_channel_check_active', False)
