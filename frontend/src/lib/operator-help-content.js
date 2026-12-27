@@ -5,6 +5,7 @@ export const operatorHelpSections = [
     summary: 'Dispatcharr data must be ready before automation or manual checks can make reliable decisions.',
     items: [
       'The startup screen appears only before the first usable Dispatcharr cache is available.',
+      'Open Notifications with the bell. Its badge counts unread warnings and failures, including checks completed with warnings. Successful and stopped checks stay in the history.',
       'Manual UDI reloads keep the app usable when an existing cache is present.',
       'Playlist refresh requests are accepted by Dispatcharr first; Cache Sync is where StreamFlow confirms the data it can see.',
       'Large playlists can take a few minutes; the dashboard unlocks automatically when startup is complete.',
@@ -44,7 +45,7 @@ export const operatorHelpSections = [
     items: [
       'Queued channels wait their turn; higher waiting priority does not interrupt a channel already running.',
       'Check slots full means the checker-side capacity for that account or profile is currently occupied.',
-      'During a Full Check, a channel pair appears in Current Progress and on the Dashboard. Both channels are measuring only when each has a running probe.',
+      'During a Full Check, Current Progress and the Dashboard show up to four channels together. A channel counts as measuring when it has a running probe.',
       'Distinct usable provider profiles are independent credentials: finite route limits add to the aggregate, profiles with the same credential target (including default aliases) share capacity, and M3U account Max Streams is only the no-active-profile fallback. Active profiles without a usable route fail closed.',
       'A direct stream check can measure one Dispatcharr stream by stream ID or reference, even before that stream is assigned to a channel.',
       'Viewer-preempted probes are not counted as bad streams and can be checked again later.',
@@ -484,12 +485,12 @@ export const operatorHelpDetailTopics = [
       {
         name: 'Channel overlap (experimental)',
         controlType: 'Visible UI setting',
-        defaultValue: 'Off',
+        defaultValue: '1 channel (off). Existing enabled setups without a saved limit use 2 channels.',
         location: 'Settings -> Advanced -> Run Policy -> Automation Run Policy -> Channel overlap (experimental)',
         locationTo: '/settings#allow-channel-overlap',
-        effect: 'Lets a free login start a source on the next channel during a Full Check, even if another login on that provider is busy. The window advances after each save. Playback and retries take priority. Dashboard and Stream Checker -> Current Progress show the running probes by channel and account.',
-        useWhen: 'Compare Running with Waiting and Pending to see whether both channels are measuring. Waiting streams need capacity. Pending streams are queued or deferred. Finished includes failures. Skipped streams are counted separately.',
-        risk: 'A pair can wait for capacity or validation. The provider and stream grids below the pair describe the primary channel only.',
+        effect: 'Choose 1 to process one channel at a time or 2, 3 or 4 to let free logins check upcoming channels during a Full Check. The window advances after each save. Playback and retries take priority.',
+        useWhen: 'Dashboard and Stream Checker -> Current Progress show running probes by channel and account. Waiting streams need capacity. Pending streams are queued or deferred. Finished includes failures. Skipped streams are counted separately.',
+        risk: 'Worker limits, provider capacity and validation can keep actual concurrency below the selected maximum. The provider and stream grids describe the primary channel only.',
       },
       {
         name: 'Global Concurrent Limit',

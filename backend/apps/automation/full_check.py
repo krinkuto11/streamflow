@@ -14,6 +14,7 @@ import re
 import threading
 import time
 
+from apps.core.channel_overlap import DEFAULT_OVERLAP_LIMIT, effective_overlap_limit
 from apps.database.connection import get_session
 from apps.database.models import SystemSetting
 
@@ -24,6 +25,10 @@ MAX_AGE = 24 * 3600
 
 class ResumeBlocked(RuntimeError):
     """The saved plan is incompatible. The message must be safe to display."""
+
+
+def _saved_overlap_limit(plan):
+    return effective_overlap_limit(plan.get('overlap'), plan.get('channel_overlap_limit')) if plan else 1
 
 
 def fingerprint(value):
@@ -233,11 +238,12 @@ class FullCheck:
         with self.lock:
             plan = self.load()
             paused = plan and not self.owner
+            overlap_limit = _saved_overlap_limit(plan)
             status.update(can_pause=self.accepting and not self.requested.is_set(),
                           pause_requested=self.requested.is_set(),
                           can_resume=bool(paused and not self.blocked), can_discard=bool(paused),
                           resume_blocked_reason=self.blocked,
-                          channel_overlap_enabled=bool(plan and plan['overlap']))
+                          channel_overlap_enabled=overlap_limit > 1, channel_overlap_limit=overlap_limit)
             if not paused:
                 return status
             current, total = len(self.confirmed), len(plan['channels'])
@@ -250,13 +256,15 @@ class FullCheck:
                           completed_at=None, progress=progress, **progress)
             return status
 
-    def begin(self, status, *, periods, profiles, channels, targets, overlap, report, phase='quality_checking'):
+    def begin(self, status, *, periods, profiles, channels, targets, overlap, report, phase='quality_checking',
+              channel_overlap_limit=DEFAULT_OVERLAP_LIMIT):
+        limit = effective_overlap_limit(overlap, channel_overlap_limit)
         plan = dict(run_id=status['run_id'], phase=phase, started_at=status['started_at'],
                     forced=status['forced'], forced_period_id=status['forced_period_id'],
                     elapsed=status.get('duration_seconds') or 0, periods=[str(k[0]) for k in periods],
                     scope=scope(periods, profiles), channels=list(channels),
                     targets={str(k): [int(v) for v in values] for k, values in targets.items()},
-                    overlap=overlap, report=report)
+                    overlap=limit > 1, channel_overlap_limit=limit, report=report)
         with self.lock:
             with get_session() as db, db.begin():
                 if self.checkpoint and self.checkpoint['run_id'] == plan['run_id']:
@@ -266,6 +274,18 @@ class FullCheck:
             self.checkpoint = plan
             self.confirmed.clear()
             self.accepting = phase == 'quality_checking'
+
+    def restrict_overlap(self, limit):
+        """A resume may reduce its saved ceiling, never increase it across pauses."""
+        with self.lock:
+            saved = _saved_overlap_limit(self.checkpoint)
+            if limit >= saved:
+                return saved
+            plan = dict(self.checkpoint, overlap=limit > 1, channel_overlap_limit=limit)
+            with get_session() as db, db.begin():
+                db.merge(SystemSetting(key=MANIFEST, value=plan))
+            self.checkpoint = plan
+            return limit
 
     def check_scope(self, periods, profiles):
         if self.checkpoint['scope'] != scope(periods, profiles):

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { changedFields, connectionTestReducer, editableSettings, settingsChanges, settingsErrors } from './settings-draft.js'
+import { changedFields, channelOverlapLimit, channelOverlapPolicy, connectionTestReducer, editableSettings, settingsChanges, settingsErrors } from './settings-draft.js'
 
 describe('connection tests', () => {
   const started = id => ({ type: 'testing', request: id })
@@ -21,6 +21,37 @@ describe('connection tests', () => {
 })
 
 describe('settings change review', () => {
+  it('maps one visible overlap choice to an opt-in and integer limit while preserving unrelated switches', () => {
+    const initial = { regular_automation_enabled: false, allow_channel_overlap: false, channel_overlap_limit: 4 }
+    expect(channelOverlapLimit(initial)).toBe(1)
+    for (const limit of [2, 3, 4]) {
+      const automation = { ...initial, ...channelOverlapPolicy(limit) }
+      const changes = settingsChanges({ automation: initial }, { automation })
+      expect(changes).toEqual([expect.objectContaining({ label: 'Channel overlap (experimental)',
+        from: '1 channel (off)', to: limit + ' channels' })])
+      expect(changedFields(changes, 'automation', automation)).toEqual({ allow_channel_overlap: true, channel_overlap_limit: limit })
+      expect(settingsErrors({ automation })).toEqual([])
+      const reverted = { ...automation, ...channelOverlapPolicy(1) }
+      expect(settingsChanges({ automation: initial }, { automation: reverted })).toEqual([])
+      const disable = settingsChanges({ automation }, { automation: reverted })
+      expect(changedFields(disable, 'automation', reverted)).toEqual({ allow_channel_overlap: false })
+    }
+  })
+
+  it('leaves legacy enabled configurations at two and only saves the limit on an explicit change', () => {
+    const legacy = { allow_channel_overlap: true }
+    expect(channelOverlapLimit(legacy)).toBe(2)
+    expect(settingsChanges({ automation: legacy }, { automation: channelOverlapPolicy(2) })).toEqual([])
+    const draft = { ...legacy, run_all_due_periods: true }
+    const changes = settingsChanges({ automation: legacy }, { automation: draft })
+    expect(changedFields(changes, 'automation', draft)).toEqual({ run_all_due_periods: true })
+    const update = settingsChanges({ automation: legacy }, { automation: channelOverlapPolicy(4) })
+    expect(changedFields(update, 'automation', channelOverlapPolicy(4))).toEqual({ allow_channel_overlap: true, channel_overlap_limit: 4 })
+    for (const invalid of [-1, 0, 1, 2.5, 5, '3', true]) {
+      expect(settingsErrors({ automation: { ...legacy, channel_overlap_limit: invalid } })).toHaveLength(1)
+    }
+  })
+
   it('does not expose credentials, private endpoints or account names in previews', () => {
     const initial = editableSettings('connection', { password: 'secret', api_key: 'secret' })
     expect(initial.password).toBe('')

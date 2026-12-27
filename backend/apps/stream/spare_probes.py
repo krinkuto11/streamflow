@@ -42,7 +42,7 @@ class SpareProbes:
     """
 
     def __init__(self, primary, candidates, global_limit, stagger_delay, abort_event, cancel,
-                 *, available=None, excluded=None):
+                 *, available=None, excluded=None, changed=None):
         self._primary = {account: len(streams) for account, streams in primary.items()}
         self._remaining = sum(self._primary.values())
         self._candidates = candidates
@@ -56,11 +56,14 @@ class SpareProbes:
         self._withdrawn = threading.Event()
         self._active_primary = {}
         self._available = available
-        self._excluded = excluded
+        self._excluded = excluded if excluded is not None else set()
+        self._continuous = changed is not None
         self._active_spares = 0
         self._budget = {}
         self._admitting = False
-        self._changed = threading.Event()
+        # A previous window may still hold this provider. Its release
+        # must wake the current scheduler without polling the inventory.
+        self._changed = changed if changed is not None else threading.Event()
 
     def cancelled(self):
         # A pause can clear again before an interrupted analyzer returns.
@@ -111,6 +114,21 @@ class SpareProbes:
         )
 
     def _next_account(self):
+        if self._continuous:
+            # Leave a blocked provider's FIFO intact. When a probe releases its
+            # login it wakes this loop, including while A is still measuring.
+            # Prefer independent providers before borrowing from an
+            # account that could still need a primary bitrate retry.
+            for aid in sorted(self._candidates, key=lambda a: bool(self._primary.get(a))):
+                if aid in self._excluded or not self._all_reserved(aid):
+                    continue
+                try:
+                    free = self._available(aid)
+                except Exception:
+                    continue
+                if type(free) is int and free > 0:
+                    return aid
+            return None
         for aid in self._candidates:
             if not self._primary.get(aid):
                 return aid
@@ -155,6 +173,9 @@ class SpareProbes:
     def try_once(self, account, get_available_slots):
         if not self.can_start(account):
             return False
+        if self._continuous:
+            free = get_available_slots(account)
+            return type(free) is int and free > 0 and self.can_start(account)
         if account not in self._budget:
             self._budget[account] = 0
             free = get_available_slots(account)
@@ -170,17 +191,19 @@ class SpareProbes:
     def spare_started(self, account):
         self._admitting = False
         self._active_spares += 1
-        self._budget[account] -= 1
-        if not self._budget[account]:
-            self._candidates.pop(account, None)
+        if not self._continuous:
+            self._budget[account] -= 1
+            if not self._budget[account]:
+                self._candidates.pop(account, None)
         self._started()
 
     def spare_finished(self, account, started):
         if started:
             self._active_spares -= 1
-            # Close the wave before a released login can be reused.
-            self._budget[account] = 0
-            self._candidates.pop(account, None)
+            if not self._continuous:
+                # The two-channel mode lends each login at most once.
+                self._budget[account] = 0
+                self._candidates.pop(account, None)
         else:
             self._admitting = False
         self._changed.set()

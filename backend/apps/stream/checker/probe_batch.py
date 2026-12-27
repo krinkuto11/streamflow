@@ -40,7 +40,7 @@ class ChannelProbeBatch:
     def __init__(
         self, service, *, streams, plans, analysis_params, threshold_config,
         udi, get_account_limiter, channel_id, channel_name, update_run_progress,
-        priority_m3u_ids, priority_mode, profile_progress_context, scoring_weights,
+        priority_m3u_ids, priority_mode, profile_progress_context, scoring_weights, transition_lock=None,
     ):
         self.service = service
         self.channel_id = channel_id
@@ -68,7 +68,7 @@ class ChannelProbeBatch:
             if row["m3u_account_id"] not in (None, "")
         }, key=str)
         # The scheduler and heartbeat publish snapshots under the same lock.
-        self._lock = threading.RLock()
+        self._lock = transition_lock or threading.RLock()
         self._progress = dict(
             _threshold_config=threshold_config,
             analysis_params=analysis_params,

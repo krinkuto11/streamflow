@@ -113,20 +113,21 @@ Stopping a check cancels pending work and cannot be undone. Use the search in
 **Settings** to find a profile or open **System Health** to preview a support report.
 
 On `dev`, **Settings → Advanced → Run Policy → Automation Run Policy → Channel overlap (experimental)**
-lets free provider slots start sources from the next channel. This also
-works when the current channel uses only one of two logins or has no sources
-from that provider. After the first channel saves, the second can share slots
-with the third. The option is off by default. Playback has priority. Both
-channels share one worker budget and the existing provider limits. Open
-**Stream Checker → Current Progress** to see which accounts are measuring
-on each channel. After a resume the main total includes earlier work. See [Full Check maintenance](docs/full-check-maintenance.md)
-for eligibility and how to switch back.
+sets how many adjacent channels a Full Check can work on. The default is
+**1 channel (off)**. Existing users who opted in keep a limit of two.
+Choose up to three or four to let a free provider slot move from B to C and
+D while A is still measuring. All channels share the existing worker,
+provider and login limits. Playback takes priority. Open **Stream Checker
+→ Current Progress** to see which channels and accounts are measuring.
+See [Full Check maintenance](docs/full-check-maintenance.md) for examples,
+pause and resume behavior.
 
 ## Notifications and mobile views on `dev`
 
 Select the **bell** in the sidebar or the phone header to see recent checks,
 Dispatcharr connection warnings and channels skipped at the Shadow Monitor
-limit. **View run** opens the saved check. Warning links take you to the
+limit. Only unread warnings and failures increase the badge count. Successful
+and stopped checks stay in the list. **View run** opens the saved check. Warning links take you to the
 relevant setting. **Mark all as read** applies to this browser.
 
 On narrow screens, **Stream Checker**, **Changelog**, **Analytics**, automation

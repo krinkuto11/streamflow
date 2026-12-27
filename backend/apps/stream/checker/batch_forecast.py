@@ -6,6 +6,7 @@ import math
 import time
 from collections import Counter, OrderedDict
 from dataclasses import dataclass
+from apps.core.channel_overlap import DEFAULT_OVERLAP_LIMIT, effective_overlap_limit
 
 
 def wait_reasons(progress):
@@ -53,13 +54,13 @@ def window(seconds, confidence='low', spread=0.5):
 class BatchForecast:
     """Access under the checker lock. Never retain stream or channel identities."""
 
-    def __init__(self, work, config, history, *, mode, force, overlap):
+    def __init__(self, work, config, history, *, mode, force, overlap, channel_overlap_limit=DEFAULT_OVERLAP_LIMIT):
         self.pending = Counter(work)
         self.local = {}
         self.rate = None
         self.started = None
         self.scope = hashlib.sha256(json.dumps([
-            mode, force, overlap, config.get('stream_analysis', {}),
+            mode, force, effective_overlap_limit(overlap, channel_overlap_limit), config.get('stream_analysis', {}),
             config.get('concurrent_streams', {}), config.get('concurrent_streams.enabled', True),
         ], sort_keys=True, default=str).encode()).digest()
         limit = config.get('concurrent_streams.global_limit', 10)

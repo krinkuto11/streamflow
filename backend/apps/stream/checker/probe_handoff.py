@@ -105,6 +105,15 @@ class ProbeHandoff:
             if self._publish:
                 self._publish(result)
 
+    def restore_progress(self, progress):
+        """Reattach later channels when the head of the window advances."""
+        with self._lock:
+            for sid, (_, _, _, live) in self._running.items():
+                progress.start(sid)
+                progress.carry(live, following=True)
+            for sid, result in self._confirmed.items():
+                progress.finish(sid, result)
+
     def claimed(self):
         with self._lock:
             return set(self._running) | set(self._confirmed)

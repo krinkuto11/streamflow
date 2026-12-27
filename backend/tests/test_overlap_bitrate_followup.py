@@ -12,7 +12,8 @@ from backend.tests.test_shared_channel_probes import _shared
 
 
 @pytest.mark.parametrize('already_running', [True, False], ids=['keep-running', 'start-during-recheck'])
-def test_independent_provider_can_measure_during_bitrate_recheck(batch, monkeypatch, already_running):
+@pytest.mark.parametrize('width', [2, 4])
+def test_independent_provider_can_measure_during_bitrate_recheck(batch, monkeypatch, already_running, width):
     # A = 11,12 and B = 21,22. The final digit identifies the provider.
     _shared(batch)
     scope = 'a' * 64
@@ -80,7 +81,7 @@ def test_independent_provider_can_measure_during_bitrate_recheck(batch, monkeypa
             calls.append('B1')
 
     batch.hook = coordinate
-    results = batch.run(allow_channel_overlap=True)
+    results = batch.run(allow_channel_overlap=True, channel_overlap_limit=width)
 
     assert Counter(row[0] for row in batch.calls) == {11: 2, 12: 1, 21: 1, 22: 1}
     assert calls == ['recheck', 'rechecked', 'B1']

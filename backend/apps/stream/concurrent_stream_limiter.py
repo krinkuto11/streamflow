@@ -31,7 +31,7 @@ import uuid
 from collections import defaultdict, deque
 from dataclasses import dataclass
 from contextlib import ExitStack, nullcontext
-from typing import Dict, List, Optional, Any, Callable
+from typing import Dict, List, Optional, Any, Callable, Union
 from concurrent.futures import ThreadPoolExecutor, Future
 from apps.core.logging_config import setup_logging
 
@@ -2618,7 +2618,8 @@ class SmartStreamScheduler:
         spare_streams: Optional[List[Dict[str, Any]]] = None,
         spare_cancel: Optional[Any] = None,
         spare_release_callback: Optional[Callable] = None,
-        spare_executor: Optional[ThreadPoolExecutor] = None,
+        spare_executor: Optional[Union[ThreadPoolExecutor, Dict[int, ThreadPoolExecutor]]] = None,
+        spare_signal: Optional[threading.Event] = None,
         spare_excluded_accounts: Optional[set] = None,
         spare_params: Optional[dict] = None,
         carried_probes: Optional[Any] = None,
@@ -2657,7 +2658,9 @@ class SmartStreamScheduler:
             spare_params: Full analysis parameters for spare work during a lightweight retry.
             carried_probes: Reservations transferred from the preceding window.
             spare_release_callback: Undo a spare start without publishing a result.
-            spare_executor: Optional caller-owned executor for spare work only.
+            spare_signal: Wake the current scheduler on earlier probe releases.
+            spare_executor: Caller-owned executor, or a mapping by source ID
+                to allow a rolling window to join each channel independently.
                 Requires shared probe_slots. The caller joins this executor and
                 receives spare results exclusively through progress_callback,
                 which can run after this method returns its primary results.
@@ -2722,7 +2725,7 @@ class SmartStreamScheduler:
                     abort_event, spare_cancel,
                     available=(self.account_limiter.get_available_slots
                                if spare_excluded_accounts is not None else None),
-                    excluded=spare_excluded_accounts,
+                    excluded=spare_excluded_accounts, changed=spare_signal,
                 )
                 if carried_probes is not None:
                     with capacity_transition_lock:
@@ -3155,7 +3158,8 @@ class SmartStreamScheduler:
                         except Exception as exc:
                             logger.warning("Spare probe failed (%s)", type(exc).__name__)
 
-                    return spare_executor.submit(run_detached)
+                    pool = spare_executor[stream['id']] if isinstance(spare_executor, dict) else spare_executor
+                    return pool.submit(run_detached)
                 return executor.submit(wrapped_check)
 
             # Submit all streams with stagger delay — runs concurrently with

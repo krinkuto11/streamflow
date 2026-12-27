@@ -3,6 +3,7 @@ import { Label } from '@/components/ui/label.jsx'
 import { Switch } from '@/components/ui/switch.jsx'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
 import { ResetSetting } from './SettingsFeedback.jsx'
+import { channelOverlapLimit, channelOverlapPolicy } from '@/lib/settings-draft.js'
 
 export function SettingField({ id, label, value, defaultValue, onChange, hint, type = 'number', disabled, ...props }) {
   const resolved = value ?? defaultValue
@@ -40,6 +41,30 @@ export function RefreshIntervals({ data, edit, basic }) {
   </Card>
 }
 
+function ChannelOverlapSetting({ data, edit, basic }) {
+  const limit = channelOverlapLimit(data)
+  const setLimit = value => edit('automation', channelOverlapPolicy(value))
+  if (basic) return limit > 1 ? <p className="text-sm">
+    Experimental channel overlap is enabled for up to {limit} channels. Change this in Advanced.
+  </p> : null
+  return <div className="space-y-2">
+    <Label htmlFor="allow-channel-overlap">Channel overlap (experimental)</Label>
+    <select id="allow-channel-overlap" aria-describedby="channel-overlap-hint" value={limit}
+      onChange={event => setLimit(Number(event.target.value))}
+      className="block h-11 w-full max-w-xs rounded-md border border-input bg-background px-3 text-sm text-foreground focus-visible:outline-2 focus-visible:outline-ring">
+      <option value="1">1 channel (off)</option>
+      <option value="2">Up to 2 channels</option>
+      <option value="3">Up to 3 channels</option>
+      <option value="4">Up to 4 channels</option>
+    </select>
+    <p id="channel-overlap-hint" className="text-xs leading-relaxed text-muted-foreground">
+      Full Checks can use spare provider slots for upcoming channels. Playback and retries take priority.
+      Dashboard and Stream Checker → Current Progress show how many channels are measuring and which accounts they use.
+    </p>
+    <ResetSetting label="Channel overlap" value={limit} defaultValue={1} onReset={setLimit} />
+  </div>
+}
+
 export function RunPolicy({ data, edit, basic }) {
   const bind = field => ({ value: data[field], onChange: value => edit('automation', { [field]: value }) })
   return <Card>
@@ -58,10 +83,7 @@ export function RunPolicy({ data, edit, basic }) {
         After downtime every due period may start in one pass. Set a cap to defer extra periods.
       </p>}
       <div className="space-y-3 border-t pt-4">
-        {!basic && <SettingField id="allow-channel-overlap" label="Channel overlap (experimental)" defaultValue={false}
-          {...bind('allow_channel_overlap')}
-          hint="Use free provider slots for the next channel during Full Checks. Playback has priority. Dashboard and Stream Checker → Current Progress show which accounts are measuring each channel. Turn off to process one channel at a time." />}
-        {basic && data.allow_channel_overlap && <p className="text-sm">Experimental channel overlap is enabled in Advanced.</p>}
+        <ChannelOverlapSetting data={data} edit={edit} basic={basic} />
         <SettingField id="maintenance-window-enabled" label="Maintenance window" defaultValue={false} {...bind('maintenance_window_enabled')}
           hint="Pause automatic runs during the same time window each day." />
         <div className="grid gap-4 sm:grid-cols-2">

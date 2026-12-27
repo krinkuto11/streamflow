@@ -19,6 +19,7 @@ from apps.api.schemas import (
     SingleEntityProfileAssignmentSchema,
 )
 from apps.core.api_responses import error_response
+from apps.core.channel_overlap import valid_overlap_limit
 from apps.core.exceptions import ValidationError
 from apps.core.logging_config import setup_logging
 
@@ -184,6 +185,7 @@ def handle_global_automation_settings_response(
     global_settings_keys = {
         "regular_automation_enabled",
         "allow_channel_overlap",
+        "channel_overlap_limit",
         "validate_existing_streams",
         "playlist_update_interval_minutes",
         "catch_up_max_periods_per_cycle",
@@ -222,6 +224,8 @@ def handle_global_automation_settings_response(
             global_updates = {key: updates[key] for key in global_settings_keys if key in updates}
             if "allow_channel_overlap" in global_updates and type(global_updates["allow_channel_overlap"]) is not bool:
                 return jsonify({"error": "Channel overlap must be true or false."}), 400
+            if "channel_overlap_limit" in global_updates and not valid_overlap_limit(global_updates["channel_overlap_limit"]):
+                return jsonify({"error": "Channel overlap limit must be an integer from 2 to 4."}), 400
 
             manager_updates = {}
             if "enabled_m3u_accounts" in updates:

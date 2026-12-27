@@ -1,4 +1,4 @@
-"""Transient progress for a single admitted pair, never persisted with the checker state."""
+"""Transient progress for a bounded measurement window, never persisted with the checker state."""
 
 from contextlib import contextmanager
 import re
@@ -39,7 +39,7 @@ class OverlapProgress:
     operation. Status readers can therefore snapshot under the service lock.
     """
 
-    def __init__(self, generation, first, second, account_names=None):
+    def __init__(self, generation, first, second, account_names=None, *, following=()):
         self.generation = generation
         self.primary = first[0]
         self._lock = threading.Lock()
@@ -53,10 +53,11 @@ class OverlapProgress:
         self._followups = set()
         self._phase = 'saving'
         self._closed = set()
-        self._probing = [0, 0]
+        self._probing = [0] * (2 + len(following))
         self._carried = []
+        self._future = []
         self._overlapped = False
-        for owner, (cid, name, streams) in enumerate((first, second)):
+        for owner, (cid, name, streams) in enumerate((first, second, *following)):
             ids = []
             for stream in streams:
                 sid = stream['id']
@@ -78,9 +79,15 @@ class OverlapProgress:
         with self._lock:
             return self._overlapped
 
-    def carry(self, live):
+    def _observe_locked(self):
+        if ((self._probing[0] or any(live.is_set() for live in self._carried))
+                and (any(self._probing[1:]) or any(live.is_set() for live in self._future))):
+            self._overlapped = True
+
+    def carry(self, live, *, following=False):
         with self._lock:
-            self._carried.append(live)
+            (self._future if following else self._carried).append(live)
+            self._observe_locked()
 
     @contextmanager
     def probing(self, sid):
@@ -90,8 +97,7 @@ class OverlapProgress:
             counted = owner is not None and (owner not in self._closed or sid in self._followups)
             if counted:
                 self._probing[owner] += 1
-                if all(self._probing) or (owner == 1 and any(live.is_set() for live in self._carried)):
-                    self._overlapped = True
+                self._observe_locked()
         try:
             yield
         finally:
@@ -152,8 +158,8 @@ class OverlapProgress:
 
     def close_round(self):
         with self._lock:
-            self._close_locked(0)
-            self._close_locked(1)
+            for owner in range(len(self._channels)):
+                self._close_locked(owner)
 
     def begin_followup(self, phase, ids):
         with self._lock:
@@ -184,13 +190,14 @@ class OverlapProgress:
 
     def snapshot(self):
         with self._lock:
-            first, second = [self._row(*channel) for channel in self._channels]
-            for row in (first, second):
+            first, *following = [self._row(*channel) for channel in self._channels]
+            for row in (first, *following):
                 row['phase'] = 'measuring' if row['running'] or row['waiting'] else 'queued'
-            if not (second['running'] or second['waiting'] or second['pending']):
-                second['phase'] = 'awaiting_validation'
+                if row is not first and not (row['running'] or row['waiting'] or row['pending']):
+                    row['phase'] = 'awaiting_validation'
             if 0 in self._closed:
                 first['phase'] = self._phase if self._followups else 'saving'
             elif not (first['pending'] or first['running'] or first['waiting']):
-                first['phase'] = 'waiting_for_pair' if second['running'] or second['waiting'] else 'saving'
-            return [first, second]
+                busy = any(row['running'] or row['waiting'] for row in following)
+                first['phase'] = 'waiting_for_pair' if busy else 'saving'
+            return [first, *following]
