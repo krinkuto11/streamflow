@@ -13,6 +13,19 @@ const queue = { completed: 152, failed: 2, in_progress: 2, queue_size: 2, queued
 const streamCheckerStatus = { checking: true, sync_batch_execution_active: true, queue }
 
 describe('Resumed Full Check progress', () => {
+  it('targets the waiting resume without offering to clear its independent event queue', () => {
+    function page(resumed) {
+      const automation = { run_status: { state: 'queued', stage: 'queued', resumed } }
+      const checker = { checking: true, stream_checking_mode: true, queue: { in_progress: 1, queue_size: 1 } }
+      const view = liveRun(automation, checker, 0)
+      useRunStatus.mockReturnValue({ status: automation, streamCheckerStatus: checker, now: 0, view })
+      return render(<MemoryRouter><Dashboard /></MemoryRouter>)
+    }
+    expect(page(true)).toContain('Stop Full Check')
+    expect(page(true)).not.toContain('Stop queue')
+    expect(page(false)).toContain('Stop queue')
+  })
+
   it('uses the entire run for the main bar and scopes the smaller batch on both pages', () => {
     const view = liveRun(status, streamCheckerStatus, 0)
     useRunStatus.mockReturnValue({ status, streamCheckerStatus, now: 0, view })
