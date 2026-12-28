@@ -73,13 +73,18 @@ function OpenPosition({ index, primary }) {
 }
 
 export function ChannelOverlap({ view }) {
-  const { overlapChannels: channels, overlapLimit: limit = 2, steadyOverlap, overlapPrimary } = view
-  if (!channels) return null
+  const { overlapChannels: channels, overlapLimit: limit = 2, steadyOverlap, overlapPrimary, preflight } = view
+  const notice = preflight && <div role="status" className="rounded-lg border border-primary/40 bg-primary/5 p-3 text-sm wrap-anywhere">
+    <strong>Teamarr Preflight · <ChannelName channel={preflight} /></strong>
+    <p className="text-xs text-muted-foreground">Event checks have priority between Full Check channels. They do not count toward the Full Check total.</p>
+  </div>
+  if (!channels) return notice
   if (!channels.length && !steadyOverlap) return <p className="text-xs text-muted-foreground">
     Channel overlap enabled · {limit === 2 ? 'No active pair' : 'No simultaneous measurements · Up to ' + limit + ' channels'}
   </p>
   const measuring = channels.filter(row => row.running > 0).length
-  const status = !channels.length ? (overlapPrimary?.channel_name ? 'Primary channel only' : 'Updating channels')
+  const status = preflight ? 'Waiting for event checks'
+    : !channels.length ? (overlapPrimary?.channel_name ? 'Primary channel only' : 'Updating channels')
     : channels.length > 2 ? measuring + ' of ' + channels.length + ' channels measuring'
     : measuring === 2 ? 'Both channels measuring' : measuring === 1 ? 'One channel measuring' : 'No probes running'
   const size = steadyOverlap ? limit : channels.length
@@ -91,6 +96,7 @@ export function ChannelOverlap({ view }) {
         {status}
       </span>
     </div>
+    {notice}
     <div className={'grid gap-3 md:auto-rows-[minmax(15rem,auto)] md:grid-cols-2 ' + columns}>
       {Array.from({ length: size }, (_, index) => {
         const row = channels[index]

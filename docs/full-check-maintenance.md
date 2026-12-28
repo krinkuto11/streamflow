@@ -32,3 +32,9 @@ Adjacent channels must share the same automation profile. Monitoring sessions, u
 **Stream Checker → Current Progress** and **Dashboard** show totals and active accounts per channel. A card marked **Queued** or **Awaiting validation** has no active measurement. The layout keeps the selected number of positions when a channel finishes. The next channel becomes primary. Dashed cards reserve space until fresh status arrives. The detailed table follows the primary channel and waits for matching data during a handoff. Scoring, updates and checkpoints stay in channel order.
 
 Set **1 channel (off)** to disable overlap. Reducing the limit before resuming a paused run also reduces its remaining window. An increase takes effect on a fresh run. Previously enabled configurations and checkpoints without a saved limit use two channels.
+
+### When a Teamarr event takes priority
+
+The checker releases the active probes before running queued event checks. The Full Check bar keeps its own channel count. **Current Progress** shows the event name and its stream details separately. The empty positions in the overlap grid belong to the Full Check. They fill again as regular channels start.
+
+For example, if a source on channel C finished while A and B were active, StreamFlow can keep that result across an event check. It verifies the current assignment, source, route, profile and measurement settings before using it. A newer event measurement takes precedence. Interrupted probes may need a fresh check. Viewer protection and capacity limits still apply. These temporary results stay in memory within the current batch and do not replace saved pause checkpoints.

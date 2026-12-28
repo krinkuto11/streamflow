@@ -73,7 +73,17 @@ export function liveRun(automation, checker, now, stale = false) {
   const progress = checker?.progress || {}
   const paused = run.state === 'paused' || Boolean(run.can_discard && !run.active)
   const full = paused || run.active || ['running', 'queued'].includes(run.state)
-  const single = Boolean(checker?.single_channel_check_active || (progress.is_single_channel_check && !progress.stale))
+  // An inline preflight owns the detail pane, but the synchronous queue and
+  // automation counters still describe the Full Check. Require live ownership
+  // so an old preflight snapshot cannot turn a standalone check into a batch.
+  const preflight = run.state === 'running' && run.stage === 'quality_checking' && !paused &&
+    checker?.sync_batch_execution_active === true && !checker.parallel_checks?.length &&
+    !stale && !checker.progress_stale && !progress.stale && progress.run_mode === 'teamarr_preflight' &&
+    progress.is_single_channel_check === true && validId(queue.current_channel) &&
+    String(progress.channel_id) === String(queue.current_channel)
+    ? { channel_id: queue.current_channel, channel_name: typeof progress.channel_name === 'string' ? progress.channel_name : '' }
+    : null
+  const single = !preflight && Boolean(checker?.single_channel_check_active || (progress.is_single_channel_check && !progress.stale))
   const checking = Boolean(checker?.checking || checker?.stream_checking_mode || single ||
     queue.queue_size > 0 || queue.in_progress > 0 || queue.current_channel != null)
   const measuring = !paused && checking && (!full ||
@@ -82,7 +92,7 @@ export function liveRun(automation, checker, now, stale = false) {
   const label = paused ? 'Full Check paused'
     : run.pause_requested ? 'Pausing Full Check'
       : run.state === 'queued' ? (checking ? 'Queue active · Full Check queued' : 'Full Check queued')
-        : full ? 'Full Check' : single ? 'Single channel check' : 'Stream Checker queue'
+        : preflight ? 'Full Check · Teamarr Preflight' : full ? 'Full Check' : single ? 'Single channel check' : 'Stream Checker queue'
 
   const completed = (count(queue.completed) ?? 0) + (count(queue.failed) ?? 0)
   const total = completed + (count(queue.in_progress) ?? 0) + (count(queue.queue_size ?? queue.queued) ?? 0)
@@ -106,7 +116,7 @@ export function liveRun(automation, checker, now, stale = false) {
     ? (currentBatchOnly ? 'Current batch · ' : '') +
       (count(queue.processed_streams_count) ?? '—') + '/' + queue.total_streams_count + ' streams processed' +
       (count(queue.analyzed_streams_count) != null ? ' · ' + queue.analyzed_streams_count + ' measured' : '')
-    : measuring && count(progress.total_streams) != null
+    : measuring && !preflight && count(progress.total_streams) != null
       ? (count(progress.current_stream) ?? '—') + '/' + progress.total_streams + ' streams this channel'
       : full && count(run.counts?.streams_analyzed) != null ? run.counts.streams_analyzed + ' stream results' : 'Stream count pending'
   const unavailable = stale || !automation || !checker
@@ -122,11 +132,11 @@ export function liveRun(automation, checker, now, stale = false) {
   const overlap = useQueue && (limit == null || (validCount(limit) && limit >= 2 && limit <= 4)) &&
     Boolean(queue.channel_overlap_enabled ?? (limit == null ? run.channel_overlap_enabled : limit > 1))
   const overlapChannels = overlap && full && !outdated && run.state !== 'queued' && !checker?.parallel_checks?.length
-    ? activeChannels(queue.active_channels, limit ?? 4, queue.channel_overlap_primary_id) : null
+    ? preflight ? [] : activeChannels(queue.active_channels, limit ?? 4, queue.channel_overlap_primary_id) : null
   const steadyOverlap = limit != null && overlapChannels !== null
   // Status and progress are polled independently. Never attach a previous
   // channel's counters or account details to the new primary.
-  const primaryId = queue.channel_overlap_primary_id
+  const primaryId = preflight ? null : queue.channel_overlap_primary_id
   const overlapPrimary = overlapChannels?.[0] ?? (steadyOverlap && validId(primaryId)
     ? { channel_id: primaryId, channel_name: String(progress.channel_id) === String(primaryId) &&
         typeof progress.channel_name === 'string' ? progress.channel_name : '' }
@@ -135,7 +145,7 @@ export function liveRun(automation, checker, now, stale = false) {
   return {
     active: Boolean(full || checking), full: Boolean(full), paused, label,
     unavailable, outdated: Boolean(outdated), checking, measuring, selecting,
-    overlap, overlapChannels, overlapLimit, steadyOverlap, overlapPrimary, resumedBatch,
+    overlap, overlapChannels, overlapLimit, steadyOverlap, overlapPrimary, resumedBatch, preflight,
     channels: channelText, streams: streamText,
     percent: percent == null ? null : Math.max(0, Math.min(100, percent)),
     wait: useQueue ? waitText(queue.wait_reasons) : '',

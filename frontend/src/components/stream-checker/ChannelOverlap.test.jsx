@@ -47,6 +47,55 @@ function snapshot({ check = run, channels = queue.active_channels, changes, stat
 }
 
 describe('Full Check channel overlap', () => {
+  const event = {
+    sync_batch_execution_active: true, stream_checking_mode: true,
+    progress: { ...progress, channel_id: 17, channel_name: 'Cup 203.0.113.8',
+      is_single_channel_check: true, run_mode: 'teamarr_preflight', percentage: 6,
+      streams_detail: [{ id: 33, name: 'Event feed', status: 'checking' }] },
+  }
+  const boundary = { channel_overlap_limit: 4, current_channel: 17, in_progress: 0,
+    channel_overlap_primary_id: null, completed: 12, queue_size: 13 }
+
+  it('keeps the window and Full Check counters while showing a priority preflight separately', () => {
+    const { view, dashboard, current } = snapshot({ changes: boundary, channels: [], status: event })
+    expect(view).toMatchObject({ label: 'Full Check · Teamarr Preflight', channels: '12/25 channels',
+      percent: 48, steadyOverlap: true, overlapPrimary: null })
+    for (const html of [dashboard, current(true), current(false)]) {
+      expect(html).toContain('Fourth channel')
+      expect(html).toContain('Teamarr Preflight · Cup [hidden endpoint] (#17)')
+      expect(html).not.toContain('203.0.113.8')
+      expect(html).toContain('Waiting for event checks')
+      expect(html).not.toContain('Primary channel details')
+    }
+    expect(current(false)).toContain('Event feed')
+    // Previous primary data cannot bleed into a priority check, or vice versa.
+    const next = snapshot({ changes: { ...boundary, channel_overlap_primary_id: 8 } })
+    expect(next.current(false)).toContain('Primary channel details · News (#8)')
+    expect(next.current(false)).not.toContain('Event feed')
+    expect(snapshot({ changes: { ...boundary, channel_overlap_primary_id: 8 }, status: event }).dashboard)
+      .not.toContain('News')
+  })
+
+  it('requires a current inline preflight and respects disabled overlap', () => {
+    for (const options of [
+      { stale: true }, { check: { ...run, state: 'paused' } }, { check: { state: 'completed' } },
+      { check: { ...run, state: 'queued' } }, { changes: { ...boundary, current_channel: 18 } },
+      { status: { ...event, progress_stale: true } }, { status: { ...event, parallel_checks: [{}] } },
+      { status: { ...event, sync_batch_execution_active: false } },
+      { status: { ...event, progress: { ...event.progress, run_mode: 'single_channel_check' } } },
+    ]) {
+      const { view } = snapshot({ changes: boundary, status: event, ...options })
+      expect(view.preflight).toBeNull()
+      expect(view.steadyOverlap).toBe(false)
+    }
+    const standalone = snapshot({ check: {}, changes: boundary, status: event })
+    expect(standalone.view.label).toBe('Single channel check')
+    const sequential = snapshot({ status: event, changes: { ...boundary, channel_overlap_enabled: false, channel_overlap_limit: 1 } })
+    expect(sequential.view.channels).toBe('12/25 channels')
+    expect(sequential.current(false)).toContain('Event feed')
+    expect(sequential.current(false)).not.toContain('Fourth channel')
+  })
+
   it('replaces the single-channel dashboard label and masks it when the pair clears', () => {
     function page(channels) {
       const status = { run_status: run }
