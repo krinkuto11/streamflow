@@ -72,6 +72,7 @@ export function liveRun(automation, checker, now, stale = false) {
   const queue = checker?.queue || {}
   const progress = checker?.progress || {}
   const paused = run.state === 'paused' || Boolean(run.can_discard && !run.active)
+  const autoResumePending = paused && run.auto_resume_pending === true
   const full = paused || run.active || ['running', 'queued'].includes(run.state)
   // An inline preflight owns the detail pane, but the synchronous queue and
   // automation counters still describe the Full Check. Require live ownership
@@ -89,7 +90,7 @@ export function liveRun(automation, checker, now, stale = false) {
   const measuring = !paused && checking && (!full ||
     ['quality_checking', 'quality_queueing'].includes(run.stage) || Boolean(checker?.sync_batch_execution_active))
   const useQueue = measuring && !single
-  const label = paused ? 'Full Check paused'
+  const label = autoResumePending ? 'Full Check · Auto-resume pending' : paused ? 'Full Check paused'
     : run.pause_requested ? 'Pausing Full Check'
       : run.state === 'queued' ? (checking ? 'Queue active · Full Check queued' : 'Full Check queued')
         : preflight ? 'Full Check · Teamarr Preflight' : full ? 'Full Check' : single ? 'Single channel check' : 'Stream Checker queue'
@@ -143,13 +144,14 @@ export function liveRun(automation, checker, now, stale = false) {
     : null)
   const overlapLimit = overlap ? limit ?? Math.max(2, overlapChannels?.length ?? 0) : 1
   return {
-    active: Boolean(full || checking), full: Boolean(full), paused, label,
+    active: Boolean(full || checking), full: Boolean(full), paused, autoResumePending, label,
     unavailable, outdated: Boolean(outdated), checking, measuring, selecting,
     overlap, overlapChannels, overlapLimit, steadyOverlap, overlapPrimary, resumedBatch, preflight,
     channels: channelText, streams: streamText,
     percent: percent == null ? null : Math.max(0, Math.min(100, percent)),
     wait: useQueue ? waitText(queue.wait_reasons) : '',
-    timing: paused ? { remaining: 'Paused' } : useQueue && !outdated ? queueTiming(queue, now) : { remaining: 'ETA unknown' },
+    timing: paused ? { remaining: autoResumePending ? 'Waiting for Dispatcharr' : 'Paused' }
+      : useQueue && !outdated ? queueTiming(queue, now) : { remaining: 'ETA unknown' },
   }
 }
 

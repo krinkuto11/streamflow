@@ -2935,6 +2935,10 @@ if __name__ == '__main__':
                 logger.info("Automation service will not start - setup wizard has not been completed")
             else:
                 manager = get_automation_manager()
+                try:
+                    manager.full_check.prepare_restart()
+                except Exception:
+                    logger.exception("Could not verify the saved Full Check. Automatic resume skipped")
                 service = get_stream_checker_service()
                 automation_controls = service.config.get('automation_controls', {})
                 
@@ -3019,51 +3023,14 @@ if __name__ == '__main__':
             
         try:
             if check_wizard_complete():
-                def startup_udi_refresh():
-                    """Wait for Dispatcharr to become ready, then do a full UDI refresh."""
-                    from apps.core.api_utils import get_udi_manager
-                    from apps.udi.fetcher import UDIFetcher
-
-                    POLL_INTERVAL_SECONDS = 10
-                    MAX_WAIT_SECONDS = 300
-
-                    fetcher = UDIFetcher()
-                    elapsed = 0
-
-                    logger.info(
-                        f"Startup UDI refresh: polling Dispatcharr every {POLL_INTERVAL_SECONDS}s "
-                        f"(max {MAX_WAIT_SECONDS}s)..."
-                    )
-
-                    while elapsed < MAX_WAIT_SECONDS:
-                        if fetcher.test_connection():
-                            logger.info(
-                                f"Dispatcharr ready after {elapsed}s - starting UDI refresh..."
-                            )
-                            break
-                        if dispatcharr_gate.status(get_dispatcharr_config())["paused"]:
-                            logger.info("Startup refresh paused until Dispatcharr access is restored")
-                            return
-                        logger.info(
-                            f"Dispatcharr not ready yet ({elapsed}s elapsed) - "
-                            f"retrying in {POLL_INTERVAL_SECONDS}s..."
-                        )
-                        time.sleep(POLL_INTERVAL_SECONDS)
-                        elapsed += POLL_INTERVAL_SECONDS
-                    else:
-                        logger.error(
-                            f"Dispatcharr did not become ready within {MAX_WAIT_SECONDS}s. "
-                            "Skipping startup UDI refresh - use 'Reload UDI' on the dashboard."
-                        )
-                        return
-
+                def refresh_at_startup():
+                    from apps.udi.startup import startup_udi_refresh
                     try:
-                        udi = get_udi_manager()
-                        udi.initialize(force_refresh=True)
-                    except Exception as e:
-                        logger.error(f"Background startup UDI refresh failed: {e}")
+                        startup_udi_refresh(get_automation_manager())
+                    except Exception:
+                        logger.exception("Background startup UDI refresh failed")
 
-                threading.Thread(target=startup_udi_refresh, name="Startup-UDI-Refresh", daemon=True).start()
+                threading.Thread(target=refresh_at_startup, name="Startup-UDI-Refresh", daemon=True).start()
         except Exception as e:
              logger.error(f"Failed to start UDI background refresh thread: {e}")
     else:

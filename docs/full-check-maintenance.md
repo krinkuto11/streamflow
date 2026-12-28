@@ -4,13 +4,25 @@ A regular scheduled or manual Full Check can pause during its quality stage. Use
 
 While paused, scheduled ticks cannot start a second Full Check. Resume reloads the Dispatcharr inventory, checks assignments and profile settings, and skips playlist updates, validation and matching. It reuses confirmed results for up to 24 hours if channel identity, stream IDs, order, accounts and sources still match. Interrupted, changed and stale items need fresh work. Stream Checker and Dashboard show the overall total. **Since resume** counts only the current segment and lists the number processed before the break. Elapsed time counts each segment once and excludes the maintenance break. Previously saved reports are unchanged.
 
-If a profile, priority or assignment changed, review the explanation and discard the saved run before deliberately starting a new one. An unavailable inventory or a running monitoring session may only require waiting. Discard advances the original periods like a manual stop. A leftover checkpoint after an unexpected restart requires a decision as well. If the previous process was publishing the report, inspect Changelog before discarding. No report is retried automatically.
+If a profile, priority or assignment changed, review the explanation and discard the saved run before deliberately starting a new one. An unavailable inventory or a running monitoring session may only require waiting. Discard advances the original periods like a manual stop. If the previous process was publishing the report, inspect Changelog before discarding. No report is retried automatically.
+
+## Automatic recovery after a restart
+
+**Settings → Advanced → Run Policy → Automation Run Policy → Auto-resume Full Checks after restart** is on by default. Turn it off and select **Save Changes** to review interrupted checks manually. The setting applies to both scheduled and manually started Full Checks.
+
+StreamFlow can continue the same run if it was actively checking quality and saved progress within the last 24 hours. **Auto-resume pending** means StreamFlow is waiting for authenticated Dispatcharr access and a fresh inventory. If Dispatcharr rejected the credentials, update them under **Settings → Connections**. StreamFlow respects the access pause while it waits. It validates the saved run and reuses eligible results as it would for a manual resume.
+
+Choose **Keep paused** on the startup screen or Dashboard to cancel automatic recovery for this run and keep the saved results. The Dashboard also offers **Resume now** and **Discard paused run** while recovery is pending. **Resume now** still requires a successful inventory check.
+
+Deliberately paused checks stay paused. Stopped checks never restart automatically. Checkpoints created by older versions without a recorded running state, stale checkpoints and interruptions outside the quality stage require review.
 
 The existing database stores one manifest and confirmed per-channel rows. They contain IDs, fingerprints and selected numeric or categorical measurements. Raw URLs, credentials, labels and arbitrary error text are excluded. Names for confirmed streams come from the refreshed inventory when present. Keep the existing data volume across container updates.
 
 ## API
 
 Read `GET /api/automation/status` and use the exact `run_status.run_id` as `{"run_id":"..."}` in a POST to `/api/automation/pause-run`, `/api/automation/resume-run` or `/api/automation/discard-run`. A 202 response acknowledges the request. Refresh status to confirm the transition. A 409 means the observed state no longer permits the operation. Ordinary connectivity retries continue using their existing policy.
+
+While `run_status.auto_resume_pending` is true the state remains `paused`. Sending `pause-run` at this point keeps the check paused for manual recovery. The global boolean `auto_resume_full_check` is available through GET and PUT on `/api/settings/automation/global`.
 
 ## Optional overlap
 

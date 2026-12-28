@@ -18,6 +18,7 @@ const connection = {
 const policy = {
   'run-all-due-periods': 'Run all due periods',
   'catch-up-max-periods': 'Catch-up cap',
+  'auto-resume-full-check': 'Auto-resume Full Checks after restart',
   'maintenance-window-enabled': 'Maintenance window',
   'allow-channel-overlap': 'Channel overlap (experimental)',
   'maintenance-window-start': 'Maintenance window start',

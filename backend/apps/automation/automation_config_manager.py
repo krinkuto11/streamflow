@@ -25,6 +25,7 @@ logger = setup_logging(__name__)
 # Configuration directory
 CONFIG_DIR = Path(os.environ.get('CONFIG_DIR', '/app/data'))
 AUTOMATION_CONFIG_FILE = CONFIG_DIR / 'automation_config.json'
+_FULL_CHECK_SETTINGS = ["auto_resume_full_check", "allow_channel_overlap", "channel_overlap_limit"]
 PERIOD_EXTRA_SETTING_KEYS = {
     "priority",
     "catch_up_missed_runs",
@@ -136,11 +137,12 @@ class AutomationConfigManager:
     # --- Global Settings ---
 
     def get_global_settings(self) -> Dict[str, Any]:
-        overlap = self.db.get_system_settings_multi(["allow_channel_overlap", "channel_overlap_limit"])
-        limit = overlap.get("channel_overlap_limit")
+        full_check = self.db.get_system_settings_multi(_FULL_CHECK_SETTINGS)
+        limit = full_check.get("channel_overlap_limit")
         return {
             "regular_automation_enabled": self._get_config_dict("regular_automation_enabled", False),
-            "allow_channel_overlap": overlap.get("allow_channel_overlap") is True,
+            "auto_resume_full_check": full_check.get("auto_resume_full_check", True) is True,
+            "allow_channel_overlap": full_check.get("allow_channel_overlap") is True,
             "channel_overlap_limit": limit if valid_overlap_limit(limit) else DEFAULT_OVERLAP_LIMIT,
             "playlist_update_interval_minutes": self._get_config_dict("playlist_update_interval_minutes", {"type": "interval", "value": 5}),
             "validate_existing_streams": self._get_config_dict("validate_existing_streams", False),
@@ -187,16 +189,17 @@ class AutomationConfigManager:
             
         if "channel_overlap_limit" in updates and not valid_overlap_limit(updates["channel_overlap_limit"]):
             return False
-        if "allow_channel_overlap" in updates and type(updates["allow_channel_overlap"]) is not bool:
-            return False
-        if "allow_channel_overlap" in updates or "channel_overlap_limit" in updates:
+        for key in ("auto_resume_full_check", "allow_channel_overlap"):
+            if key in updates and type(updates[key]) is not bool:
+                return False
+        if any(key in updates for key in _FULL_CHECK_SETTINGS):
             from apps.database.connection import get_session
             from apps.database.models import SystemSetting
 
             # A concurrent run must never see a newly enabled switch with a
             # previous, potentially higher ceiling. Preserve partial updates.
             with get_session() as db, db.begin():
-                for key in ("allow_channel_overlap", "channel_overlap_limit"):
+                for key in _FULL_CHECK_SETTINGS:
                     if key in updates:
                         db.merge(SystemSetting(key=key, value=updates[key]))
         if "regular_automation_enabled" in updates:

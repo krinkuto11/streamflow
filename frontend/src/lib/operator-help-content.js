@@ -407,6 +407,16 @@ export const operatorHelpDetailTopics = [
         },
       },
       {
+        name: 'Auto-resume Full Checks after restart',
+        controlType: 'Visible UI setting',
+        defaultValue: 'On',
+        location: 'Settings -> Advanced -> Run Policy -> Automation Run Policy -> Auto-resume Full Checks after restart',
+        locationTo: '/settings#auto-resume-full-check',
+        effect: 'After a StreamFlow restart, a Full Check interrupted during quality checks can continue once StreamFlow refreshes the Dispatcharr inventory. A manual pause stays in effect.',
+        useWhen: 'Leave this on for unattended recovery. Choose Keep paused during startup to resume one saved run manually later.',
+        risk: 'Older checkpoints without a recorded running state and checks with no progress for over 24 hours need manual review. A saved run blocks new Full Checks until resolved.',
+      },
+      {
         name: 'Maintenance window',
         controlType: 'Visible UI setting',
         defaultValue: 'Configured globally, disabled by default',

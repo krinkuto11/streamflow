@@ -532,6 +532,14 @@ intend to abandon that progress. Start a fresh run separately with
 **Run automation**. **Stop Full Check** and **Stop queue** cancel their
 respective work. A stale status warning calls for a refresh before acting.
 
+After a restart, **Auto-resume pending** means StreamFlow is waiting for
+fresh Dispatcharr data before continuing an interrupted Full Check. Choose
+**Keep paused** to resume manually later. An intentional pause survives a
+restart. To change the default, open **Settings → Advanced → Run Policy →
+Automation Run Policy → Auto-resume Full Checks after restart** and select
+**Save Changes**. See [Full Check maintenance](full-check-maintenance.md)
+for eligibility and recovery steps.
+
 **Latest saved check** shows the recorded run number and time separately
 from current activity. Select a count to see the matching channel and stream
 pairs from that exact report. Quality issues can overlap with failures and

@@ -1,9 +1,56 @@
+import { useState } from 'react'
+import { Button } from '@/components/ui/button.jsx'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
 import { Progress } from '@/components/ui/progress.jsx'
+import { useVisiblePolling } from '@/hooks/use-visible-polling.js'
+import { useToast } from '@/hooks/use-toast.js'
 import { getStartupDurationDisplay } from '@/lib/startup-duration-display.js'
-import { Loader2 } from 'lucide-react'
+import { automationAPI } from '@/services/api.js'
+import { Loader2, Pause } from 'lucide-react'
 
-export default function StreamFlowInitializingScreen({ initialization = null }) {
+function StartupFullCheck({ run, busy, onPause }) {
+  if (!run?.auto_resume_pending || !run.run_id) return null
+  return <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3 text-sm">
+    <div role="status">
+      <strong>Full Check · Auto-resume pending</strong>
+      <p>StreamFlow will continue the saved check once it refreshes the Dispatcharr data.</p>
+    </div>
+    {run.can_pause && <Button variant="outline" disabled={busy || run.pause_requested} onClick={onPause}>
+      <Pause className="mr-2 size-4" />Keep paused
+    </Button>}
+  </div>
+}
+
+// The startup gate hides the dashboard and its shared poller until the first
+// inventory is ready. Read only automation status, and stop if no recovery waits.
+function StartupRecovery() {
+  const [run, setRun] = useState()
+  const [busy, setBusy] = useState(false)
+  const { toast } = useToast()
+  const refresh = useVisiblePolling(async signal => {
+    try {
+      const { data } = await automationAPI.getStatus({ signal, timeout: 10000 })
+      if (!signal.aborted) setRun(data.run_status?.auto_resume_pending ? data.run_status : null)
+    } catch {
+      if (!signal.aborted) setRun(undefined)
+    }
+  }, 5000, run !== null)
+  async function pause() {
+    setBusy(true)
+    try {
+      await automationAPI.pauseRun(run.run_id)
+      toast({ title: 'Pause requested' })
+    } catch {
+      toast({ title: 'Could not pause the Full Check. Review its current status.', variant: 'destructive' })
+    } finally {
+      refresh()
+      setBusy(false)
+    }
+  }
+  return <StartupFullCheck run={run} busy={busy} onPause={pause} />
+}
+
+export default function StreamFlowInitializingScreen({ initialization = null, run, busy, onPause }) {
   const progress = Number.isFinite(Number(initialization?.percentage))
     ? Math.max(0, Math.min(100, Number(initialization.percentage)))
     : 0
@@ -40,6 +87,8 @@ export default function StreamFlowInitializingScreen({ initialization = null }) 
               </div>
             </div>
           </div>
+          {onPause ? <StartupFullCheck run={run} busy={busy} onPause={onPause} />
+            : initialization?.inProgress && <StartupRecovery />}
           <p className="text-sm text-muted-foreground">
             The dashboard will load automatically when startup is complete.
           </p>

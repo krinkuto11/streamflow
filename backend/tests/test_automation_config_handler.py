@@ -1,9 +1,11 @@
+import pytest
 from flask import Flask
 
 from apps.api.automation_handlers import (
     handle_automation_periods_response,
     handle_global_automation_settings_response,
 )
+from apps.automation.automation_config_manager import AutomationConfigManager
 
 
 class DummyConfigManager:
@@ -103,6 +105,54 @@ def test_get_automation_config_includes_enabled_m3u_accounts():
     data = response.get_json()
     assert data["enabled_m3u_accounts"] == [1, 4]
     assert data["m3u_refresh_wait"]["retry_failed_providers"] is False
+
+
+def _global_settings(manager, **updates):
+    with Flask(__name__).app_context():
+        response, status = handle_global_automation_settings_response(
+            method="PUT" if updates else "GET",
+            updates=updates,
+            get_automation_config_manager=AutomationConfigManager,
+            check_wizard_complete=lambda: True,
+            get_automation_manager=lambda: manager,
+        )
+        return status, response.get_json()
+
+
+def test_auto_resume_defaults_on_and_persists_independently_of_scheduler_and_overlap():
+    manager = DummyAutomationManager()
+    status, initial = _global_settings(manager)
+    assert status == 200 and initial["auto_resume_full_check"] is True
+    assert AutomationConfigManager().db.get_system_setting("auto_resume_full_check") is None
+
+    status, result = _global_settings(manager, auto_resume_full_check=False)
+    assert status == 200 and result["settings"]["auto_resume_full_check"] is False
+    assert _global_settings(manager, allow_channel_overlap=True, channel_overlap_limit=4)[0] == 200
+    assert _global_settings(manager)[1]["auto_resume_full_check"] is False
+
+    status, result = _global_settings(manager, auto_resume_full_check=True)
+    assert status == 200 and result["settings"]["auto_resume_full_check"] is True
+    current = _global_settings(manager)[1]
+    assert current["auto_resume_full_check"] is True
+    assert current["allow_channel_overlap"] is True and current["channel_overlap_limit"] == 4
+    assert not manager.start_called and not manager.stop_called
+
+
+@pytest.mark.parametrize("bad", [None, 0, 1, "false", "true", [], {}])
+def test_invalid_auto_resume_rejects_all_settings_before_writing(bad):
+    manager = DummyAutomationManager()
+    changes = dict(auto_resume_full_check=bad, allow_channel_overlap=True, enabled_m3u_accounts=[1])
+    assert _global_settings(manager, **changes)[0] == 400
+    assert not AutomationConfigManager().update_global_settings(settings=changes)
+    current = _global_settings(manager)[1]
+    assert current["auto_resume_full_check"] is True
+    assert current["allow_channel_overlap"] is False
+    assert current["enabled_m3u_accounts"] == []
+
+
+def test_corrupt_auto_resume_setting_does_not_opt_in():
+    AutomationConfigManager().db.set_system_setting("auto_resume_full_check", "false")
+    assert _global_settings(DummyAutomationManager())[1]["auto_resume_full_check"] is False
 
 
 def test_get_automation_periods_includes_runtime_skip_history():
