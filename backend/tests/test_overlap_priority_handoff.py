@@ -2,6 +2,7 @@
 
 from collections import Counter
 import threading
+import time
 from unittest.mock import Mock
 
 import pytest
@@ -182,6 +183,83 @@ def test_interrupted_queue_drain_cannot_publish_or_resume_parked_results(batch, 
     assert batch.commits == [1, 2, 3, 4]
     assert Counter(row[0] for row in batch.calls) == Counter([11, 21, 31, 32, 41, 31, 32, 41, 42])
     _released()
+
+
+def test_last_callbacks_share_one_deadline_before_the_priority_check(batch, priority, monkeypatch):
+    """C31 and D41 have finished reading but neither has reported at the cutover."""
+    ready = {sid: threading.Event() for sid in (21, 31, 32, 41)}
+    publish = {sid: threading.Event() for sid in (31, 41)}
+    deadlines = {}
+    waits = {}
+    clock = Mock(time=time.time)
+    clock.monotonic.return_value = 10.0
+    monkeypatch.setattr('apps.stream.checker.channel_window.time', clock)
+    monkeypatch.setattr('apps.stream.checker.probe_handoff.time', clock)
+    analyze = batch.service._checker_analyze_stream
+    finish = ProbeHandoff.finish
+    wait = ProbeHandoff.wait_for_results
+
+    def completed(self, result):
+        finish(self, result)
+        ready[result['stream_id']].set()
+
+    def probe(stream_id, **kwargs):
+        result = analyze(stream_id, **kwargs)
+        if stream_id in publish:
+            ready[stream_id].set()
+            if not publish[stream_id].wait(4) or kwargs['preempt_check']():
+                return {'stream_id': stream_id, 'preempted': True}
+        return result
+
+    def hold_first(sid):
+        if sid == 11:
+            assert all(event.wait(4) for event in ready.values())
+
+    def transition(self, deadline):
+        sid, = self.claimed() & publish.keys()
+        assert not self._cancel.is_set()
+        deadlines[sid] = deadline
+        settled = self._settled.wait
+
+        def finish_during_wait(timeout):
+            waits[sid] = timeout
+            publish[sid].set()
+            # Simulate the scheduling delay without a wall-clock assertion.
+            clock.monotonic.return_value += 0.125
+            return settled(4)
+
+        monkeypatch.setattr(self._settled, 'wait', finish_during_wait)
+        wait(self, deadline)
+        assert sid in {row['stream_id'] for row in self.completed_results()}
+
+    monkeypatch.setattr(ProbeHandoff, 'finish', completed)
+    monkeypatch.setattr(ProbeHandoff, 'wait_for_results', transition)
+    monkeypatch.setattr('apps.stream.stream_checker_service.analyze_stream', probe)
+    batch.hook = hold_first
+    result = priority()
+    assert deadlines == {31: 10.25, 41: 10.25}
+    assert waits == {31: 0.25, 41: 0.125}
+    assert batch.commits == [1, 2, 3, 4]
+    assert [result[i]['overlap_streams'] for i in [3, 4]] == [2, 1]
+    assert Counter(row[0] for row in batch.calls) == Counter([11, 21, 31, 32, 41, 42, 51])
+
+
+def test_settled_probes_never_wait_out_the_priority_budget(monkeypatch):
+    handoff = ProbeHandoff({'capacity_transition_lock': threading.RLock()}, 2, 2, threading.Event())
+    waiting = Mock(side_effect=AssertionError('unexpected wait after the last callback'))
+    monkeypatch.setattr(handoff._settled, 'wait', waiting)
+    try:
+        deadline = time.monotonic() + 0.25
+        handoff.wait_for_results(deadline)
+        handoff.start({'id': 31}, None)
+        handoff.finish({'stream_id': 31})
+        handoff.wait_for_results(deadline)
+        handoff.start({'id': 32}, None)
+        handoff.release(32)
+        handoff.wait_for_results(deadline)
+        waiting.assert_not_called()
+    finally:
+        handoff.drain(cancel=True)
 
 
 def test_withdrawn_worker_releases_its_login_and_is_retried_after_the_game(batch, priority, monkeypatch):

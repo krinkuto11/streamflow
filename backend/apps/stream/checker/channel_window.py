@@ -2,6 +2,7 @@
 
 import logging
 import threading
+import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -13,6 +14,7 @@ from .spare_capacity import account_id, spare_candidates
 logger = logging.getLogger("apps.stream.stream_checker_service")
 
 _parked = ContextVar('parked_overlap_probes', default=None)
+_PRIORITY_HANDOFF_SECONDS = 0.25
 
 
 @contextmanager
@@ -57,6 +59,13 @@ def discard_pending(pending):
 def park_pending(pending):
     """Close all pools first. Keep only confirmed raw results, never reservations."""
     members = tuple(pending.items())
+    # One shared probe polling interval for the entire window. A probe that
+    # just finished reading may still be publishing its result. Viewer
+    # preemption stays active throughout, and no new work is admitted here.
+    deadline = time.monotonic() + _PRIORITY_HANDOFF_SECONDS
+    for _, member in members:
+        if member.handoff is not None and not member.cancel.is_set():
+            member.handoff.wait_for_results(deadline)
     discard_pending(pending)
     return {cid: member for cid, member in members if member.park()}
 
