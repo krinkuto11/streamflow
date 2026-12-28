@@ -83,6 +83,9 @@ export function RunPolicy({ data, edit, basic }) {
         After downtime every due period may start in one pass. Set a cap to defer extra periods.
       </p>}
       <div className="space-y-3 border-t pt-4">
+        {!basic && <SettingField id="auto-resume-full-check" label="Auto-resume Full Checks after restart"
+          defaultValue={true} {...bind('auto_resume_full_check')}
+          hint="After a StreamFlow restart, continue interrupted quality checks once Dispatcharr data is fresh. A manual pause stays in effect." />}
         <ChannelOverlapSetting data={data} edit={edit} basic={basic} />
         <SettingField id="maintenance-window-enabled" label="Maintenance window" defaultValue={false} {...bind('maintenance_window_enabled')}
           hint="Pause automatic runs during the same time window each day." />

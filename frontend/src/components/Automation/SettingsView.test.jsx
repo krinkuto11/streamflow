@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { ActivePolicies, existingChannelChecks, profilePayload, SettingsView, useSettingsView } from './SettingsView.jsx'
 import { RefreshIntervals, RunPolicy } from './SettingsFields.jsx'
 import { searchSettings, settingCatalog, settingsLocation } from '@/lib/settings-navigation.js'
+import { getOperatorHelpDetailTopic } from '@/lib/operator-help-content.js'
 
 function Example({ target }) {
   const view = useSettingsView(target)
@@ -28,6 +29,18 @@ describe('Settings view', () => {
     expect(html).toContain('id="allow-channel-overlap"')
   })
 
+  it('enables automatic recovery by default and links search and help to the switch', () => {
+    const renderSwitch = data => renderToStaticMarkup(<RunPolicy data={data} />)
+      .match(/<button[^>]*id="auto-resume-full-check"[^>]*>/)?.[0]
+    expect(renderSwitch({})).toContain('aria-checked="true"')
+    expect(renderSwitch({ auto_resume_full_check: false })).toContain('aria-checked="false"')
+    const setting = getOperatorHelpDetailTopic('automation-periods').settings.find(item =>
+      item.name === 'Auto-resume Full Checks after restart')
+    expect(setting.locationTo).toBe('/settings#auto-resume-full-check')
+    expect(searchSettings(settingCatalog([]), 'resume restart')[0].to).toBe(setting.locationTo)
+    expect(settingsLocation('#auto-resume-full-check')).toMatchObject({ tab: 'run-policy', target: 'auto-resume-full-check' })
+  })
+
   it('uses the saved preference, reveals a deep link and leaves the preference unchanged', () => {
     const save = vi.fn()
     vi.stubGlobal('window', { localStorage: { getItem: () => 'Basic', setItem: save } })
@@ -36,6 +49,8 @@ describe('Settings view', () => {
     expect(html).not.toContain('id="udi-refresh-interval"')
     expect(html).toContain('Experimental channel overlap is enabled')
     expect(html).not.toContain('id="allow-channel-overlap"')
+    expect(html).not.toContain('id="auto-resume-full-check"')
+    expect(render('auto-resume-full-check')).toContain('id="auto-resume-full-check"')
     expect(html).toContain('id="maintenance-window-start"')
     expect(render('allow-channel-overlap')).toContain('id="allow-channel-overlap"')
     expect(save).not.toHaveBeenCalled()

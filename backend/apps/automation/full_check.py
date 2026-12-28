@@ -2,8 +2,8 @@
 
 Only one cycle may own the checker. A manifest and the confirmed channel rows
 live in the existing settings table. Nothing here changes the schedule or
-acts as a retry queue. A leftover manifest after a crash requires an explicit
-operator decision, including when final publication might already have run.
+acts as a retry queue. Only a recent, explicitly running quality stage can
+resume at startup. In particular, never repeat publication after a crash.
 """
 from datetime import datetime
 from functools import cached_property
@@ -14,12 +14,15 @@ import re
 import threading
 import time
 
+from apps.config.dispatcharr_config import get_dispatcharr_config
 from apps.core.channel_overlap import DEFAULT_OVERLAP_LIMIT, effective_overlap_limit
 from apps.database.connection import get_session
 from apps.database.models import SystemSetting
 
 MANIFEST = 'full-check:v1'
 ROWS = MANIFEST + ':channel:'
+RUNNING = MANIFEST + ':running'
+STOP_REQUEST = 'automation_manual_stop_request'
 MAX_AGE = 24 * 3600
 
 
@@ -34,6 +37,11 @@ def _saved_overlap_limit(plan):
 def fingerprint(value):
     data = json.dumps(value, sort_keys=True, separators=(',', ':'), default=str)
     return hashlib.sha256(data.encode()).hexdigest()
+
+
+def _dispatcharr_target():
+    base = (get_dispatcharr_config().get_base_url() or '').rstrip('/')
+    return fingerprint(base) if base else None
 
 
 def scope(periods, profiles):
@@ -183,6 +191,67 @@ class FullCheck:
         self.notice = None
         self.accepting = False
         self.loaded = False
+        self.pending_restart = None
+        self.startup_checked = False
+        self.running_target = None
+
+    def _marker(self, plan, at):
+        return dict(run_id=plan['run_id'], at=at, target=self.running_target)
+
+    def _forget_restart(self):
+        """Caller holds lock. Do this before acknowledging a pause or taking ownership."""
+        with get_session() as db, db.begin():
+            db.query(SystemSetting).filter_by(key=RUNNING).delete(synchronize_session=False)
+        self.pending_restart = None
+
+    def _restart_allowed(self, plan):
+        target = _dispatcharr_target()
+        with get_session() as db:
+            row = db.get(SystemSetting, RUNNING)
+            marker = row.value if row else None
+            if not isinstance(marker, dict) or marker.get('run_id') != plan['run_id']:
+                return False
+            if not target or marker.get('target') != target:
+                return False
+            self.running_target = target
+            at = marker.get('at')
+            if type(at) not in (int, float) or not 0 <= time.time() - at <= MAX_AGE:
+                return False
+            setting = db.get(SystemSetting, 'auto_resume_full_check')
+            if setting is not None and setting.value is not True:
+                return False
+            stop = db.get(SystemSetting, STOP_REQUEST)
+            request = stop.value if stop else None
+            return request is None or (
+                isinstance(request, dict) and bool(request.get('run_id'))
+                and str(request['run_id']) != str(plan['run_id'])
+            )
+
+    def prepare_restart(self):
+        """Snapshot the interrupted run once, before starting the scheduler or serving requests."""
+        with self.lock:
+            if self.startup_checked:
+                return
+            self.startup_checked = True
+            plan = self.load()
+            if not plan or self.owner or self.blocked or plan['phase'] != 'quality_checking':
+                return
+            if self._restart_allowed(plan):
+                self.pending_restart = plan['run_id']
+            else:
+                self._forget_restart()
+
+    def restart_candidate(self):
+        """Recheck the operator's settings, stop request and age after waiting for Dispatcharr."""
+        with self.lock:
+            if self.pending_restart and not self._restart_allowed(self.checkpoint):
+                self._forget_restart()
+            return self.pending_restart
+
+    def prevent_restart(self):
+        with self.lock:
+            if self.checkpoint:
+                self._forget_restart()
 
     def load(self):
         with self.lock:
@@ -203,15 +272,23 @@ class FullCheck:
                 self.loaded = True
             return self.checkpoint
 
-    def claim(self, resume_id=None):
+    def claim(self, resume_id=None, *, automatic=False):
         with self.lock:
             if self.owner:
+                return False
+            if automatic and (not resume_id or self.restart_candidate() != resume_id):
                 return False
             plan = self.load()
             if plan and (plan['run_id'] != resume_id or self.blocked):
                 return False
             if resume_id and not plan:
                 return False
+            if resume_id:
+                # Do not retry a failed validation on every boot. restore() re-arms
+                # recovery only once the run can actually continue checking.
+                self._forget_restart()
+                if not automatic:
+                    self.running_target = None
             self.owner = True
             self.notice = None
             self.requested.clear()
@@ -221,11 +298,17 @@ class FullCheck:
         with self.lock:
             self.owner = self.accepting = False
             self.requested.clear()
+            if self.checkpoint and self.checkpoint['phase'] == 'quality_checking':
+                self._forget_restart()
 
     def request(self, run_id):
         with self.lock:
+            if self.pending_restart and self.pending_restart == run_id:
+                self._forget_restart()
+                return True
             if not self.accepting or not self.checkpoint or self.checkpoint['run_id'] != run_id:
                 return False
+            self._forget_restart()
             self.requested.set()
             return True
 
@@ -239,7 +322,9 @@ class FullCheck:
             plan = self.load()
             paused = plan and not self.owner
             overlap_limit = _saved_overlap_limit(plan)
-            status.update(can_pause=self.accepting and not self.requested.is_set(),
+            pending = bool(self.pending_restart)
+            status.update(can_pause=pending or (self.accepting and not self.requested.is_set()),
+                          auto_resume_pending=pending,
                           pause_requested=self.requested.is_set(),
                           can_resume=bool(paused and not self.blocked), can_discard=bool(paused),
                           resume_blocked_reason=self.blocked,
@@ -248,8 +333,12 @@ class FullCheck:
                 return status
             current, total = len(self.confirmed), len(plan['channels'])
             message = self.blocked or self.notice or 'Full Check paused. Resume or discard it before another run.'
+            if pending:
+                message = ('StreamFlow will resume this Full Check after refreshing the Dispatcharr inventory. '
+                           'Choose Keep paused to resume manually later.')
             progress = dict(current=current, total=total, percent=int(100 * current / max(1, total)), message=message)
-            status.update(state='paused', status='paused', stage='paused', stage_label='Paused',
+            status.update(state='paused', status='paused', stage='paused',
+                          stage_label='Waiting for Dispatcharr' if pending else 'Paused',
                           active=False, run_id=plan['run_id'], started_at=plan['started_at'],
                           forced=plan['forced'], forced_period_id=plan['forced_period_id'],
                           duration_seconds=plan['elapsed'], elapsed_seconds=plan['elapsed'],
@@ -266,11 +355,14 @@ class FullCheck:
                     targets={str(k): [int(v) for v in values] for k, values in targets.items()},
                     overlap=limit > 1, channel_overlap_limit=limit, report=report)
         with self.lock:
+            self.running_target = _dispatcharr_target() if phase == 'quality_checking' else None
             with get_session() as db, db.begin():
                 if self.checkpoint and self.checkpoint['run_id'] == plan['run_id']:
                     db.merge(SystemSetting(key=MANIFEST, value=plan))
                 else:
                     db.add(SystemSetting(key=MANIFEST, value=plan))
+                if phase == 'quality_checking':
+                    db.merge(SystemSetting(key=RUNNING, value=self._marker(plan, time.time())))
             self.checkpoint = plan
             self.confirmed.clear()
             self.accepting = phase == 'quality_checking'
@@ -305,11 +397,19 @@ class FullCheck:
                 # Elapsed time is kept with the completed row to avoid rewriting
                 # the manifest (potentially thousands of channel IDs) per save.
                 db.merge(SystemSetting(key=MANIFEST + ':elapsed', value=elapsed))
+                # UPDATE only. A late channel completion must never undo a pause or stop.
+                db.query(SystemSetting).filter_by(key=RUNNING).update(
+                    {'value': self._marker(self.checkpoint, saved['at'])},
+                    synchronize_session=False)
             self.checkpoint['elapsed'] = elapsed
             self.confirmed.add(channel_id)
 
     def restore(self, udi, channels):
         plan = self.checkpoint
+        target = _dispatcharr_target()
+        if self.running_target and self.running_target != target:
+            raise ResumeBlocked('Dispatcharr changed during recovery. Review the saved run.')
+        self.running_target = target
         if set(plan['channels']) != set(channels):
             raise ResumeBlocked('The selection changed or a channel is monitored. Review it before starting again.')
         valid, expired = {}, []
@@ -324,6 +424,7 @@ class FullCheck:
                 else:
                     expired.append(cid)
                     db.delete(row)
+            db.merge(SystemSetting(key=RUNNING, value=self._marker(plan, now)))
         with self.lock:
             self.confirmed.difference_update(expired)
             self.accepting = True
@@ -345,6 +446,7 @@ class FullCheck:
                         (SystemSetting.key == MANIFEST) | SystemSetting.key.startswith(MANIFEST + ':')
                     ).delete(synchronize_session=False)
             self.checkpoint = self.blocked = self.notice = None
+            self.pending_restart = None
             self.confirmed.clear()
             self.accepting = False
             self.requested.clear()
@@ -353,11 +455,13 @@ class FullCheck:
 class FullCheckControl:
     """Keep schedule ticks and manual triggers out of an owned or paused cycle."""
 
+    MANUAL_STOP_REQUEST_KEY = STOP_REQUEST
+
     @cached_property
     def full_check(self):
         return FullCheck()
 
-    def maintenance_action(self, action, run_id):
+    def maintenance_action(self, action, run_id, *, automatic=False):
         check = self.full_check
         if action == 'pause':
             return check.request(run_id)
@@ -376,7 +480,7 @@ class FullCheckControl:
                 self._update_run_status(state='aborted', stage='aborted', stage_label='Discarded',
                                         message='Saved Full Check discarded.')
                 return True
-            if action != 'resume' or not check.claim(run_id):
+            if action != 'resume' or not check.claim(run_id, automatic=automatic):
                 return False
         try:
             threading.Thread(target=self._run_claimed_cycle, args=(plan['forced'], plan['forced_period_id'], plan),

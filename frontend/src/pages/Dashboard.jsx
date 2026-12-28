@@ -517,7 +517,7 @@ export default function Dashboard() {
   const displayRunStageLabel = streamRunActive ? streamCheckerRunDisplay.displayStageLabel : runStageLabel
   const displayRunningRun = runningRun || streamRunActive
   const runDisplayStageLabel = skippedRunDisplay.stageLabel || displayRunStageLabel
-  const runDisplayBadgeLabel = view.paused ? 'Paused' : streamRunActive
+  const runDisplayBadgeLabel = view.autoResumePending ? 'Waiting' : view.paused ? 'Paused' : streamRunActive
     ? 'Running'
     : skippedRunDisplay.badgeLabel || (skippedRun
       ? 'Waiting'
@@ -685,7 +685,8 @@ export default function Dashboard() {
     message: udiStats?.message || udiInitProgress?.message || '',
   }
   if (udiBootstrapInitializing) {
-    return <StreamFlowInitializingScreen initialization={udiInitialization} />
+    return <StreamFlowInitializingScreen initialization={udiInitialization} run={runStatus}
+      busy={Boolean(actionLoading) || view.unavailable} onPause={() => handleRunCommand('pause')} />
   }
 
   const runBadgeClass = displayRunningRun
@@ -706,6 +707,7 @@ export default function Dashboard() {
   if (view.paused || view.unavailable || view.full) {
     actionStates.runAutomation.disabled = true
     actionStates.runAutomation.reason = view.unavailable ? 'Waiting for current check status.'
+      : view.autoResumePending ? 'The saved Full Check is waiting for Dispatcharr.'
       : view.paused ? 'Resume or discard the paused run before starting a new one.' : 'A Full Check is already active.'
   }
   const showStopRunAction = !view.paused && (displayRunningRun || isProcessing || (queuedRun && stopFullCheck))

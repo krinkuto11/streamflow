@@ -34,9 +34,9 @@ export function MaintenanceButtons({ run, busy, onCommand }) {
   if (!run?.run_id) return null
   return <>
     {run.can_pause && <Button variant="outline" disabled={busy || run.pause_requested}
-      onClick={() => onCommand('pause')}><Pause className="mr-2 size-4" />Pause</Button>}
+      onClick={() => onCommand('pause')}><Pause className="mr-2 size-4" />{run.auto_resume_pending ? 'Keep paused' : 'Pause'}</Button>}
     {run.can_resume && <Button disabled={busy}
-      onClick={() => onCommand('resume')}><Play className="mr-2 size-4" />Resume</Button>}
+      onClick={() => onCommand('resume')}><Play className="mr-2 size-4" />{run.auto_resume_pending ? 'Resume now' : 'Resume'}</Button>}
     {run.can_discard && <Button variant="outline" disabled={busy}
       onClick={() => onCommand('discard')}><Trash2 className="mr-2 size-4" />Discard paused run</Button>}
   </>

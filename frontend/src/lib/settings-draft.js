@@ -44,6 +44,7 @@ const fieldLabels = {
   epg_schedule: 'EPG refresh interval',
   udi_refresh_schedule: 'UDI refresh interval',
   catch_up_max_periods_per_cycle: 'Catch-up cap',
+  auto_resume_full_check: 'Auto-resume Full Checks after restart',
   enabled: 'Record playback stability',
   api_key: 'API key',
   clear_api_key: 'Remove saved API key',

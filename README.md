@@ -109,7 +109,13 @@ These steps describe the development branch. The stable image may have different
 4. To try a scoring change offline, edit a profile under **Settings → Automation → Profiles**. Open **Stream Checking → Preview scores and stream order**, select up to 20 channels and choose **Compare scores**. The preview uses saved measurements without opening streams, saving the draft or changing Dispatcharr assignments.
 
 For eligible Full Checks, the **Dashboard** offers **Pause** and **Resume**.
-Stopping a check cancels pending work and cannot be undone. Use the search in
+After a StreamFlow restart, an interrupted quality check continues automatically
+once StreamFlow refreshes the Dispatcharr inventory and validates the saved run.
+Choose **Keep paused** during startup to resume it manually later. A manual pause
+survives restarts. Stopping a check cancels pending work and cannot be undone.
+To turn off automatic recovery, open **Settings → Advanced → Run Policy →
+Automation Run Policy → Auto-resume Full Checks after restart** and save.
+Use the search in
 **Settings** to find a profile or open **System Health** to preview a support report.
 
 On `dev`, **Settings → Advanced → Run Policy → Automation Run Policy → Channel overlap (experimental)**

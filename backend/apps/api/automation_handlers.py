@@ -184,6 +184,7 @@ def handle_global_automation_settings_response(
     config_manager = get_automation_config_manager()
     global_settings_keys = {
         "regular_automation_enabled",
+        "auto_resume_full_check",
         "allow_channel_overlap",
         "channel_overlap_limit",
         "validate_existing_streams",
@@ -222,6 +223,8 @@ def handle_global_automation_settings_response(
             manager = get_automation_manager()
 
             global_updates = {key: updates[key] for key in global_settings_keys if key in updates}
+            if "auto_resume_full_check" in global_updates and type(global_updates["auto_resume_full_check"]) is not bool:
+                return jsonify({"error": "Automatic Full Check resume must be true or false."}), 400
             if "allow_channel_overlap" in global_updates and type(global_updates["allow_channel_overlap"]) is not bool:
                 return jsonify({"error": "Channel overlap must be true or false."}), 400
             if "channel_overlap_limit" in global_updates and not valid_overlap_limit(global_updates["channel_overlap_limit"]):

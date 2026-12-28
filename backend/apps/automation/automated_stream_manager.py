@@ -1180,7 +1180,6 @@ class AutomatedStreamManager(FullCheckControl):
     RUN_SNAPSHOT_SETTINGS_KEY = "streamflow_run_snapshot_settings"
     RUN_SNAPSHOT_DEFAULT_MAX_BYTES = 50 * 1024
     RUN_SNAPSHOT_DEFAULT_RETENTION = 50
-    MANUAL_STOP_REQUEST_KEY = "automation_manual_stop_request"
     
     def __init__(self, config_file=None):
         self.full_check = FullCheck()
@@ -7161,6 +7160,7 @@ class AutomatedStreamManager(FullCheckControl):
 
         self._persist_manual_stop_request()
         self._manual_stop_requested.set()
+        self.full_check.prevent_restart()
         self._update_run_status(
             message="Stop requested; active automation run is shutting down",
         )
@@ -7197,6 +7197,7 @@ class AutomatedStreamManager(FullCheckControl):
             self._update_run_status(
                 message="Stop requested; automation is shutting down",
             )
+        self.full_check.prevent_restart()
         self.automation_running = False
         self.running = False
         self.automation_wake_event.set()  # Wake up thread to exit

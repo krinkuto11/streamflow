@@ -21,6 +21,16 @@ describe('connection tests', () => {
 })
 
 describe('settings change review', () => {
+  it('saves auto-resume independently of regular automation and channel overlap', () => {
+    const saved = { regular_automation_enabled: false, auto_resume_full_check: true, allow_channel_overlap: true }
+    const draft = { ...saved, auto_resume_full_check: false }
+    const changes = settingsChanges({ automation: saved }, { automation: draft })
+    expect(changes).toEqual([expect.objectContaining({
+      label: 'Auto-resume Full Checks after restart', from: 'On', to: 'Off',
+    })])
+    expect(changedFields(changes, 'automation', draft)).toEqual({ auto_resume_full_check: false })
+  })
+
   it('maps one visible overlap choice to an opt-in and integer limit while preserving unrelated switches', () => {
     const initial = { regular_automation_enabled: false, allow_channel_overlap: false, channel_overlap_limit: 4 }
     expect(channelOverlapLimit(initial)).toBe(1)
