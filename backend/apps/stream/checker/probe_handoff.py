@@ -122,6 +122,11 @@ class ProbeHandoff:
         with self._lock:
             return len(self._confirmed)
 
+    def completed_results(self):
+        """Only confirmed scheduler callbacks can survive a priority interruption."""
+        with self._lock:
+            return list(self._confirmed.values())
+
     def drain(self, *, cancel=False):
         if cancel:
             self._cancel.set()

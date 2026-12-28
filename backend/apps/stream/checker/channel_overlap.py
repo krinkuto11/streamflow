@@ -130,6 +130,7 @@ class ChannelPair:
         self.spare = None
         self.progress = None
         self.handoff = None
+        self.parked = False
         self.ahead = 0
         self.cancel = _CancelSpare(paused)
 
@@ -255,6 +256,32 @@ class ChannelPair:
         if cid == self.second and not refresh and self.handoff is not None:
             if _route_identity(udi, self.spare) != self.routes:
                 self.handoff.invalidate()
+        if self.parked and _route_identity(udi, self.spare) != self.routes:
+            raise RuntimeError('channel_changed_during_measurement')
+
+    def park(self):
+        """Detach from an already joined window. Never reopen its executors."""
+        if self.handoff is None or not self.handoff.count():
+            return False
+        self.results = self.handoff.completed_results()
+        self.peak = self.handoff.peak
+        self.handoff = self.progress = None
+        self.parked = True
+        return True
+
+    def can_resume(self, service, udi, channel, streams, profile, plans):
+        """After intervening work, stale early probes fall back to a normal pass."""
+        try:
+            return (
+                service._sync_batch_generation == self.generation
+                and _identity(channel, streams) == self.identities[self.second]
+                and _fingerprint(profile) == self.profile
+                and _route_identity(udi, self.spare) == self.routes
+                and all(plan.fingerprint == self.plans[sid].fingerprint for sid, plan in plans.items())
+            )
+        except Exception as exc:
+            logger.debug("Discarding parked probes (%s)", type(exc).__name__)
+            return False
 
     def close(self):
         if self.handoff is not None:

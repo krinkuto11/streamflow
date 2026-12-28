@@ -13,6 +13,7 @@ from apps.core.operation_timing import STREAM_OPERATION_TIMINGS
 from apps.core.logging_config import log_function_call, log_function_return, log_state_change
 
 from .channel_assignment import cached_candidate, plan_assignment
+from .channel_window import supersede_parked
 from .channel_selection import partition_streams, removes_dead_streams, retained_check_passed
 from .probe_batch import ChannelProbeBatch
 from .stream_reports import checked_stream_row
@@ -324,7 +325,7 @@ class CheckerConcurrentChannelMixin:
             )
 
             streams = self._checker_fetch_channel_streams(channel_id)
-            if incoming_pair is not None and incoming_pair.started:
+            if incoming_pair is not None and incoming_pair.started and not incoming_pair.parked:
                 # This channel's initial probes already ran. Refuse a changed
                 # assignment even if it is now empty or the old URL is cached.
                 incoming_pair.validate(self, udi, channel_id, profile)
@@ -412,6 +413,10 @@ class CheckerConcurrentChannelMixin:
                 streams, profile_stream_checking, (profile or {}).get('id') or forced_profile_id,
                 analysis_params, _threshold_config, bitrate_recheck_enabled,
             )
+            if incoming_pair is not None and incoming_pair.parked and not incoming_pair.can_resume(
+                self, udi, channel_data, streams, profile, plans,
+            ):
+                incoming_pair = None
 
             def reusable_measurement(source):
                 plan = plans[source.get('id') or source.get('stream_id')]
@@ -762,6 +767,7 @@ class CheckerConcurrentChannelMixin:
                     results = [item for item in results if item['stream_id'] not in late_protected]
                     scheduled_results = [item for item in scheduled_results if item['stream_id'] not in late_protected]
 
+                supersede_parked(channel_id, results)
                 # Process results - ALL checks are complete at this point
                 # Collect stats for batch update to minimize API calls
                 batch_stats_list = []
