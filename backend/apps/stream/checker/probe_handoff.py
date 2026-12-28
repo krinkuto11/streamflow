@@ -44,6 +44,8 @@ class ProbeHandoff:
                                             thread_name_prefix='next-channel')
         self._running = {}
         self._confirmed = {}
+        self._settled = threading.Event()
+        self._settled.set()
         self._publish = None
         self._defer = None
         self._meter = threading.Lock()
@@ -89,11 +91,19 @@ class ProbeHandoff:
 
     def start(self, row, profile):
         with self._lock:
+            self._settled.clear()
             self._running[row['id']] = (row, profile, time.time(), threading.Event())
+
+    def wait_for_results(self, deadline):
+        """Allow already admitted callbacks to finish without holding any locks."""
+        if not self._settled.is_set():
+            self._settled.wait(max(0.0, deadline - time.monotonic()))
 
     def release(self, sid):
         with self._lock:
             attempt = self._running.pop(sid, None)
+            if not self._running:
+                self._settled.set()
             if self._defer and attempt:
                 self._defer(attempt[0], 'checking_capacity')
 
@@ -102,6 +112,8 @@ class ProbeHandoff:
         with self._lock:
             self._running.pop(sid, None)
             self._confirmed[sid] = result
+            if not self._running:
+                self._settled.set()
             if self._publish:
                 self._publish(result)
 
@@ -121,6 +133,11 @@ class ProbeHandoff:
     def count(self):
         with self._lock:
             return len(self._confirmed)
+
+    def completed_results(self):
+        """Only confirmed scheduler callbacks can survive a priority interruption."""
+        with self._lock:
+            return list(self._confirmed.values())
 
     def drain(self, *, cancel=False):
         if cancel:

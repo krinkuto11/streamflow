@@ -104,6 +104,10 @@ from apps.core.logging_config import setup_logging, log_function_call, log_funct
 
 logger = setup_logging(__name__)
 
+# A manual resume owns a background thread even when the scheduler is off.
+# Return its checkpoint to the operator if the checker stays unavailable.
+RESUME_CHECKER_WAIT_SECONDS = 300
+
 # Import DeadStreamsTracker
 try:
     from apps.stream.dead_streams_tracker import DeadStreamsTracker
@@ -1822,6 +1826,7 @@ class AutomatedStreamManager(FullCheckControl):
             )
             if resume:
                 self._run_status["started_at"] = (datetime.now() - timedelta(seconds=resume['elapsed'])).isoformat()
+                self._run_status["resumed"] = True
             self._run_status["run_snapshot"] = self._initial_run_snapshot(
                 self._run_status,
                 forced=forced,
@@ -5643,7 +5648,17 @@ class AutomatedStreamManager(FullCheckControl):
             stream_checker = get_stream_checker_service()
             checker_waiting = False
             background_wait = bool(getattr(self, 'automation_running', False))
+            resume_deadline = time.monotonic() + RESUME_CHECKER_WAIT_SECONDS if resume and not background_wait else None
             while True:
+                if resume and checker_waiting:
+                    if self._abort_run_if_manual_stop_requested():
+                        return
+                    if background_wait and not self.automation_running:
+                        self._queue_run_status("Automation service stopped. Full Check paused.")
+                        return
+                    if resume_deadline is not None and time.monotonic() >= resume_deadline:
+                        self._queue_run_status("Stream Checker is still busy. Full Check paused. Resume when the checker is idle.")
+                        return
                 status = stream_checker.get_status()
                 checker_active = bool(status.get('stream_checking_mode', False))
                 if not checker_active and stream_checker.begin_automation_cycle_operation():
@@ -5675,6 +5690,11 @@ class AutomatedStreamManager(FullCheckControl):
                     self._queue_run_status(queue_message)
                     checker_waiting = True
 
+                # Resume already owns the checkpoint in its own thread. Requeueing
+                # a forced intent here can create a second run after it completes.
+                if resume:
+                    time.sleep(0.25)
+                    continue
                 # Direct/synchronous callers retain the historical non-blocking
                 # contract. The background scheduler, however, owns this exact
                 # queued intent and must keep its run id stable until the checker
@@ -5705,6 +5725,9 @@ class AutomatedStreamManager(FullCheckControl):
                 time.sleep(0.25)
         except Exception as e:
             logger.warning(f"Could not reserve Stream Checker for automation: {e}")
+            if resume:
+                self._queue_run_status("Stream Checker reservation unavailable. Full Check paused.")
+                return
             self._preserve_forced_run_intent(
                 forced=forced,
                 forced_period_id=forced_period_id,
@@ -7131,6 +7154,7 @@ class AutomatedStreamManager(FullCheckControl):
         with self._run_status_lock:
             active_run = bool(
                 self._run_status.get("active") or self._run_status.get("state") == "running"
+                or (self._run_status.get("state") == "queued" and self._run_status.get("resumed"))
             )
         if not active_run:
             return False

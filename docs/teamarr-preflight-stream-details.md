@@ -1,5 +1,9 @@
 # Teamarr preflight stream details
 
+**Teamarr Preflight → Queued Checks** shows events waiting for the checker. When a Full Check has active channels, the event can wait for those channels to release their slots. A queued check can still expire. During an event check, **Stream Checker → Current Progress** shows the event separately from the Full Check total.
+
+For previous checks, open **Changelog** and change **All Sources** to **Teamarr Preflight**. This filter uses the origin of the check. A Full Check that records Teamarr status stays in the Full Check history. The browser displays the check time in your local time zone.
+
 Open **Teamarr Preflight → Preflight Items → Stream details** on an item with a completed check. The section starts collapsed and reads the saved result when opened. Opening it does not run a check, refresh a playlist, or change channel assignments.
 
 Each row identifies the stream and provider and shows the status, a brief reason, measured resolution, frame rate, bitrate, video/audio codecs, quality score, and channel rank saved by that check. Removed dead streams and candidates excluded by the profile's stream limit remain visible. Skipped and incomplete checks are identified separately; previous measurements are labelled and do not establish that the stream was playable during this check.

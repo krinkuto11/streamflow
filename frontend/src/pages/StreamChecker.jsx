@@ -572,9 +572,8 @@ export default function StreamChecker() {
         </div>
       )}
 
-      {/* Batch Progress — hidden during single channel checks to avoid showing
-           stale counters from the previous automation run */}
-      {isChecking && status?.queue && !progress?.is_single_channel_check && (
+      {/* Inline event checks retain the active synchronous batch counters. */}
+      {isChecking && status?.queue && (!progress?.is_single_channel_check || view.preflight) && (
         <BatchProgress queue={status.queue} resumedBatch={view.resumedBatch} />
       )}
 

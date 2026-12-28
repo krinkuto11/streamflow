@@ -342,7 +342,7 @@ export default function Dashboard() {
   }
 
   const handleStopActiveRun = async () => {
-    const stopAutomation = view.full && status?.run_status?.state !== 'queued'
+    const stopAutomation = stopFullCheck
     if (view.unavailable || !window.confirm(stopAutomation
       ? 'Stop the Full Check and cancel pending work? This cannot be resumed.'
       : 'Stop the current check and clear the Stream Checker queue?')) return
@@ -445,6 +445,7 @@ export default function Dashboard() {
   const completedRun = runState === 'completed'
   const skippedRun = runState === 'skipped'
   const queuedRun = runState === 'queued'
+  const stopFullCheck = view.full && (!queuedRun || runStatus.resumed === true)
   const queueSize     = streamCheckerStatus?.queue?.queue_size || 0
   const completed     = streamCheckerStatus?.queue?.completed  || 0
   const inProgress    = streamCheckerStatus?.queue?.in_progress || 0
@@ -707,7 +708,7 @@ export default function Dashboard() {
     actionStates.runAutomation.reason = view.unavailable ? 'Waiting for current check status.'
       : view.paused ? 'Resume or discard the paused run before starting a new one.' : 'A Full Check is already active.'
   }
-  const showStopRunAction = !view.paused && (displayRunningRun || isProcessing)
+  const showStopRunAction = !view.paused && (displayRunningRun || isProcessing || (queuedRun && stopFullCheck))
   const shadowMonitorStatus = viewerActivityStatus?.shadow_monitor
   const shadowWatchedCount = shadowMonitorStatus?.watched_count || 0
   const shadowLastEvent = shadowMonitorStatus?.last_event_type
@@ -835,7 +836,7 @@ export default function Dashboard() {
                   ) : (
                     <StopCircle className="mr-2 h-4 w-4" />
                   )}
-                  {view.full && !queuedRun ? 'Stop Full Check' : 'Stop queue'}
+                  {stopFullCheck ? 'Stop Full Check' : 'Stop queue'}
                 </Button>
               )}
               <Badge variant="outline" className={`w-fit gap-1 ${runBadgeClass}`}>

@@ -56,12 +56,14 @@ export function CurrentProgress({ display, view, status, progress, compact }) {
   if (!windowVisible && !display.showCurrentProgress) return null
   // The slot and stream grids describe the primary channel only. During a
   // transition the progress snapshot can still belong to the previous channel.
-  const showDetails = display.showCurrentProgress && (!windowVisible ||
-    (primary && String(progress.channel_id) === String(primary.channel_id)))
+  const detailChannel = view.preflight ?? primary
+  const showDetails = display.showCurrentProgress && (detailChannel
+    ? String(progress.channel_id) === String(detailChannel.channel_id)
+    : !windowVisible)
   return <Card>
     <CardHeader className="max-md:p-3">
       <CardTitle>Current Progress</CardTitle>
-      {!windowVisible && <CardDescription className="wrap-anywhere">
+      {!windowVisible && !view.preflight && <CardDescription className="wrap-anywhere">
         <NetworkText>{progress.channel_name || 'Processing…'}</NetworkText>
       </CardDescription>}
     </CardHeader>

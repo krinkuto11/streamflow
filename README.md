@@ -124,6 +124,13 @@ measurement details to show yet.
 See [Full Check maintenance](docs/full-check-maintenance.md) for examples,
 pause and resume behavior.
 
+When a queued **Teamarr Preflight** runs between Full Check channels, the
+progress bar keeps the Full Check total. **Current Progress** identifies
+the event separately and keeps the channel positions visible. Completed
+measurements from later channels are checked again for eligibility before
+reuse. See [Teamarr stream details](docs/teamarr-preflight-stream-details.md)
+for queue status and history.
+
 ## Notifications and mobile views on `dev`
 
 Select the **bell** in the sidebar or the phone header to see recent checks,

@@ -310,9 +310,16 @@ that publish or rename event channels at kickoff. A single value such as `2` is
 valid; multiple values such as `2,4` create multiple post-start buckets. The
 default post-start checks are 2 minutes and 4 minutes after start; keep
 post-start grace at least as large as the largest post-start offset and wide
-enough for the poll interval. If the Stream Checker is already busy, the event
-check is queued ahead of lower-priority
-waiting work and runs after the active channel finishes.
+enough for the poll interval. With **Teamarr Preflight → Configuration →
+Queue Events During Active Checks** enabled, a busy Stream Checker
+places the event ahead of lower-priority waiting work. Active channels can
+finish first. The checker verifies the event deadline again before starting.
+With queueing disabled, a busy Full Check can defer an event until a later
+scan. If a Full Check pauses or ends while the regular worker is stopped,
+the next enabled Teamarr scan can pick up waiting event checks without
+starting the regular scheduler. Leave time for those checks to release
+their slots before resuming. See [Teamarr stream details](teamarr-preflight-stream-details.md)
+for the live queue and history.
 
 ## Hardware Acceleration
 

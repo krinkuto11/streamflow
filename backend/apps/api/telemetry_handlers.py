@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from flask import Response, jsonify
-from sqlalchemy import or_
+from sqlalchemy import case, func, or_, select
 
 from apps.core.logging_config import setup_logging
 
@@ -152,12 +152,40 @@ _SOURCE_ACTIONS = {
 _SOURCE_MARKERS = {
     "dead_revive": ("dead_stream", "revived_stream", "streams_revived"),
     "blank_freeze_loop": ("blank", "freeze", "loop"),
-    "teamarr_preflight": ("teamarr", "preflight"),
 }
+_CHANGELOG_SOURCES = {"", "all", "teamarr_preflight", *_SOURCE_ACTIONS, *_SOURCE_MARKERS}
+
+
+def _teamarr_preflight_source(run):
+    # Full runs and ordinary single checks also record teamarr_status. Match
+    # the originating mode, never a setting, channel name or profile label.
+    details = run.raw_details
+    paths = ("$.run_mode", "$.run_snapshot.run_mode", "$.run_snapshot.start_source", "$.source")
+    origins = (
+        func.nullif(func.lower(func.trim(func.json_extract(details, path))), "") for path in paths
+    )
+    origin = case((func.json_valid(details), func.coalesce(*origins)))
+
+    # Older reports can have only a category or a nested preflight label.
+    # SQLite's coalesce short-circuits before walking large subentries when
+    # the origin is known. Guard both JSON operations against malformed history.
+    legacy = ("teamarr", "preflight", "teamarr preflight", "teamarr_preflight")
+    entries = run.raw_subentries
+    fields = func.json_tree(case((func.json_valid(entries), entries))).table_valued("key", "atom")
+    legacy_entry = select(1).select_from(fields).where(
+        fields.c.key.in_(("label", "source", "run_mode", "start_source")),
+        func.lower(func.trim(fields.c.atom)).in_(legacy),
+    ).exists()
+    return func.coalesce(
+        origin == "teamarr_preflight",
+        or_(func.lower(run.run_type).in_(legacy), func.lower(run.job_category).in_(legacy), legacy_entry),
+    )
 
 
 def _filter_changelog_source(query, run, source):
-    """Preserve the UI's historical marker search, including nested legacy entries."""
+    """Apply the requested source to the SQL query before counting or paging."""
+    if source == "teamarr_preflight":
+        return query.filter(_teamarr_preflight_source(run))
     if source in _SOURCE_ACTIONS:
         return query.filter(run.run_type.in_(_SOURCE_ACTIONS[source]))
     if source in _SOURCE_MARKERS:
@@ -172,6 +200,15 @@ def _filter_changelog_source(query, run, source):
     return query
 
 
+def _changelog_timestamp(value: Optional[datetime]) -> Optional[str]:
+    """Run timestamps are stored as naive UTC. Preserve offsets on older records."""
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.isoformat()
+
+
 def get_changelog_response(*, request_args: Any):
     """Filter the whole date range and deserialize only the requested page."""
     try:
@@ -182,7 +219,7 @@ def get_changelog_response(*, request_args: Any):
         job_outcome = (request_args.get("job_outcome") or request_args.get("outcome") or "").strip()
         action_filter = (request_args.get("action") or "").strip()
         source = (request_args.get("source") or "").strip()
-        if source and source != "all" and source not in _SOURCE_ACTIONS and source not in _SOURCE_MARKERS:
+        if source not in _CHANGELOG_SOURCES:
             return jsonify({"error": "Unsupported changelog source"}), 400
 
         from apps.telemetry.telemetry_db import Run, get_session
@@ -220,7 +257,7 @@ def get_changelog_response(*, request_args: Any):
                 paginated_data.append(
                     {
                         "id": run.id,
-                        "timestamp": run.timestamp.isoformat(),
+                        "timestamp": _changelog_timestamp(run.timestamp),
                         "action": run.run_type,
                         "job_category": getattr(run, "job_category", None),
                         "job_outcome": getattr(run, "job_outcome", None),
@@ -836,7 +873,7 @@ def _extract_changelog_run_stream_rows(run: Any, details: Dict[str, Any], subent
     specs = _run_stream_collection_specs()
     run_context = {
         "run_id": getattr(run, "id", None),
-        "run_timestamp": getattr(run, "timestamp", None).isoformat() if getattr(run, "timestamp", None) else None,
+        "run_timestamp": _changelog_timestamp(getattr(run, "timestamp", None)),
         "action": getattr(run, "run_type", None),
         "job_category": getattr(run, "job_category", None),
         "job_outcome": getattr(run, "job_outcome", None),

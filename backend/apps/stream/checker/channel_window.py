@@ -2,6 +2,9 @@
 
 import logging
 import threading
+import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 from .channel_overlap import ChannelPair, _fingerprint, _identity, _route_identity
 from .overlap_progress import OverlapProgress
@@ -9,6 +12,39 @@ from .probe_handoff import ProbeHandoff
 from .spare_capacity import account_id, spare_candidates
 
 logger = logging.getLogger("apps.stream.stream_checker_service")
+
+_parked = ContextVar('parked_overlap_probes', default=None)
+_PRIORITY_HANDOFF_SECONDS = 0.25
+
+
+@contextmanager
+def priority_checks(parked):
+    """Track only synchronous checks actually admitted during this queue drain."""
+    token = _parked.set(parked)
+    try:
+        yield
+    finally:
+        _parked.reset(token)
+
+
+def supersede_parked(channel_id, results):
+    """A later priority measurement wins, even on a different channel."""
+    parked = _parked.get()
+    if not parked:
+        return
+    probes = [row for row in results if not (
+        row.get('provider_limit_skipped') or row.get('cached') or row.get('status') == 'cached'
+    )]
+    if not probes:
+        return
+    parked.pop(channel_id, None)
+    ids = {row['stream_id'] for row in probes}
+    urls = {row['stream_url'] for row in probes if row.get('stream_url')}
+    for cid, member in tuple(parked.items()):
+        member.results = [row for row in member.results
+                          if row['stream_id'] not in ids and row.get('stream_url') not in urls]
+        if not member.results:
+            parked.pop(cid)
 
 
 def discard_pending(pending):
@@ -18,6 +54,20 @@ def discard_pending(pending):
     for member in pending.values():
         member.close()
     pending.clear()
+
+
+def park_pending(pending):
+    """Close all pools first. Keep only confirmed raw results, never reservations."""
+    members = tuple(pending.items())
+    # One shared probe polling interval for the entire window. A probe that
+    # just finished reading may still be publishing its result. Viewer
+    # preemption stays active throughout, and no new work is admitted here.
+    deadline = time.monotonic() + _PRIORITY_HANDOFF_SECONDS
+    for _, member in members:
+        if member.handoff is not None and not member.cancel.is_set():
+            member.handoff.wait_for_results(deadline)
+    discard_pending(pending)
+    return {cid: member for cid, member in members if member.park()}
 
 
 class _Pools:

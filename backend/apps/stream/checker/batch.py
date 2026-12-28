@@ -8,7 +8,7 @@ from typing import Callable, Dict, List, Optional
 from apps.core.channel_overlap import DEFAULT_OVERLAP_LIMIT, effective_overlap_limit
 from .batch_forecast import BatchForecast
 from .channel_overlap import ChannelPair
-from .channel_window import ChannelWindow, discard_pending
+from .channel_window import ChannelWindow, discard_pending, park_pending, priority_checks
 from .overlap_progress import handoff_status
 from .constants import SPECIALIZED_QUEUE_SOURCES
 from .reliability_history import ReliabilityWindow, batch_window
@@ -299,6 +299,7 @@ class CheckerBatchMixin:
         history_token = batch_window.set(ReliabilityWindow(channel_ids))
         incoming = pair = None
         pending = {}
+        parked = {}
         try:
             # Connectivity can set the shared abort event, so it must run only
             # after this batch owns the checker reservation.
@@ -331,10 +332,11 @@ class CheckerBatchMixin:
                 if not consuming:
                     if paused():
                         break
-                    self._drain_specialized_queue_entries()
+                    with priority_checks(parked):
+                        self._drain_specialized_queue_entries()
                     if self.abort_current_check.is_set() or paused():
                         break
-                incoming = pair if consuming else None
+                incoming = pair if consuming else parked.pop(channel_id, None)
                 pair = None
                 # Transfer completed or live work for this channel before opening
                 # the next window. A is committed before B can lend slots to C.
@@ -345,9 +347,9 @@ class CheckerBatchMixin:
                             (meta or {}).get('source') in SPECIALIZED_QUEUE_SOURCES
                             for meta in self.check_queue.queued_metadata.values()
                         )
-                if (overlap_enabled and not priority_waiting and profiles.get(channel_id)
+                if (overlap_enabled and not priority_waiting and not parked and profiles.get(channel_id)
                         and channel_id not in adaptive and channel_id not in targets
-                        and (not consuming or incoming.handoff is not None) and not paused()):
+                        and (incoming is None or incoming.handoff is not None) and not paused()):
                     counts = {}
                     for cid in channel_ids[index + 1:index + overlap_limit]:
                         if (cid == channel_id or cid in counts or cid in adaptive or cid in targets
@@ -360,7 +362,12 @@ class CheckerBatchMixin:
                         following = next(iter(counts))
                         pair = ChannelPair(channel_id, following, counts[following], sync_generation, paused)
                 if pair is None and pending:
-                    discard_pending(pending)
+                    if priority_waiting:
+                        # The current channel still owns its handoff. Later
+                        # channels must release all slots before priority work.
+                        parked = park_pending(pending)
+                    else:
+                        discard_pending(pending)
 
                 stream_count = channel_streams.get(channel_id, 1)
                 channel_started_monotonic = time.monotonic()

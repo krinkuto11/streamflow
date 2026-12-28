@@ -25,26 +25,38 @@ class CheckerParallelPreflightMixin:
                 for entry in entries
             )
 
-    def _dispatch_parallel_preflight_checks(self, queue_entry=None) -> bool:
+    def _dispatch_parallel_preflight_checks(self, queue_entry=None, *, standalone_complete=None) -> bool:
         """Start at most one queued event; return whether the worker stays in this lane.
 
         Ordinary queue work and direct/automation owners remain exclusive. All
         preflight runs share the real queue and its execution-token fences.
+        A standalone caller may fill a single slot without starting the regular
+        worker. It must leave the next entry in the queue until admission.
         """
         if not hasattr(self, '_parallel_preflight_runs'):
             return False
         from apps.stream.teamarr_preflight_service import get_teamarr_preflight_service
         from apps.stream.checker.preflight_run import PreflightCheckRun
 
+        standalone = standalone_complete is not None
         try:
-            limit = max(1, min(10, int(
-                get_teamarr_preflight_service().get_config().get("max_concurrent_checks", 1)
-            )))
+            config = get_teamarr_preflight_service().get_config()
+            if standalone and not config.get("enabled"):
+                return False
+            limit = max(1, min(10, int(config.get("max_concurrent_checks", 1))))
         except Exception:
+            if standalone:
+                return False
             limit = 1
 
         with self.lock:
-            self._parallel_preflight_enabled = limit > 1
+            if standalone:
+                if self.running or queue_entry is not None or (
+                    self.worker_thread and self.worker_thread.is_alive()
+                ):
+                    return False
+            else:
+                self._parallel_preflight_enabled = limit > 1
             runs = self._parallel_preflight_runs
             if (
                 self._single_stream_check_active
@@ -53,13 +65,15 @@ class CheckerParallelPreflightMixin:
                 or self._sync_batch_execution_active
                 or self.sync_batch_state.get("active")
                 or self._specialized_queue_gate_active_locked()
-                or self.check_queue.get_status().get("paused")
             ):
+                return bool(runs)
+            status = self.check_queue.get_status()
+            if status.get("paused") or (standalone and status["in_progress"] > len(runs)):
                 return bool(runs)
             if runs and (len(runs) >= limit or self.abort_current_check.is_set()):
                 return True
             if not runs:
-                if limit == 1 or self._active_queue_entry_executions or self.checking:
+                if (limit == 1 and not standalone) or self._active_queue_entry_executions or self.checking:
                     return False
                 if self.abort_current_check.is_set():
                     return False
@@ -108,6 +122,10 @@ class CheckerParallelPreflightMixin:
                         if not runs:
                             self._preflight_probe_slots = None
                         run.progress.clear()
+                    # Hand the free slot to the next eligible preflight only
+                    # after releasing all ownership, including the service lock.
+                    if standalone:
+                        standalone_complete()
 
         thread = threading.Thread(target=execute, daemon=True, name=f"TeamarrCheck-{key[0]}")
         try:

@@ -1,5 +1,6 @@
 import { usePageSettingTarget } from '@/hooks/use-setting-target.js'
-import { NetworkText, EndpointInput } from '@/components/NetworkPrivacy.jsx'
+import { NetworkText, EndpointInput, useNetworkText } from '@/components/NetworkPrivacy.jsx'
+import { useRunStatus } from '@/components/Dashboard/RunStatus.jsx'
 import { useEffect, useMemo, useState, useRef } from 'react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
 import { Button } from '@/components/ui/button.jsx'
@@ -25,7 +26,7 @@ import {
 } from '@/lib/teamarr-preflight-event-search.js'
 import { getTeamarrEventHealthAlert } from '@/lib/teamarr-preflight-event-health.js'
 import { getTeamarrAutomaticCheck, getTeamarrSchedulePreview } from '@/lib/teamarr-preflight-schedule.js'
-import { getTeamarrActiveChecksDetail } from '@/lib/teamarr-preflight-status-display.js'
+import { getTeamarrActiveChecksDetail, getTeamarrItemActivity, getTeamarrQueueWait } from '@/lib/teamarr-preflight-status-display.js'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select.jsx'
 import {
   Activity,
@@ -59,7 +60,9 @@ const eventLabels = {
   preflight_failed: 'Failed',
   preflight_deferred: 'Deferred',
   preflight_queued: 'Queued',
+  preflight_skipped: 'Skipped',
   deferred_automation_active: 'Deferred',
+  deferred_stream_checker_active: 'Deferred',
   manual_preflight_rejected: 'Rejected',
   no_streams_yet: 'No Streams',
   deferred_quality_check_active: 'Deferred',
@@ -68,6 +71,8 @@ const eventLabels = {
 }
 
 const reasonLabels = {
+  automation_active: 'Automation busy',
+  stream_checker_active: 'Stream Checker busy',
   active_viewers: 'Active viewers',
   connectivity_guard: 'Connectivity guard',
   max_streams_reached: 'Provider limit',
@@ -208,6 +213,9 @@ const canForceEvent = (event) => (
 )
 
 const eventCheckSummary = (event, lastPreflightEvent) => {
+  if (lastPreflightEvent?.type === 'deferred_automation_active') return 'Check deferred by automation'
+  if (lastPreflightEvent?.type === 'deferred_stream_checker_active') return 'Check deferred by Stream Checker'
+  if (lastPreflightEvent?.type === 'preflight_queued') return 'Added to queue'
   if (lastPreflightEvent) return `Latest check: ${eventLabel(lastPreflightEvent.type)}`
   if (event?.state === 'already_attempted') return 'Latest check: attempted in current cooldown'
   return 'Latest check: not recorded'
@@ -336,10 +344,16 @@ const filterLabelForValue = (value, options) => (
   options.find(option => option.value === value)?.label || titleizeCode(value)
 )
 
+function QueueWait() {
+  return getTeamarrQueueWait(useRunStatus())
+}
+
 export default function TeamarrPreflight() {
+  const networkText = useNetworkText()
   const [config, setConfig] = useState(null)
   const [editedConfig, setEditedConfig] = useState(null)
   const [status, setStatus] = useState(null)
+  const [statusStale, setStatusStale] = useState(false)
   const [retryOffsets, setRetryOffsets] = useState('')
   const [postStartOffsets, setPostStartOffsets] = useState('')
   const [includeSports, setIncludeSports] = useState('')
@@ -472,7 +486,7 @@ export default function TeamarrPreflight() {
   const connectorDisplay = connectorStatusDisplay(status?.teamarr_connector || {})
   const ConnectorIcon = connectorDisplay.icon
   const queuedChecksDetail = queuedChecksCount > 0
-    ? (queueActiveChecksCount > 0 ? `${queueActiveChecksCount} running from queue` : 'Waiting for Stream Checker')
+    ? <QueueWait />
     : (queueActiveChecksCount > 0 ? `${queueActiveChecksCount} running from queue` : 'No queued events')
   const activeChecksDetail = getTeamarrActiveChecksDetail({
     directActiveChecksCount,
@@ -653,10 +667,12 @@ export default function TeamarrPreflight() {
       setEditedConfig(nextConfig)
       hydrateInputs(nextConfig)
       setStatus(statusResponse.data || {})
+      setStatusStale(false)
       setProfiles(normalizeProfiles(profilesResponse.data))
     } catch (err) {
       if (signal?.aborted) return
       console.error('Failed to load Teamarr preflight data:', err)
+      setStatusStale(true)
       toast({
         title: 'Error',
         description: 'Failed to load Teamarr preflight status',
@@ -672,9 +688,11 @@ export default function TeamarrPreflight() {
       const response = await teamarrPreflightAPI.getStatus(signal ? { signal } : undefined)
       if (signal?.aborted) return
       setStatus(response.data || {})
+      setStatusStale(false)
     } catch (err) {
       if (signal?.aborted) return
       console.error('Failed to load Teamarr preflight status:', err)
+      setStatusStale(true)
     }
   }
 
@@ -757,9 +775,9 @@ export default function TeamarrPreflight() {
       const response = await teamarrPreflightAPI.forceEventCheck(event.identity)
       await loadData()
       toast({
-        title: response.data?.launched ? 'Started' : 'Requested',
+        title: response.data?.launched ? 'Accepted' : 'Requested',
         description: response.data?.launched
-          ? 'Manual preflight check started'
+          ? 'Manual preflight check started or queued'
           : 'Manual preflight check request was recorded',
       })
     } catch (err) {
@@ -841,7 +859,7 @@ export default function TeamarrPreflight() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 space-y-6 wrap-anywhere">
       <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
         <div>
           <h1 className="text-3xl font-bold tracking-tight">Teamarr Preflight</h1>
@@ -887,7 +905,10 @@ export default function TeamarrPreflight() {
         </div>
       </div>
 
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-7">
+      {statusStale && <p role="status" className="text-sm text-muted-foreground">
+        Preflight status unavailable. Showing the last known results.
+      </p>}
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-7">
         <Card>
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
             <CardTitle className="text-sm font-medium">Service</CardTitle>
@@ -969,7 +990,9 @@ export default function TeamarrPreflight() {
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold">{queuedChecksCount}</div>
-            <p className="mt-2 text-xs text-muted-foreground">{queuedChecksDetail}</p>
+            <p role="status" className="mt-2 text-xs text-muted-foreground">
+              {statusStale ? 'Last known count' : queuedChecksDetail}
+            </p>
           </CardContent>
         </Card>
 
@@ -985,8 +1008,8 @@ export default function TeamarrPreflight() {
         </Card>
       </div>
 
-      <div className="grid gap-6 xl:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)]">
-        <div className="space-y-6">
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)]">
+        <div className="min-w-0 space-y-6">
           <Card>
             <CardHeader>
               <CardTitle>Active Preflight Checks</CardTitle>
@@ -1006,11 +1029,11 @@ export default function TeamarrPreflight() {
                   {displayedActiveChecks.map((check, index) => (
                     <div key={`${check.identity || check.dispatcharr_channel_id || index}-${check.bucket || 'active'}`} className="rounded-md border border-border p-3">
                       <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <p className="truncate font-medium">{preflightItemTitle(check)}</p>
-                          <p className="text-sm text-muted-foreground">{preflightItemChannel(check)}</p>
+                        <div className="min-w-0 max-w-full">
+                          <p className="font-medium">{networkText(preflightItemTitle(check))}</p>
+                          <p className="text-sm text-muted-foreground">{networkText(preflightItemChannel(check))}</p>
                         </div>
-                        <div className="flex shrink-0 flex-wrap justify-end gap-1.5">
+                        <div className="flex min-w-0 max-w-full flex-wrap gap-1.5 sm:justify-end">
                           {check.run_source === 'queue' ? <Badge variant="outline">Queued Runner</Badge> : null}
                           <Badge variant="outline">{preflightKindShortLabel(check)}</Badge>
                           <Badge variant="secondary">{check.bucket || check.trigger_bucket || 'manual'}</Badge>
@@ -1039,7 +1062,7 @@ export default function TeamarrPreflight() {
             <CardDescription>Connector, timing, profile, and filters</CardDescription>
           </CardHeader>
           <CardContent className="space-y-6">
-            <div className="grid gap-4 lg:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
               <div className="flex min-h-[116px] items-start justify-between gap-5 rounded-md border border-border p-4">
                 <div className="min-w-0 space-y-1">
                   <Label className="text-base">Enabled</Label>
@@ -1105,7 +1128,7 @@ export default function TeamarrPreflight() {
               />
             </div>
 
-            <div className="grid gap-4 md:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div className="space-y-2 md:col-span-2">
                 <Label htmlFor="teamarr-endpoint">Teamarr Base URL</Label>
                 <EndpointInput id="teamarr-endpoint"
@@ -1123,7 +1146,7 @@ export default function TeamarrPreflight() {
                   value={selectedProfileValue}
                   onValueChange={updateSelectedProfile}
                 >
-                  <SelectTrigger id="preflight-profile">
+                  <SelectTrigger id="preflight-profile" className="min-w-0 [&>span]:min-w-0">
                     <SelectValue placeholder="Select profile" />
                   </SelectTrigger>
                   <SelectContent>
@@ -1161,7 +1184,7 @@ export default function TeamarrPreflight() {
 
             <Separator />
 
-            <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
               {numberFields.map(field => (
                 <div key={field.key} className="space-y-2">
                   <Label htmlFor={field.key}>{field.label}</Label>
@@ -1197,11 +1220,11 @@ export default function TeamarrPreflight() {
 
             <div className="rounded-md border border-border p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
+                <div className="min-w-0 max-w-full">
                   <p className="text-sm font-medium">Timing Preview</p>
                   <p className="text-xs text-muted-foreground">
                     {nextEvent
-                      ? `${nextEvent.event_name || 'Next event'} at ${formatDateTime(nextEvent.event_date)}`
+                      ? `${networkText(nextEvent.event_name) || 'Next event'} at ${formatDateTime(nextEvent.event_date)}`
                       : 'Example event using the current timing fields'}
                   </p>
                 </div>
@@ -1300,8 +1323,8 @@ export default function TeamarrPreflight() {
           </Card>
         </div>
 
-        <div className="space-y-6">
-          <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_10rem_12rem]">
+        <div className="min-w-0 space-y-6">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_10rem_12rem]">
             <div className="relative">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
               <Input
@@ -1337,14 +1360,14 @@ export default function TeamarrPreflight() {
           </div>
 
           <Card>
-            <CardHeader>
+            <CardHeader className="px-3 sm:px-6">
               <CardTitle>Preflight Items</CardTitle>
               <CardDescription>
                 {managedEventSummary}
                 {managedEventsSeen !== managedCandidates ? ` from ${managedEventsSeen} managed records` : ''}
               </CardDescription>
             </CardHeader>
-            <CardContent>
+            <CardContent className="px-3 sm:px-6">
               {preflightItems.length === 0 ? (
                 <p className="text-sm text-muted-foreground">No preflight items found</p>
               ) : filteredUpcomingEvents.length === 0 ? (
@@ -1354,26 +1377,29 @@ export default function TeamarrPreflight() {
                   <div className="space-y-3">
                   {displayedUpcomingEvents.map(event => {
                     const lastPreflightEvent = event.last_preflight_event || null
+                    const activity = statusStale ? null : getTeamarrItemActivity(event, allActiveChecks, queuedChecks)
                     const lastPreflightDetails = recentEventDetailParts(lastPreflightEvent)
                     const checkSummary = eventCheckSummary(event, lastPreflightEvent)
                     const automaticCheckSummary = eventAutomaticCheckSummary(event, status?.config || config || editedConfig || {})
                     const eventDiagnostics = eventScheduleDiagnosticParts(event, automaticCheckSummary, status?.config || config || editedConfig || {})
                     const healthAlert = getTeamarrEventHealthAlert(event, lastPreflightEvent, automaticCheckSummary)
                     return (
-                      <div key={`${event.identity}-${event.trigger_bucket || 'none'}`} className="rounded-md border border-border p-3">
-                        <div className="flex flex-wrap items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <p className="truncate font-medium">{preflightItemTitle(event)}</p>
+                      <div key={`${event.identity}-${event.trigger_bucket || 'none'}`} className="min-w-0 rounded-md border border-border p-3">
+                        <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between">
+                          <div className="min-w-0 max-w-full">
+                            <p className="font-medium">{networkText(preflightItemTitle(event))}</p>
                             <p className="text-sm text-muted-foreground">{event.event_date ? formatDateTime(event.event_date) : 'No live window'}</p>
                           </div>
-                          <div className="flex shrink-0 items-center gap-2">
+                          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
                             <Badge variant="outline">
                               {preflightKindShortLabel(event)}
                             </Badge>
                             <Badge variant={event.state === 'due' ? 'default' : 'secondary'}>
                               {stateLabel(event.state, event)}
                             </Badge>
-                            {lastPreflightEvent ? (
+                            {activity ? (
+                              <Badge variant="secondary">{activity}</Badge>
+                            ) : lastPreflightEvent ? (
                               <Badge variant={recentEventBadgeVariant(lastPreflightEvent.type)}>
                                 {eventLabel(lastPreflightEvent.type)}
                               </Badge>
@@ -1382,15 +1408,15 @@ export default function TeamarrPreflight() {
                             )}
                             <Tooltip>
                               <TooltipTrigger asChild>
-                                <span className="inline-flex">
+                                <span className="inline-flex w-full sm:w-auto">
                                   <Button
                                     type="button"
                                     variant="outline"
                                     size="sm"
-                                    className="h-8 gap-1.5 px-2"
+                                    className="h-11 w-full gap-1.5 px-2 sm:h-8"
                                     disabled={!canForceEvent(event) || actionLoading !== ''}
                                     onClick={() => setForceEvent(event)}
-                                    aria-label={`Run preflight check for ${preflightItemTitle(event)}`}
+                                    aria-label={`Run preflight check for ${networkText(preflightItemTitle(event))}`}
                                   >
                                     {actionLoading === `force:${event.identity}` ? (
                                       <Loader2 className="h-4 w-4 animate-spin" />
@@ -1401,20 +1427,26 @@ export default function TeamarrPreflight() {
                                   </Button>
                                 </span>
                               </TooltipTrigger>
-                              <TooltipContent>{forceEventTooltip(event)}</TooltipContent>
+                              <TooltipContent className="max-w-[calc(100vw-2rem)]">{forceEventTooltip(event)}</TooltipContent>
                             </Tooltip>
                           </div>
                         </div>
-                        <div className="mt-3 grid gap-2 text-sm text-muted-foreground sm:grid-cols-3">
-                          <span>{preflightItemChannel(event)}</span>
-                          <span>{event.sport || 'Sport N/A'}</span>
-                          <span>{event.league || 'League N/A'}</span>
+                        {activity === 'Queued' && (
+                          <p className="mt-2 flex items-start gap-1.5 text-sm">
+                            <Clock aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+                            <span><QueueWait /></span>
+                          </p>
+                        )}
+                        <div className="mt-3 grid grid-cols-1 gap-2 text-sm text-muted-foreground sm:grid-cols-3">
+                          <span>{networkText(preflightItemChannel(event))}</span>
+                          <span>{networkText(event.sport) || 'Sport N/A'}</span>
+                          <span>{networkText(event.league) || 'League N/A'}</span>
                         </div>
                         <div className="mt-3 flex flex-wrap items-center gap-1.5">
                           {automaticCheckSummary ? (
-                            <span className="basis-full inline-flex items-center gap-1 text-xs text-muted-foreground">
-                              <Clock className="h-3.5 w-3.5" />
-                              {automaticCheckSummary}
+                            <span className="inline-flex min-w-0 basis-full items-start gap-1 text-xs text-muted-foreground">
+                              <Clock aria-hidden="true" className="mt-px size-3.5 shrink-0" />
+                              <span>{automaticCheckSummary}</span>
                             </span>
                           ) : null}
                           <span className="mr-1 text-xs text-muted-foreground">
@@ -1425,8 +1457,8 @@ export default function TeamarrPreflight() {
                           {lastPreflightEvent ? (
                             <>
                             {lastPreflightDetails.map(part => (
-                              <Badge key={part} variant="outline" className="text-[10px] font-medium text-muted-foreground">
-                                {part}
+                              <Badge key={part} variant="outline" className="max-w-full text-[10px] font-medium text-muted-foreground">
+                                {networkText(part)}
                               </Badge>
                             ))}
                             </>
@@ -1444,7 +1476,7 @@ export default function TeamarrPreflight() {
                             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                             <div className="min-w-0">
                               <p className="font-medium">{healthAlert.label}</p>
-                              <p className="text-xs leading-snug opacity-90">{healthAlert.detail}</p>
+                              <p className="text-xs leading-snug opacity-90">{networkText(healthAlert.detail)}</p>
                             </div>
                           </div>
                         ) : null}
@@ -1534,17 +1566,17 @@ export default function TeamarrPreflight() {
                         <Badge variant={recentEventBadgeVariant(event.type)} className="shrink-0">
                           {eventLabel(event.type)}
                         </Badge>
-                        <p className="min-w-0 truncate font-medium">{preflightItemTitle(event)}</p>
+                        <p className="min-w-0 font-medium">{networkText(preflightItemTitle(event))}</p>
                       </div>
                       <div className="grid gap-1 text-sm text-muted-foreground sm:grid-cols-2">
-                        <span className="truncate">{preflightItemChannel(event)}</span>
-                        <span className="truncate">{[event.sport, event.league].filter(Boolean).join(' / ') || 'Metadata N/A'}</span>
+                        <span>{networkText(preflightItemChannel(event))}</span>
+                        <span>{networkText([event.sport, event.league].filter(Boolean).join(' / ')) || 'Metadata N/A'}</span>
                       </div>
                       {detailParts.length > 0 ? (
                         <div className="flex flex-wrap gap-1.5">
                           {detailParts.map(part => (
-                            <Badge key={part} variant="outline" className="text-[10px] font-medium text-muted-foreground">
-                              {part}
+                            <Badge key={part} variant="outline" className="max-w-full text-[10px] font-medium text-muted-foreground">
+                              {networkText(part)}
                             </Badge>
                           ))}
                         </div>
@@ -1591,11 +1623,11 @@ export default function TeamarrPreflight() {
       <AlertDialog open={Boolean(forceEvent)} onOpenChange={(open) => {
         if (!open) setForceEvent(null)
       }}>
-        <AlertDialogContent>
+        <AlertDialogContent className="max-h-[90dvh] grid-cols-1 overflow-y-auto wrap-anywhere">
           <AlertDialogHeader>
             <AlertDialogTitle>Run Preflight Check</AlertDialogTitle>
             <AlertDialogDescription>
-              Run the Teamarr profile now for {preflightItemTitle(forceEvent)}. Automation,
+              Run the Teamarr profile now for {networkText(preflightItemTitle(forceEvent))}. Automation,
               Stream Checker activity, concurrency, and stream availability guards still apply.
             </AlertDialogDescription>
           </AlertDialogHeader>

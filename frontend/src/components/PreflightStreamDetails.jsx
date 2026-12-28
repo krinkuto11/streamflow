@@ -38,42 +38,42 @@ export function PreflightStreamDetails({ event }) {
   ) : null
 
   return (
-    <Accordion type="single" collapsible value={open} onValueChange={setOpen} className="mt-3 border-t border-border">
-      <AccordionItem value="streams" className="border-0">
-        <AccordionTrigger className="py-2 text-sm">Stream details</AccordionTrigger>
-        <AccordionContent>
+    <Accordion type="single" collapsible value={open} onValueChange={setOpen} className="mt-3 min-w-0 border-t border-border wrap-anywhere">
+      <AccordionItem value="streams" className="min-w-0 border-0">
+        <AccordionTrigger className="min-h-11 min-w-0 py-2 text-sm sm:min-h-0">Stream details</AccordionTrigger>
+        <AccordionContent className="min-w-0">
           {loading && <p role="status" className="text-sm text-muted-foreground">Loading stream details…</p>}
           {error && <div role="alert" className="flex flex-wrap items-center gap-2 text-sm">
             <p><NetworkText>{error}</NetworkText></p><Button type="button" size="sm" variant="outline" onClick={() => setRetry(value => value + 1)}>Retry</Button>
           </div>}
           {data && <div className="space-y-3">
             <div className="space-y-1 text-xs text-muted-foreground">
-              <p>Checked {data.checked_at ? new Date(data.checked_at).toLocaleString() : 'at an unknown time'} · Profile: {data.profile_name || 'Unavailable'} · {data.total_streams} candidates</p>
+              <p>Checked {data.checked_at ? new Date(data.checked_at).toLocaleString() : 'at an unknown time'} · Profile: <NetworkText>{data.profile_name || 'Unavailable'}</NetworkText> · {data.total_streams} candidates</p>
               <p>Order: {preflightOrderLabels[data.priority_mode] || 'Unavailable'}{data.ordering_status === 'not_applied' ? ' · Order not applied' : ''}</p>
               <p>Ranks describe channel order at this check, not active playback. Previous measurements are labelled below.</p>
             </div>
             {data.truncated && <p role="status" className="text-sm text-amber-700 dark:text-amber-300">Showing {data.streams.length} of {data.total_streams} candidates. Details were limited in size.</p>}
             {data.streams.length === 0 && <p className="text-sm text-muted-foreground">No stream results were recorded.</p>}
-            <ul className="space-y-2" aria-label="Checked streams">
+            <ul className="@container min-w-0 space-y-2" aria-label="Checked streams">
               {data.streams.map((stream, index) => {
                 const status = preflightStreamStatus(stream)
-                return <li key={stream.stream_id ?? index} className="grid gap-3 rounded-md border border-border p-3 lg:grid-cols-[minmax(0,2fr)_minmax(0,2fr)_8rem]">
-                  <div className="min-w-0 space-y-1">
-                    <p className="break-words font-medium"><NetworkText>{stream.stream_name || `Stream ${stream.stream_id ?? 'unknown'}`}</NetworkText></p>
-                    <p className="break-words text-xs text-muted-foreground">{stream.provider_name || (stream.provider_id ? `Provider ${stream.provider_id}` : 'Provider unavailable')} · ID {stream.stream_id ?? 'unknown'}</p>
+                return <li key={stream.stream_id ?? index} className="grid min-w-0 grid-cols-1 gap-3 rounded-md border border-border p-3 @xl:grid-cols-[minmax(0,2fr)_minmax(0,2fr)_8rem]">
+                  <div className="min-w-0 space-y-1 [&>details>div]:min-w-0">
+                    <p className="font-medium"><NetworkText>{stream.stream_name || `Stream ${stream.stream_id ?? 'unknown'}`}</NetworkText></p>
+                    <p className="text-xs text-muted-foreground"><NetworkText>{stream.provider_name || (stream.provider_id ? `Provider ${stream.provider_id}` : 'Provider unavailable')}</NetworkText> · ID {stream.stream_id ?? 'unknown'}</p>
                     <div className="flex flex-wrap gap-1"><Badge variant={status.variant}>{status.label}</Badge><Badge variant="outline">{preflightAction(stream)}</Badge></div>
                     <ProviderCheckResult stream={stream} />
-                    {stream.reason && <p className="break-words text-xs text-muted-foreground"><NetworkText>{stream.reason.replaceAll('_', ' ')}</NetworkText></p>}
+                    {stream.reason && <p className="text-xs text-muted-foreground"><NetworkText>{stream.reason.replaceAll('_', ' ')}</NetworkText></p>}
                     {stream.measurement_source !== 'current_check' && <p className="text-xs text-muted-foreground">{stream.measurement_source === 'previous_measurement' ? 'Previous measurement · not rechecked' : 'No current measurement'}</p>}
                     {preflightMeasurementTime(stream.measurement_checked_at) && <p className="text-xs text-muted-foreground">Previous successful check: {preflightMeasurementTime(stream.measurement_checked_at)}</p>}
                   </div>
-                  <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
+                  <dl className="grid min-w-0 grid-cols-2 gap-x-3 gap-y-1 text-xs">
                     <div><dt className="text-muted-foreground">Resolution</dt><dd>{stream.resolution || 'N/A'}</dd></div>
                     <div><dt className="text-muted-foreground">Frame rate</dt><dd>{stream.fps || 'N/A'}</dd></div>
                     <div><dt className="text-muted-foreground">Bitrate</dt><dd>{stream.bitrate || 'N/A'}</dd></div>
-                    <div><dt className="text-muted-foreground">Video / Audio</dt><dd className="break-words">{stream.video_codec || 'N/A'} / {stream.audio_codec || 'N/A'}</dd></div>
+                    <div><dt className="text-muted-foreground">Video / Audio</dt><dd>{stream.video_codec || 'N/A'} / {stream.audio_codec || 'N/A'}</dd></div>
                   </dl>
-                  <div className="text-xs"><p className="text-muted-foreground">Quality score</p><div className="font-mono text-base font-semibold">{stream.score_breakdown ? <StreamScore score={stream.score} breakdown={stream.score_breakdown} audioCodec={stream.audio_codec} /> : preflightScore(stream.score)}</div>{stream.provider_rank && <p className="mt-1 text-muted-foreground">Playlist priority {stream.provider_rank}</p>}</div>
+                  <div className="min-w-0 text-xs"><p className="text-muted-foreground">Quality score</p><div className="font-mono text-base font-semibold">{stream.score_breakdown ? <StreamScore score={stream.score} breakdown={stream.score_breakdown} audioCodec={stream.audio_codec} /> : preflightScore(stream.score)}</div>{stream.provider_rank && <p className="mt-1 text-muted-foreground">Playlist priority {stream.provider_rank}</p>}</div>
                 </li>
               })}
             </ul>
