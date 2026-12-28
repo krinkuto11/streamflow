@@ -88,6 +88,28 @@ def test_rejection_pauses_reads_and_writes_across_restart_without_exposing_crede
     assert len(session.method_calls) == 2
 
 
+@pytest.mark.parametrize('rotated', [False, True])
+def test_startup_respects_rejected_key_and_accepts_replacement(connection, monkeypatch, rotated):
+    from apps.udi import startup
+
+    config, _ = connection
+    gate.reject(BASE, auth._get_auth_headers(), "invalid_api_key")
+    gate._pause = None
+    if rotated:
+        monkeypatch.setenv("DISPATCHARR_API_KEY", "replacement")
+    probe = Mock(return_value=reply(200, {"user_level": 10}))
+    monkeypatch.setattr(requests, "get", probe)
+    monkeypatch.setattr(startup, "get_dispatcharr_config", lambda: config)
+    manager, udi = Mock(), Mock()
+    manager.full_check.restart_candidate.return_value = None
+    monkeypatch.setattr(startup, "get_udi_manager", lambda: udi)
+    startup.startup_udi_refresh(manager)
+    assert gate.status(config)["paused"] is not rotated
+    assert probe.call_count == udi.initialize.call_count == int(rotated)
+    if rotated:
+        assert probe.call_args.kwargs["headers"]["X-API-Key"] == "replacement"
+
+
 def test_new_key_requires_one_admin_probe_before_parallel_writes(connection, monkeypatch):
     config, _ = connection
     gate.reject(BASE, auth._get_auth_headers(), "invalid_api_key")

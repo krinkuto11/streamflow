@@ -14,7 +14,7 @@ StreamFlow can continue the same run if it was actively checking quality and sav
 
 Choose **Keep paused** on the startup screen or Dashboard to cancel automatic recovery for this run and keep the saved results. The Dashboard also offers **Resume now** and **Discard paused run** while recovery is pending. **Resume now** still requires a successful inventory check.
 
-Deliberately paused checks stay paused. Stopped checks never restart automatically. Checkpoints created by older versions without a recorded running state, stale checkpoints and interruptions outside the quality stage require review.
+Deliberately paused checks stay paused. Stopped checks never restart automatically. Changing the Dispatcharr base URL requires manual review, even if the new server uses the same channel IDs. Checkpoints created by older versions without a recorded running state, stale checkpoints and interruptions outside the quality stage also require review.
 
 The existing database stores one manifest and confirmed per-channel rows. They contain IDs, fingerprints and selected numeric or categorical measurements. Raw URLs, credentials, labels and arbitrary error text are excluded. Names for confirmed streams come from the refreshed inventory when present. Keep the existing data volume across container updates.
 

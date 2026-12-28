@@ -16,6 +16,12 @@ from backend.tests.test_scheduled_period_stream_assignments import period_run  #
 
 
 RUN = 'automation-123-1'
+BASE = 'http://dispatcharr.invalid'
+
+
+@pytest.fixture(autouse=True)
+def source(monkeypatch):
+    monkeypatch.setenv('DISPATCHARR_BASE_URL', BASE)
 
 
 def saved(phase='quality_checking'):
@@ -28,6 +34,8 @@ def saved(phase='quality_checking'):
 
 
 def put(key, value):
+    if key == fc.RUNNING and isinstance(value, dict):
+        value = dict(value, target=fc.fingerprint(BASE))
     with get_session() as db, db.begin():
         db.merge(SystemSetting(key=key, value=value))
 
@@ -71,6 +79,26 @@ def test_late_channel_does_not_reverse_a_saved_pause():
     state = recover().status({})
     assert state['current'] == 1 and not state['auto_resume_pending']
     assert state['can_resume'] and not state['can_pause']
+
+
+@pytest.mark.parametrize('when', ['before', 'waiting', 'claimed'])
+def test_changed_dispatcharr_requires_review(monkeypatch, when):
+    saved()
+    monkeypatch.setenv('DISPATCHARR_BASE_URL', BASE + '/')
+    if when != 'before':
+        check = recover()
+        assert check.restart_candidate() == RUN
+    if when == 'claimed':
+        assert check.claim(RUN, automatic=True)
+    monkeypatch.setenv('DISPATCHARR_BASE_URL', 'http://other.invalid')
+    if when == 'claimed':
+        with pytest.raises(fc.ResumeBlocked, match='Dispatcharr changed'):
+            check.restore(None, [1, 2])
+    else:
+        if when == 'before':
+            check = recover()
+        assert not check.claim(RUN, automatic=True)
+        assert check.status({})['can_resume']
 
 
 @pytest.mark.parametrize('action', ['pause', 'resume', 'discard', 'setting', 'stop', 'expire'])
@@ -119,7 +147,7 @@ def test_wait_past_normal_startup_without_retrying_blocked_credentials(monkeypat
     ready = gate.status.return_value
     gate.status.side_effect = [dict(paused=True, retry_after=0), dict(paused=False, retry_after=60),
                                ready, ready, ready, ready, ready]
-    fetcher.test_connection.side_effect = [False, True, True, True]
+    fetcher.test_connection.side_effect = [False, False, True, True, True]
     udi.initialize.side_effect = [False, True, True]
     udi.is_network_ready.side_effect = [False, True]
     thread = Mock()
@@ -133,7 +161,7 @@ def test_wait_past_normal_startup_without_retrying_blocked_credentials(monkeypat
     clock.sleep.side_effect = wait
     startup.startup_udi_refresh(manager)
     assert clock.sleep.call_count == 5
-    assert fetcher.test_connection.call_count == 4
+    assert fetcher.test_connection.call_count == 5
     fetcher.test_connection.assert_called_with(fresh=True)
     udi.initialize.assert_called_with(force_refresh=True)
     thread.return_value.start.assert_called_once()
