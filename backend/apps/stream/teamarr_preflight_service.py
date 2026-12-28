@@ -978,8 +978,10 @@ class TeamarrPreflightService:
 
         try:
             self._purge_old_attempts()
-            self._reconcile_attempted_buckets_from_queue()
-            self._sync_automation_queue_gate(config)
+            waiting = self._reconcile_attempted_buckets_from_queue()
+            deferred = self._sync_automation_queue_gate(config)
+            if waiting and not deferred and config.get("enabled"):
+                self._resume_waiting_preflights(waiting)
             now = datetime.fromtimestamp(self.clock(), tz=timezone.utc)
             with self._timings.measure("source_scan"):
                 scan = self._collect_preflight_scan(config, now)
@@ -2554,6 +2556,26 @@ class TeamarrPreflightService:
         )
         return automation_queue_active
 
+    def _resume_waiting_preflights(self, waiting: int = 1) -> None:
+        """A paused or finished manual Full Check may leave no worker to drain its queue."""
+        try:
+            with self._lock:
+                if self._stop_event.is_set() or not self._config.get("enabled"):
+                    return
+                slots = min(waiting, int(self._config["max_concurrent_checks"]))
+            checker = self.stream_checker_provider()
+            if checker.running or self._automation_active():
+                return
+            # Starting the whole checker would also start its scheduler and
+            # ordinary work. Reuse just the validated Teamarr dispatcher.
+            for _ in range(slots):
+                if not checker._dispatch_parallel_preflight_checks(
+                    standalone_complete=self._resume_waiting_preflights,
+                ):
+                    break
+        except Exception:
+            logger.exception("Could not resume queued Teamarr preflights")
+
     def _automation_active(self) -> bool:
         try:
             automation_status = self.automation_status_provider() or {}
@@ -2676,7 +2698,7 @@ class TeamarrPreflightService:
         except Exception as exc:
             logger.warning("Could not persist Teamarr preflight attempt state: %s", exc)
 
-    def _reconcile_attempted_buckets_from_queue(self) -> None:
+    def _reconcile_attempted_buckets_from_queue(self) -> int:
         snapshot = self._teamarr_queue_snapshot()
         reconciled = False
         with self._lock:
@@ -2687,6 +2709,7 @@ class TeamarrPreflightService:
                     reconciled = True
         if reconciled:
             self._save_attempted_buckets()
+        return len(snapshot["queued_checks"])
 
     def _mark_attempted(self, event: Dict[str, Any], *, key: Optional[str] = None) -> None:
         attempted_key = key or self._attempted_key(event)
