@@ -148,9 +148,13 @@ With four channels, B, C and D may measure while A is running.
 After A commits, B can admit E while C and D finish. Each channel owns its
 own probes and results. A shared semaphore enforces the worker limit across
 transfers. All members share the lock for provider inventory refreshes. Outstanding
-priority queue entries interrupt this chain. Pending bitrate retries reserve
-their accounts. Independent providers can keep running or start a full
-measurement during the first serial retry. Playback is checked again on
+priority queue entries interrupt this chain. Bitrate retries run one at a
+time. Each retry offers eligible streams to free providers again. An account
+stays reserved until its last pending retry finishes, even when retries for
+other accounts fall in between. A two-channel pair still lends each login
+at most once. Wider windows can refill a released slot with the next
+eligible stream. A preempted probe waits for regular admission.
+Playback is checked again on
 handoff and before scoring. Declined or preempted sources remain eligible
 for the normal pass. A changed provider policy discards early results.
 

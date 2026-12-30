@@ -182,7 +182,9 @@ class ProbeHandoff:
         def release(row, reason):
             with options['capacity_transition_lock']:
                 if rolling:
-                    options['spare_excluded_accounts'].add(carried.accounts.get(row['id']))
+                    # Preserve the claim until regular admission resolves this
+                    # source, even if a different retry on its account ends.
+                    batch.schedule_recheck.reserve(row)
                 carried.complete(row['id'])
                 options['defer_callback'](row, reason)
 

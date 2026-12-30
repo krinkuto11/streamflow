@@ -37,6 +37,8 @@ Open **Settings → Advanced → Run Policy → Automation Run Policy → Channe
 
 For example, one provider may have two logins and just one source on A. The other login can start B. If B has no sources from this provider, a window of three can reach C. With four channels and just one free login, B, C and D can use it in turn. A larger window helps only when spare capacity and eligible sources coincide.
 
+Missing bitrate measurements are retried one at a time. If A needs two retries from one provider followed by two from another, the first provider can start a full measurement on B during the third retry. A provider with another retry pending on A keeps its place. StreamFlow checks viewer activity and capacity again before starting each measurement.
+
 The window includes the current channel. All channels share the worker, provider and login limits. Playback, pending primary work and bitrate retries have priority. Each probe keeps its profile and measurement duration. The scheduler checks availability again before every start. An interrupted or declined probe can return to the ordinary check.
 
 Adjacent channels must share the same automation profile. Monitoring sessions, unavailable or ambiguous routes, targeted checks and scheduled grace checks can restrict overlap. Local RTSP sources require verified finite capacity. Accounts sharing the same device address wait for their regular pass. Independent providers can still proceed.

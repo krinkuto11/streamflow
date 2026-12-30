@@ -122,7 +122,9 @@ On `dev`, **Settings → Advanced → Run Policy → Automation Run Policy → C
 sets how many adjacent channels a Full Check can work on. The default is
 **1 channel (off)**. Existing users who opted in keep a limit of two.
 Choose up to three or four to let a free provider slot move from B to C and
-D while A is still measuring. All channels share the existing worker,
+D while A is still measuring. During serial bitrate rechecks, a provider
+can start work on later channels as soon as its last pending recheck
+finishes. All channels share the existing worker,
 provider and login limits. Playback takes priority. Open **Stream Checker
 → Current Progress** to see which channels and accounts are measuring.
 Cards stay in place between channels. Dashed positions have no confirmed
