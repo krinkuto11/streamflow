@@ -9,6 +9,7 @@ from urllib.parse import unquote, urlsplit
 
 from apps.core.provider_profile_access import checking_account
 from apps.stream.provider_checks import build_plans
+from apps.stream.spare_probes import confirmed_spare
 from apps.udi.channel_metadata import source_signature
 
 from .overlap_progress import OverlapProgress
@@ -397,7 +398,7 @@ class ChannelPair:
             if row['id'] not in self.plans:
                 options['start_callback'](row, profile, **timing)
             elif self.handoff:
-                retries.offered.add(account_id(row))
+                retries.admitted(row)
                 self._owner(row['id']).handoff.start(row, profile)
 
         def release(row):
@@ -415,8 +416,12 @@ class ChannelPair:
             owner = self._owner(result['stream_id'])
             owner.progress.finish(result['stream_id'], result)
             if result['stream_id'] not in self.plans:
-                if self.handoff and service._needs_bitrate_recheck(result, options['retry_missing_bitrate']):
-                    retries.reserved.add(account_id(batch.by_id[result['stream_id']]))
+                if self.handoff:
+                    row = batch.by_id[result['stream_id']]
+                    if service._needs_bitrate_recheck(result, options['retry_missing_bitrate']):
+                        retries.reserve(row)
+                    elif confirmed_spare(result):
+                        retries.resolve(row)
                 completed += 1
                 options['progress_callback'](completed, len(batch.streams), result)
             elif self.handoff:
@@ -427,7 +432,7 @@ class ChannelPair:
                 self, batch.recheck_scheduler, batch.basis_params, options['stagger_delay'], measure, start, release, finish,
             )
         extra = {'streams': batch.streams + self.following} if self.spare is None else {
-            'spare_excluded_accounts': retries.reserved,
+            'spare_excluded_accounts': retries.pending.keys(),
             **self.handoff.options(),
             'spare_streams': self.spare, 'spare_cancel': self.cancel,
             'spare_release_callback': release,

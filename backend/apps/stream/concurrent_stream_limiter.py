@@ -31,7 +31,7 @@ import uuid
 from collections import defaultdict, deque
 from dataclasses import dataclass
 from contextlib import ExitStack, nullcontext
-from typing import Dict, List, Optional, Any, Callable, Union
+from typing import AbstractSet, Dict, List, Optional, Any, Callable, Union
 from concurrent.futures import ThreadPoolExecutor, Future
 from apps.core.logging_config import setup_logging
 
@@ -2620,7 +2620,7 @@ class SmartStreamScheduler:
         spare_release_callback: Optional[Callable] = None,
         spare_executor: Optional[Union[ThreadPoolExecutor, Dict[int, ThreadPoolExecutor]]] = None,
         spare_signal: Optional[threading.Event] = None,
-        spare_excluded_accounts: Optional[set] = None,
+        spare_excluded_accounts: Optional[AbstractSet[int]] = None,
         spare_params: Optional[dict] = None,
         carried_probes: Optional[Any] = None,
         **check_params
